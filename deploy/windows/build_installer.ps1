@@ -1,5 +1,10 @@
-# deploy/windows/build_installer_a.ps1
-# Windows Build & Packaging script for Lewdware Main Suite (Installer A)
+# deploy/windows/build_installer.ps1
+# Builds and packages Lewdware for Windows: one Inno Setup installer (installer.iss) with the
+# config app, the pack editor, the supervisor, the engine and the lw CLI.
+#
+# Every app but lw is in one DLL, lewdware_core.dll, which each app's small launcher exe loads
+# (core\, launcher\). Each launcher carries its own icon, and the two apps set their own
+# AppUserModelIDs, so they are separate apps to the taskbar and the Start menu.
 
 $ErrorActionPreference = "Stop"
 
@@ -53,6 +58,10 @@ function Check-LastExitCode {
     }
 }
 
+# The pack editor's image encoder, the one thing it still runs as a separate program. A no-op when
+# it is already staged.
+& "$PSScriptRoot\download_avifenc_sidecar.ps1"
+
 # 1. Compile all applications
 Write-Host "Compiling applications..."
 cargo build -p lw --release
@@ -66,55 +75,15 @@ foreach ($mode in @("sandbox", "experience")) {
     Pop-Location
 }
 
-cargo build -p lewdware --release
+# The shared core, linking FFmpeg statically from vcpkg's x64-windows-static-md triplet (the
+# workflow installs it, with SVT-AV1, Opus, dav1d and libwebp), so there are no FFmpeg DLLs to
+# ship; and the launchers, built as launcher-<app>.exe (launcher\Cargo.toml) and renamed by
+# installer.iss. The config app, in the core, embeds the default modes built above.
+Write-Host "Building the shared core and the launchers..."
+cargo build -p lewdware-core -p lewdware-launcher --release --features lewdware-core/static-ffmpeg
 Check-LastExitCode
 
-cargo build -p lewdware-supervisor --release
-Check-LastExitCode
-
-# Compile Tauri GUI. Only the raw target\release\lewdware.exe is used here - installer_a.iss
-# packages it directly - so --no-bundle skips producing MSI/NSIS installers nobody consumes.
-Write-Host "Building config GUI..."
-Push-Location config
-pnpm install
-Check-LastExitCode
-pnpm tauri build --no-bundle
-Check-LastExitCode
-Pop-Location
-
-# 2. Dynamic Library Copying (vcpkg integration)
-Write-Host "Locating and copying dynamic library dependencies (FFmpeg and dav1d)..."
-$VCPKG_BIN_PATH = ""
-if ($env:VCPKG_ROOT) {
-    $VCPKG_BIN_PATH = Join-Path $env:VCPKG_ROOT "installed\x64-windows-release\bin"
-} elseif (Test-Path "vcpkg") {
-    $VCPKG_BIN_PATH = "vcpkg\installed\x64-windows-release\bin"
-}
-
-if ($VCPKG_BIN_PATH -and (Test-Path $VCPKG_BIN_PATH)) {
-    Write-Host "   Copying DLLs from $VCPKG_BIN_PATH to target/release..."
-    Copy-Item "$VCPKG_BIN_PATH\avcodec-*.dll" -Destination "target/release/"
-    Copy-Item "$VCPKG_BIN_PATH\avformat-*.dll" -Destination "target/release/"
-    Copy-Item "$VCPKG_BIN_PATH\avutil-*.dll" -Destination "target/release/"
-    Copy-Item "$VCPKG_BIN_PATH\swscale-*.dll" -Destination "target/release/"
-    Copy-Item "$VCPKG_BIN_PATH\swresample-*.dll" -Destination "target/release/"
-    Copy-Item "$VCPKG_BIN_PATH\avdevice-*.dll" -Destination "target/release/"
-    Copy-Item "$VCPKG_BIN_PATH\avfilter-*.dll" -Destination "target/release/"
-    Copy-Item "$VCPKG_BIN_PATH\dav1d.dll" -Destination "target/release/"
-} else {
-    Write-Error "Vcpkg bin directory not found. Please make sure FFmpeg and dav1d DLLs are present."
-}
-
-# Verify that all DLL dependencies are present in target/release
-$requiredDlls = @("avcodec", "avformat", "avutil", "swscale", "swresample", "avdevice", "avfilter", "dav1d")
-foreach ($dllName in $requiredDlls) {
-    $found = Get-ChildItem "target/release/" -Filter "*$dllName*.dll"
-    if (-not $found) {
-        Write-Error "Required DLL dependency '$dllName' is missing from target/release! Aborting build."
-    }
-}
-
-# 3. Build the Installer using Inno Setup
+# 2. Build the Installer using Inno Setup
 Write-Host "Compiling Inno Setup installer..."
 $isccCmd = Get-Command "iscc" -ErrorAction SilentlyContinue
 if ($isccCmd) {
@@ -126,6 +95,6 @@ if ($isccCmd) {
     exit 1
 }
 
-& $ISCC "/DAppVersion=$VERSION" deploy\windows\installer_a.iss
+& $ISCC "/DAppVersion=$VERSION" deploy\windows\installer.iss
 Check-LastExitCode
 Write-Host "SUCCESS: Installer created in dist/"
