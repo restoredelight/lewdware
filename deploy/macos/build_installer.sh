@@ -185,6 +185,19 @@ mkdir -p /usr/local/bin
 ln -sf "$TARGET_BIN" "$LINK_PATH"
 chmod +x "$TARGET_BIN"
 
+# A login item for the supervisor (scheduling) written by a build from before it moved into its
+# helper app still points at Contents/MacOS. The config app rewrites it when it next opens; do it
+# now so that scheduling keeps working across the next login without that.
+CONSOLE_USER=$(stat -f "%Su" /dev/console 2>/dev/null)
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+  AGENT="$(eval echo "~$CONSOLE_USER")/Library/LaunchAgents/Lewdware.plist"
+  OLD="/Applications/Lewdware.app/Contents/MacOS/lewdware-supervisor"
+  NEW="/Applications/Lewdware.app/Contents/Helpers/Lewdware Supervisor.app/Contents/MacOS/lewdware-supervisor"
+  if [ -f "$AGENT" ] && grep -q "$OLD<" "$AGENT"; then
+    sudo -u "$CONSOLE_USER" sed -i '' "s#$OLD<#$NEW<#" "$AGENT"
+  fi
+fi
+
 echo "Resetting TCC permissions..."
 tccutil reset All com.lewdware || true
 tccutil reset All com.lewdware.supervisor || true

@@ -124,6 +124,13 @@ struct Loaded {
 fn load_from_disk() -> Loaded {
     // A missing or unreadable config starts from defaults, as the Tauri app does.
     let config = user_config::load_config().unwrap_or_default();
+    // Re-register the login item with the supervisor's current path, which an update can move
+    // (on macOS it moved into a helper app). It's only written when scheduling is toggled.
+    if config.schedule.enabled {
+        if let Err(error) = schedule::set_autostart(true) {
+            tracing::warn!("couldn't refresh the supervisor's login item: {error:#}");
+        }
+    }
     let pack = config.pack_path.as_ref().and_then(|path| {
         load_pack(path.clone())
             .inspect_err(|error| tracing::error!("failed to load pack: {error}"))
