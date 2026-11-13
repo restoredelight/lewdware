@@ -54,6 +54,7 @@ pub(super) fn decoder_with_passes(
         pixel_format: VideoPixelFormat::Yuv420p,
         packed_alpha: false,
         paused: false,
+        last_checked: None,
         lag_count: 0,
         loop_video: Arc::new(AtomicBool::new(false)),
         cues: VideoCues::default(),
@@ -390,4 +391,64 @@ fn an_implausible_frame_duration_is_not_trusted() {
 
     // A plausible one is taken at face value.
     assert_eq!(duration(40), Duration::from_millis(40));
+}
+
+/// The first frame of a video is due the moment it plays: the clock has no origin to wait on yet.
+#[test]
+fn the_first_frame_is_due_at_once() {
+    let (mut decoder, _recycle) = decoder(&[Duration::ZERO, PERIOD]);
+    let wake = decoder.next_wakeup().expect("playing");
+    assert!(wake <= Instant::now());
+}
+
+/// After a frame goes up, the next wake-up is the next frame's deadline, not "now": that is what
+/// lets the event loop sleep instead of spinning.
+#[test]
+fn the_wakeup_after_a_frame_is_the_next_frames_deadline() {
+    let (mut decoder, _recycle) = decoder(&[Duration::ZERO, PERIOD, PERIOD * 2]);
+    let shown_at = Instant::now();
+    assert!(matches!(decoder.next_frame(), NextFrame::Ready(_)));
+
+    let wake = decoder.next_wakeup().expect("playing");
+    let until = wake.saturating_duration_since(shown_at);
+    assert!(
+        until > PERIOD / 2 && until <= PERIOD + Duration::from_millis(5),
+        "woke {until:?} after the first frame; the period is {PERIOD:?}"
+    );
+}
+
+/// Sleeping until each wake-up and rendering then, as the event loop does, shows every frame and
+/// none of them early.
+#[test]
+fn sleeping_until_each_wakeup_plays_every_frame_on_time() {
+    let pts: Vec<_> = (0..5).map(|n| PERIOD * n).collect();
+    let (mut decoder, _recycle) = decoder(&pts);
+    let start = Instant::now();
+    let mut shown = Vec::new();
+
+    loop {
+        let Some(wake) = decoder.next_wakeup() else {
+            panic!("a playing video always has a wake-up");
+        };
+        std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+        match decoder.next_frame() {
+            NextFrame::Ready(frame) => shown.push((frame.pts, start.elapsed())),
+            NextFrame::Finish => break,
+            NextFrame::None => {}
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "stuck");
+    }
+
+    assert_eq!(shown.len(), pts.len());
+    for (pts, at) in shown {
+        assert!(at >= pts, "frame at {pts:?} went up early, at {at:?}");
+    }
+}
+
+/// A paused video has nothing to wake for.
+#[test]
+fn a_paused_video_has_no_wakeup() {
+    let (mut decoder, _recycle) = decoder(&[Duration::ZERO]);
+    decoder.pause();
+    assert!(decoder.next_wakeup().is_none());
 }

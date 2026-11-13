@@ -22,6 +22,10 @@ pub struct EguiGpuRenderer {
     pub bind_group: wgpu::BindGroup,
     // Opacity + premultiplied uniform buffer (group 1 of the RGBA pipeline).
     pub opacity_buffer: wgpu::Buffer,
+    /// The opacity last written to `opacity_buffer`; NaN until the first write, so that one always
+    /// happens. Opacity is set on every render, and a `write_buffer` is a staging allocation and a
+    /// copy each time, so it is skipped when nothing changed.
+    written_opacity: std::cell::Cell<f32>,
     pub window_bind_group: wgpu::BindGroup,
     texture_size: PhysicalSize<u32>,
     redraw: RedrawRequester,
@@ -117,6 +121,7 @@ impl EguiGpuRenderer {
             texture_view,
             bind_group,
             opacity_buffer,
+            written_opacity: std::cell::Cell::new(f32::NAN),
             window_bind_group,
             texture_size: inner_size,
             redraw,
@@ -125,6 +130,9 @@ impl EguiGpuRenderer {
 
     /// Update the per-window opacity uniform (only writes the opacity field, not premultiplied).
     pub fn set_opacity(&self, queue: &wgpu::Queue, opacity: f32) {
+        if self.written_opacity.replace(opacity) == opacity {
+            return;
+        }
         queue.write_buffer(&self.opacity_buffer, 0, bytemuck::cast_slice(&[opacity]));
     }
 

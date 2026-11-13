@@ -9,6 +9,10 @@ use crate::{
 
 pub struct GpuRenderer {
     pub opacity_buffer: wgpu::Buffer,
+    /// The opacity last written to `opacity_buffer`; NaN until the first write, so that one always
+    /// happens. Opacity is set on every render, and a `write_buffer` is a staging allocation and a
+    /// copy each time, so it is skipped when nothing changed.
+    written_opacity: std::cell::Cell<f32>,
     pub window_bind_group: wgpu::BindGroup,
     pub renderer_type: GpuRendererType,
 }
@@ -95,6 +99,7 @@ impl GpuRenderer {
 
         Self {
             opacity_buffer,
+            written_opacity: std::cell::Cell::new(f32::NAN),
             window_bind_group,
             renderer_type: GpuRendererType::Image {
                 texture,
@@ -149,12 +154,16 @@ impl GpuRenderer {
 
         Self {
             opacity_buffer,
+            written_opacity: std::cell::Cell::new(f32::NAN),
             window_bind_group,
             renderer_type: GpuRendererType::Video(Box::new(video_renderer)),
         }
     }
 
     pub fn set_opacity(&self, wgpu_state: &WgpuState, opacity: f32) {
+        if self.written_opacity.replace(opacity) == opacity {
+            return;
+        }
         wgpu_state
             .queue
             .write_buffer(&self.opacity_buffer, 0, bytemuck::cast_slice(&[opacity]));

@@ -271,6 +271,10 @@ struct DecorationOverlay {
     bind_group: wgpu::BindGroup,
     // Opacity + premultiplied uniform (group 1, RGBA pipeline).
     opacity_buffer: wgpu::Buffer,
+    /// The opacity last written to `opacity_buffer`; NaN until the first write, so that one always
+    /// happens. Opacity is set on every render, and a `write_buffer` is a staging allocation and a
+    /// copy each time, so it is skipped when nothing changed.
+    written_opacity: std::cell::Cell<f32>,
     window_bind_group: wgpu::BindGroup,
     outer_width: u32,
     outer_height: u32,
@@ -358,6 +362,7 @@ impl DecorationOverlay {
             texture,
             bind_group,
             opacity_buffer,
+            written_opacity: std::cell::Cell::new(f32::NAN),
             window_bind_group,
             outer_width,
             outer_height,
@@ -365,6 +370,9 @@ impl DecorationOverlay {
     }
 
     fn set_opacity(&self, queue: &wgpu::Queue, opacity: f32) {
+        if self.written_opacity.replace(opacity) == opacity {
+            return;
+        }
         queue.write_buffer(&self.opacity_buffer, 0, bytemuck::cast_slice(&[opacity]));
     }
 

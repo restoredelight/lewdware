@@ -150,6 +150,15 @@ impl VideoLayer {
         );
     }
 
+    /// When this layer next needs rendering for playback to keep up; see
+    /// [`VideoDecoder::next_wakeup`].
+    pub fn next_wakeup(&mut self) -> Option<Instant> {
+        if self.paused {
+            return None;
+        }
+        self.decoder.next_wakeup()
+    }
+
     pub fn pause(&mut self) {
         self.decoder.pause();
         self.paused = true;

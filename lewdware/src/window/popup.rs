@@ -277,6 +277,14 @@ impl Popup {
         matches!(self.layer, Layer::Video(_))
     }
 
+    /// When a video popup next needs rendering; `None` for anything else, or a paused video.
+    pub fn next_video_wakeup(&mut self) -> Option<std::time::Instant> {
+        let Layer::Video(layer) = &mut self.layer else {
+            return None;
+        };
+        layer.next_wakeup()
+    }
+
     pub fn pause(&mut self) -> bool {
         let Layer::Video(layer) = &mut self.layer else {
             return false;

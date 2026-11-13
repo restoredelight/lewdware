@@ -384,6 +384,8 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let mut poll = false;
+        // The soonest a playing video needs rendering again, for the loop to sleep until.
+        let mut wake_at: Option<std::time::Instant> = None;
         let mut finished_videos = Vec::new();
         let mut finished_audio_fades = Vec::new();
         let mut finished_video_fades = Vec::new();
@@ -403,12 +405,22 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
             };
 
             if popup.is_video() {
-                popup.state.request_redraw();
-                poll = true;
-                if popup.is_fading_volume()
-                    && let Some(fade_id) = popup.update_volume_fade()
-                {
-                    finished_video_fades.push((*id, fade_id));
+                // Redraw only a video whose next frame is due, and sleep until the soonest of the
+                // rest. A redraw request wakes the loop at once, so asking for one on every pass
+                // spun it flat out.
+                if let Some(at) = popup.next_video_wakeup() {
+                    if at <= std::time::Instant::now() {
+                        popup.state.request_redraw();
+                    } else {
+                        wake_at = Some(wake_at.map_or(at, |soonest| soonest.min(at)));
+                    }
+                }
+                // A volume fade steps on every pass, so it still polls.
+                if popup.is_fading_volume() {
+                    poll = true;
+                    if let Some(fade_id) = popup.update_volume_fade() {
+                        finished_video_fades.push((*id, fade_id));
+                    }
                 }
             }
 
@@ -458,6 +470,8 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
 
         if poll {
             event_loop.set_control_flow(ControlFlow::Poll);
+        } else if let Some(at) = wake_at {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(at));
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
         }

@@ -120,6 +120,16 @@ fn open_decoder(
     Ok((decoder, hw_pix_fmt))
 }
 
+/// `LEWDWARE_SOFTWARE_DECODE=1` decodes every video in software, even where the GPU could, to
+/// measure what playback costs on a machine without hardware decoding (M1/M2 Macs and older PCs
+/// for AV1) from one that has it.
+fn software_decode_forced() -> bool {
+    static FORCED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("LEWDWARE_SOFTWARE_DECODE").is_some_and(|value| value == "1")
+    });
+    *FORCED
+}
+
 /// Set once an AV1 video has failed to decode on the GPU, so later ones go straight to software
 /// rather than each paying for a failed hardware attempt.
 static AV1_HARDWARE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
@@ -247,10 +257,19 @@ pub struct VideoDecoder {
     pixel_format: VideoPixelFormat,
     packed_alpha: bool,
     paused: bool,
+    /// When `next_frame` last looked for a frame; paces [`Self::next_wakeup`] when there is no
+    /// deadline to wait for. `None` until the first look, and again after a resume.
+    last_checked: Option<Instant>,
     lag_count: u32,
     loop_video: Arc<AtomicBool>,
     cues: VideoCues,
 }
+
+/// How soon a playing video is looked at again when there is no known deadline to sleep until: the
+/// decoder hasn't handed over the next frame yet, or the audio is the clock. Short against a frame
+/// (33 ms at 30 fps) so a frame goes up within a few milliseconds of becoming due, but long enough
+/// that the event loop sleeps between looks instead of spinning.
+const RECHECK_INTERVAL: Duration = Duration::from_millis(4);
 
 /// Cues on a video are timed by the frames as they go up, in microseconds from the start of the
 /// pass: a cue fires with the first frame shown at or after its time.
@@ -351,6 +370,7 @@ impl VideoDecoder {
             video_clock: Duration::ZERO,
             tolerance: Duration::from_millis(200),
             paused: true,
+            last_checked: None,
             lag_count: 0,
             cues: VideoCues::default(),
         })
@@ -376,11 +396,53 @@ impl VideoDecoder {
         self.packed_alpha
     }
 
+    /// When this video next needs [`Self::next_frame`] called: the moment the next frame is due,
+    /// where that is known, or a short recheck otherwise. `None` while paused, when nothing will
+    /// change until it is resumed. May already be past, meaning now.
+    ///
+    /// This is what lets the event loop sleep between frames. Asking for every video to be redrawn
+    /// on every pass instead kept it spinning flat out for as long as one was open, a whole core
+    /// of CPU however many there were, which on a machine decoding in software was the core the
+    /// decoders needed.
+    pub fn next_wakeup(&mut self) -> Option<Instant> {
+        if self.paused {
+            return None;
+        }
+
+        let now = Instant::now();
+        let recheck = self.last_checked.map_or(now, |at| at + RECHECK_INTERVAL);
+
+        // Against the audio, a frame is due once the audio position passes it, which is not a
+        // time known in advance.
+        if self.audio_player.is_some() && !self.audio_stalled {
+            return Some(recheck);
+        }
+
+        if self.pending.is_none() {
+            match self.rx.try_recv() {
+                Ok(frame) => self.pending = Some(frame),
+                Err(TryRecvError::Empty) => return Some(recheck),
+                // Done once the last frame has had its time (see `finish_once_the_last_frame_is_done`).
+                Err(TryRecvError::Disconnected) => {
+                    return Some(self.current_frame_expiry.unwrap_or(now));
+                }
+            }
+        }
+
+        let pts = self
+            .pending
+            .as_ref()
+            .map_or(Duration::ZERO, |frame| frame.pts);
+        // Before the first frame the clock has no origin yet: the first frame is due at once.
+        Some(self.clock_origin.map_or(now, |origin| origin + pts))
+    }
+
     /// Get the next frame, if it's ready.
     pub fn next_frame(&mut self) -> NextFrame {
         if self.paused {
             return NextFrame::None;
         }
+        self.last_checked = Some(Instant::now());
 
         let next = if self.audio_player.is_some() && !self.audio_stalled {
             self.next_frame_audio_master()
@@ -619,6 +681,7 @@ impl VideoDecoder {
         // A pause stops the audio clock too, so anything the stall watch recorded before it would
         // read as a stall the moment we resume.
         self.audio_clock = None;
+        self.last_checked = None;
 
         // Time spent paused is not part of the video's timeline. Push the origin past it, or
         // every frame buffered behind the pause would come due at once on resume.
@@ -698,7 +761,10 @@ pub(crate) fn spawn_video_stream(
     let (meta_tx, meta_rx) = sync_channel(1);
     let (recycle_tx, recycle_rx) = sync_channel::<Video>(5);
 
-    thread::spawn(move || {
+    // Named so a profile can tell decoding apart from the event loop (and other videos' decoders).
+    let decode_thread = thread::Builder::new().name("video-decode".into());
+    let wgpu_device = wgpu_device.filter(|_| !software_decode_forced());
+    decode_thread.spawn(move || {
         if let Err(err) = decode_video(
             source,
             tx,
@@ -711,7 +777,7 @@ pub(crate) fn spawn_video_stream(
         ) {
             tracing::error!("Error decoding video: {}", err);
         }
-    });
+    })?;
 
     let meta = meta_rx
         .recv()
