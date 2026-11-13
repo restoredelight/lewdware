@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::Result;
-use rodio::{MixerDeviceSink, Player};
+use rodio::Player;
 
 use crate::{
     app::{EventPoster, UserEvent},
@@ -15,6 +15,7 @@ use crate::{
 };
 
 use super::decode::{AddCue, TrackClock, TrackCues, setup_decoder};
+use super::device::SharedOutput;
 
 struct VolumeFade {
     id: u64,
@@ -26,7 +27,8 @@ struct VolumeFade {
 }
 
 pub struct AudioPlayer {
-    _stream: MixerDeviceSink,
+    /// Held so the shared stream stays open while this plays.
+    _stream: Arc<SharedOutput>,
     sink: Arc<Player>,
     volume: f32,
     volume_fade: Option<VolumeFade>,

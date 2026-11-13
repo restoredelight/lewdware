@@ -1,10 +1,10 @@
 use std::{
     num::NonZero,
     sync::{
-        OnceLock,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
@@ -15,13 +15,15 @@ use rodio::{
         self,
         traits::{DeviceTrait, HostTrait},
     },
+    mixer::Mixer,
 };
 
 /// How many device opens go by between summaries. Every open is logged at `debug`, but the file
 /// and dev-log layers are filtered at `info` (`shared::logging`), so a per-open line at that level
-/// is invisible where it would actually be read -- and one *per sound* at info would be noise in a
+/// is invisible where it would actually be read -- and one each time sound starts after a silence
+/// (when the shared stream is opened again, see [`SharedOutput`]) would be noise at info in a
 /// normal session. A periodic summary is the compromise: nothing in the log for a pack that plays
-/// the occasional sting, real numbers the moment something plays a lot of them.
+/// the occasional sting, real numbers the moment something opens a lot of them.
 const DEVICE_OPEN_SUMMARY_EVERY: u64 = 16;
 
 static DEVICE_OPENS: AtomicU64 = AtomicU64::new(0);
@@ -47,7 +49,7 @@ pub fn record_device_open(elapsed: Duration) {
             opens,
             mean_ms = (total as f64 / opens as f64) / 1000.0,
             worst_ms = DEVICE_OPEN_MAX_US.load(Ordering::Relaxed) as f64 / 1000.0,
-            "output device sinks opened so far (one per playing item)"
+            "output streams opened so far (one each time sound starts after a silence)"
         );
     }
 }
@@ -120,6 +122,18 @@ pub enum SinkDevice {
 
 /// Opens an output sink on the configured device, falling back to the default.
 pub fn open_sink() -> Result<(MixerDeviceSink, SinkDevice), rodio::DeviceSinkError> {
+    open_sink_with(log_stream_error)
+}
+
+fn log_stream_error(err: cpal::Error) {
+    tracing::error!("audio stream error: {err}");
+}
+
+/// [`open_sink`], reporting the stream's errors to `on_error`.
+fn open_sink_with<E>(on_error: E) -> Result<(MixerDeviceSink, SinkDevice), rodio::DeviceSinkError>
+where
+    E: FnMut(cpal::Error) + Send + Clone + 'static,
+{
     let named = CONFIGURED_DEVICE.get().is_some_and(Option::is_some);
 
     let Some(device) = output_device() else {
@@ -128,11 +142,23 @@ pub fn open_sink() -> Result<(MixerDeviceSink, SinkDevice), rodio::DeviceSinkErr
         } else {
             SinkDevice::AsRequested
         };
-        return DeviceSinkBuilder::open_default_sink().map(|stream| (stream, outcome));
+        // The default device with `on_error`; failing that, rodio's own search through the
+        // others, which has no way to take a callback.
+        return DeviceSinkBuilder::from_default_device()
+            .and_then(|builder| {
+                builder
+                    .with_error_callback(on_error)
+                    .open_sink_or_fallback()
+            })
+            .or_else(|_| DeviceSinkBuilder::open_default_sink())
+            .map(|stream| (stream, outcome));
     };
 
-    let opened = DeviceSinkBuilder::from_device(device.clone())
-        .and_then(|builder| builder.open_sink_or_fallback());
+    let opened = DeviceSinkBuilder::from_device(device.clone()).and_then(|builder| {
+        builder
+            .with_error_callback(on_error)
+            .open_sink_or_fallback()
+    });
 
     match opened {
         Ok(stream) => Ok((stream, SinkDevice::AsRequested)),
@@ -141,6 +167,88 @@ pub fn open_sink() -> Result<(MixerDeviceSink, SinkDevice), rodio::DeviceSinkErr
             DeviceSinkBuilder::open_default_sink().map(|stream| (stream, SinkDevice::FellBack))
         }
     }
+}
+
+/// The one output stream every playing item mixes into.
+///
+/// Opened by the first player that needs it and closed when the last one using it is dropped, so
+/// a session with nothing playing holds no stream open. Each player used to open a stream of its
+/// own: a connection to the sound server, with its own threads and its own real-time callback, per
+/// video or sound playing, which with a dozen videos open was most of what audio cost.
+pub struct SharedOutput {
+    mixer: Mixer,
+    channels: NonZero<u16>,
+    rate: NonZero<u32>,
+    /// Set by the stream's error callback once it has failed for good (the device went away, the
+    /// sound server restarted). Players already on it carry on with it; the next one to start
+    /// opens a fresh stream instead.
+    broken: Arc<AtomicBool>,
+    /// Never touched again: holding it keeps the stream open. Behind a mutex only so the whole is
+    /// `Sync`, which an `Arc` shared between threads needs.
+    _stream: Mutex<MixerDeviceSink>,
+}
+
+impl SharedOutput {
+    pub fn mixer(&self) -> &Mixer {
+        &self.mixer
+    }
+
+    pub fn channels(&self) -> NonZero<u16> {
+        self.channels
+    }
+
+    pub fn rate(&self) -> NonZero<u32> {
+        self.rate
+    }
+}
+
+static SHARED_OUTPUT: Mutex<Weak<SharedOutput>> = Mutex::new(Weak::new());
+
+/// The shared output stream, opening it if nothing is using one or the last one broke.
+pub fn shared_output() -> Result<Arc<SharedOutput>, rodio::DeviceSinkError> {
+    let mut slot = SHARED_OUTPUT.lock().unwrap_or_else(|err| err.into_inner());
+
+    if let Some(output) = slot.upgrade()
+        && !output.broken.load(Ordering::Relaxed)
+    {
+        return Ok(output);
+    }
+
+    let broken = Arc::new(AtomicBool::new(false));
+    let on_error = {
+        let broken = broken.clone();
+        move |err: cpal::Error| {
+            match err.kind() {
+                // Recoverable, or nothing more than a warning: the stream carries on.
+                cpal::ErrorKind::Xrun
+                | cpal::ErrorKind::DeviceChanged
+                | cpal::ErrorKind::RealtimeDenied => {
+                    tracing::debug!("audio stream: {err}");
+                }
+                _ => {
+                    tracing::error!("audio stream error: {err}; the next sound opens a new stream");
+                    broken.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+    };
+
+    let started = Instant::now();
+    let (mut stream, _) = open_sink_with(on_error)?;
+    record_device_open(started.elapsed());
+    stream.log_on_drop(false);
+
+    let config = stream.config();
+    let output = Arc::new(SharedOutput {
+        mixer: stream.mixer().clone(),
+        channels: config.channel_count(),
+        rate: config.sample_rate(),
+        broken,
+        _stream: Mutex::new(stream),
+    });
+    *slot = Arc::downgrade(&output);
+
+    Ok(output)
 }
 
 /// Prints this process's view of the output devices as JSON, then exits. Driven by
@@ -229,4 +337,25 @@ fn test_tone(channels: NonZero<u16>, rate: NonZero<u32>) -> SamplesBuffer {
     }
 
     SamplesBuffer::new(channels, rate, samples)
+}
+
+/// Needs a real output device, so ignored by default; run with `--include-ignored`.
+#[cfg(test)]
+mod shared_output_lifecycle {
+    use super::*;
+
+    #[test]
+    #[ignore = "opens a real audio output"]
+    fn players_share_one_stream_and_a_new_one_opens_after_the_last_goes() {
+        let first = shared_output().expect("an output device");
+        let second = shared_output().expect("an output device");
+        assert!(Arc::ptr_eq(&first, &second), "a second player opened a stream of its own");
+
+        let old = Arc::downgrade(&first);
+        drop((first, second));
+        assert!(old.upgrade().is_none(), "the stream outlived every player");
+
+        let _third = shared_output().expect("an output device");
+        assert!(old.upgrade().is_none());
+    }
 }

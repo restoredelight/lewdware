@@ -16,16 +16,14 @@ use ffmpeg_next::{
     format::{Sample, sample},
     frame,
 };
-use rodio::{
-    MixerDeviceSink, Player, Source, buffer::SamplesBuffer, source::UniformSourceIterator,
-};
+use rodio::{Player, Source, buffer::SamplesBuffer, source::UniformSourceIterator};
 
 use crate::{
     cues::{CueEvents, CueList},
     media::{MediaSource, bounded_input::BoundedInput},
 };
 
-use super::device::{open_sink, record_device_open};
+use super::device::{SharedOutput, shared_output};
 
 /// Decoded audio, pulled from a media source a buffer at a time and looped back to the start for
 /// as long as `loop_audio` says to.
@@ -42,9 +40,23 @@ pub struct AudioFrames {
 
 const MAX_EMPTY_PASSES: u32 = 3;
 
+/// Interleaved samples as they came out of the decoder, before any conversion to the output's
+/// format.
+pub struct DecodedSamples {
+    pub channels: NonZero<u16>,
+    pub rate: NonZero<u32>,
+    pub samples: Vec<f32>,
+}
+
+impl DecodedSamples {
+    fn into_source(self) -> SamplesBuffer {
+        SamplesBuffer::new(self.channels, self.rate, self.samples)
+    }
+}
+
 /// One step of [`AudioFrames::next`].
 pub enum Decoded {
-    Samples(SamplesBuffer),
+    Samples(DecodedSamples),
     /// The track ended and has gone back to the start: what follows is the next pass.
     Looped,
 }
@@ -123,7 +135,7 @@ impl AudioFrames {
     }
 
     /// Whatever the decoder has ready, converted to samples; `None` once it has nothing left.
-    fn take_ready(&mut self) -> Option<SamplesBuffer> {
+    fn take_ready(&mut self) -> Option<DecodedSamples> {
         while self.decoder.receive_frame(&mut self.frame).is_ok() {
             let samples = match convert_audio_frame(&self.frame) {
                 Ok(samples) => samples,
@@ -145,7 +157,11 @@ impl AudioFrames {
                 continue;
             };
 
-            return Some(SamplesBuffer::new(channels, frame_rate, samples));
+            return Some(DecodedSamples {
+                channels,
+                rate: frame_rate,
+                samples,
+            });
         }
 
         None
@@ -176,11 +192,11 @@ struct Chunk {
     samples: Vec<f32>,
 }
 
-/// Decode and resample `frames` on a thread of its own, queueing the result in chunks.
+/// Decode `frames` on a thread of its own, converted to the output's channels and rate, queueing
+/// the result in chunks.
 ///
-/// The resampler is rebuilt for every pass, so a chunk never straddles a loop: every sample in
-/// it belongs to the pass it is labelled with, which is what lets [`TrackSource`] know exactly
-/// where each pass starts.
+/// A chunk never straddles a loop: every sample in it belongs to the pass it is labelled with,
+/// which is what lets [`TrackSource`] know exactly where each pass starts.
 fn spawn_decode_thread(
     mut frames: AudioFrames,
     channels: NonZero<u16>,
@@ -189,43 +205,108 @@ fn spawn_decode_thread(
     let (tx, rx) = mpsc::sync_channel(DECODE_QUEUE_BUFFERS);
     let chunk_samples = DECODE_CHUNK_FRAMES * channels.get() as usize;
 
-    thread::spawn(move || {
+    // Named so a profile can tell decoding apart from the output stream's threads.
+    let decode_thread = thread::Builder::new().name("audio-decode".into());
+    let spawned = decode_thread.spawn(move || {
+        let mut chunks = Chunker {
+            tx,
+            chunk_samples,
+            pending: Vec::with_capacity(chunk_samples),
+        };
+
         for pass in 0.. {
             let mut looped = false;
-
-            let decoded = rodio::source::from_fn(|| match frames.next()? {
+            let mut next = || match frames.next()? {
                 Decoded::Samples(buffer) => Some(buffer),
                 Decoded::Looped => {
                     looped = true;
                     None
                 }
-            });
-            let mut resampled = UniformSourceIterator::new(decoded, channels, rate);
+            };
 
-            loop {
-                let samples: Vec<f32> = resampled.by_ref().take(chunk_samples).collect();
-                if samples.is_empty() {
-                    break;
+            let sent = match next() {
+                // Already in the output's format, as everything the pack editor encodes is (48 kHz
+                // stereo Opus against a 48 kHz stereo output): copied across as it is. rodio's
+                // converter works a sample at a time, and was a fifth of the decode thread's time
+                // with nothing to convert.
+                Some(first) if first.channels == channels && first.rate == rate => {
+                    let mut buffer = Some(first);
+                    let mut sent = true;
+                    while let Some(decoded) = buffer.take() {
+                        let ok = if decoded.channels == channels && decoded.rate == rate {
+                            chunks.extend(pass, decoded.samples.iter().copied())
+                        } else {
+                            // A stream that changes format midway: convert this buffer alone.
+                            let converted =
+                                UniformSourceIterator::new(decoded.into_source(), channels, rate);
+                            chunks.extend(pass, converted)
+                        };
+                        if !ok {
+                            sent = false;
+                            break;
+                        }
+                        buffer = next();
+                    }
+                    sent
                 }
+                // Anything else goes through rodio's converter, one per pass so it carries its
+                // state across buffers. Rebuilt for every pass, so a chunk never straddles a loop.
+                Some(first) => {
+                    let mut buffers = std::iter::once(first)
+                        .chain(std::iter::from_fn(&mut next))
+                        .map(DecodedSamples::into_source);
+                    let decoded = rodio::source::from_fn(|| buffers.next());
+                    chunks.extend(pass, UniformSourceIterator::new(decoded, channels, rate))
+                }
+                None => true,
+            };
 
-                let finished = samples.len() < chunk_samples;
-
-                if tx.send(Chunk { pass, samples }).is_err() {
-                    return;
-                }
-                if finished {
-                    break;
-                }
+            if !sent || !chunks.flush(pass) {
+                return;
             }
-
-            drop(resampled);
+            drop(next);
             if !looped {
                 return;
             }
         }
     });
 
+    // The thread owns the sender, so a failed spawn just reads as a track with no audio.
+    if let Err(err) = spawned {
+        tracing::error!("Could not start the audio decode thread: {err}");
+    }
+
     rx
+}
+
+/// Gathers converted samples into chunks of a fixed size for [`spawn_decode_thread`].
+struct Chunker {
+    tx: mpsc::SyncSender<Chunk>,
+    chunk_samples: usize,
+    pending: Vec<f32>,
+}
+
+impl Chunker {
+    /// Add samples to `pass`, sending each chunk as it fills. `false` once nothing is listening.
+    fn extend(&mut self, pass: u64, samples: impl IntoIterator<Item = f32>) -> bool {
+        for sample in samples {
+            self.pending.push(sample);
+            if self.pending.len() == self.chunk_samples && !self.send(pass) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Send whatever is left of `pass`, so the next pass starts a chunk of its own.
+    fn flush(&mut self, pass: u64) -> bool {
+        self.pending.is_empty() || self.send(pass)
+    }
+
+    fn send(&mut self, pass: u64) -> bool {
+        let samples = std::mem::replace(&mut self.pending, Vec::with_capacity(self.chunk_samples));
+        self.tx.send(Chunk { pass, samples }).is_ok()
+    }
 }
 
 /// A cue to start timing, on its way to the output thread.
@@ -425,20 +506,14 @@ pub fn setup_decoder(
     source: MediaSource,
     loop_audio: Arc<AtomicBool>,
     cues: Option<TrackCues>,
-) -> Result<Option<(MixerDeviceSink, Player, TrackClock)>> {
+) -> Result<Option<(Arc<SharedOutput>, Player, TrackClock)>> {
     let frames = match AudioFrames::open(source, loop_audio)? {
         Some(frames) => frames,
         None => return Ok(None),
     };
 
-    let open_started = std::time::Instant::now();
-    let (mut stream, _) = open_sink()?;
-    record_device_open(open_started.elapsed());
-
-    stream.log_on_drop(false);
-
-    let config = stream.config();
-    let (channels, rate) = (config.channel_count(), config.sample_rate());
+    let stream = shared_output()?;
+    let (channels, rate) = (stream.channels(), stream.rate());
 
     let rx = spawn_decode_thread(frames, channels, rate);
     let Ok(first) = rx.recv() else {
@@ -574,7 +649,6 @@ fn convert_samples<T: Copy + AnyBitPattern>(
 #[cfg(test)]
 mod sidecar {
     use super::*;
-    use rodio::Source;
     use std::path::{Path, PathBuf};
 
     fn ffmpeg(dir: &Path, args: &[&str]) {
@@ -611,6 +685,75 @@ mod sidecar {
         dir.join("clip.opus")
     }
 
+    /// A two-second 440 Hz tone, encoded with `codec` at `rate` over `channels`.
+    fn clip(dir: &Path, name: &str, codec: &str, rate: u32, channels: u32) -> PathBuf {
+        let (rate, channels) = (rate.to_string(), channels.to_string());
+        ffmpeg(
+            dir,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-ar",
+                &rate,
+                "-ac",
+                &channels,
+                "-c:a",
+                codec,
+                name,
+            ],
+        );
+        dir.join(name)
+    }
+
+    /// Run `path` through the decode thread, converted to 48 kHz stereo, looping for `passes`
+    /// passes, and return how many frames each pass delivered.
+    fn frames_per_pass(path: &Path, passes: u64) -> Vec<usize> {
+        let channels = NonZero::new(2).unwrap();
+        let rate = NonZero::new(48_000).unwrap();
+        let rx = spawn_decode_thread(frames(path, true), channels, rate);
+
+        let mut per_pass = vec![0; passes as usize];
+        for chunk in rx.iter() {
+            if chunk.pass >= passes {
+                break;
+            }
+            assert_eq!(chunk.samples.len() % 2, 0, "a chunk split a frame");
+            per_pass[chunk.pass as usize] += chunk.samples.len() / 2;
+        }
+        per_pass
+    }
+
+    fn assert_two_seconds_each(per_pass: &[usize]) {
+        for (pass, frames) in per_pass.iter().enumerate() {
+            let seconds = *frames as f64 / 48_000.0;
+            assert!(
+                (seconds - 2.0).abs() < 0.05,
+                "pass {pass} delivered {seconds:.3}s of a 2s track"
+            );
+        }
+    }
+
+    /// 48 kHz stereo Opus, as the pack editor encodes it, is already in the output's format and
+    /// takes the path that copies it across.
+    #[test]
+    #[ignore]
+    fn a_track_in_the_outputs_format_arrives_whole_every_pass() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = clip(tmp.path(), "native.opus", "libopus", 48_000, 2);
+        assert_two_seconds_each(&frames_per_pass(&path, 3));
+    }
+
+    /// 44.1 kHz mono AAC, as older packs hold, has to be converted on the way.
+    #[test]
+    #[ignore]
+    fn a_track_that_needs_converting_arrives_whole_every_pass() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = clip(tmp.path(), "converted.m4a", "aac", 44_100, 1);
+        assert_two_seconds_each(&frames_per_pass(&path, 3));
+    }
+
     fn frames(path: &Path, loop_audio: bool) -> AudioFrames {
         let source = MediaSource {
             path: path.to_path_buf(),
@@ -623,9 +766,8 @@ mod sidecar {
             .expect("fixture has an audio stream")
     }
 
-    fn count_samples(buffer: &SamplesBuffer) -> usize {
-        let channels = buffer.channels().get() as usize;
-        buffer.clone().count() / channels
+    fn count_samples(buffer: &DecodedSamples) -> usize {
+        buffer.samples.len() / buffer.channels.get() as usize
     }
 
     #[test]
@@ -641,7 +783,7 @@ mod sidecar {
             let Decoded::Samples(buffer) = decoded else {
                 panic!("a track that isn't looping reported a loop");
             };
-            rate = buffer.sample_rate().get();
+            rate = buffer.rate.get();
             samples += count_samples(&buffer);
         }
 
