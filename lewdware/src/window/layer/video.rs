@@ -194,30 +194,107 @@ impl VideoLayer {
     }
 }
 
-// BT.709 YCbCr → linear RGB (clipped). Limited range scales Y from [16,235] and Cb/Cr from
-// [16,240]; full range (JPEG / yuvj420p) maps [0,255] directly.
-fn yuv_to_argb(y: u8, cb: u8, cr: u8, alpha: u8, full_range: bool) -> u32 {
-    let (y_f, cb_f, cr_f) = if full_range {
-        (
-            y as f32 / 255.0,
-            cb as f32 / 255.0 - 0.5,
-            cr as f32 / 255.0 - 0.5,
-        )
-    } else {
-        (
-            (y as f32 - 16.0) / 219.0,
-            (cb as f32 - 128.0) / 224.0,
-            (cr as f32 - 128.0) / 224.0,
-        )
-    };
-    let r = ((y_f + 1.57480 * cr_f).clamp(0.0, 1.0) * 255.0) as u8;
-    let g = ((y_f - 0.18732 * cb_f - 0.46812 * cr_f).clamp(0.0, 1.0) * 255.0) as u8;
-    let b = ((y_f + 1.85560 * cb_f).clamp(0.0, 1.0) * 255.0) as u8;
-    ((alpha as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+/// BT.709 YCbCr → RGB in 16.16 fixed point, for one colour range. Each coefficient already folds in
+/// the range expansion, so a pixel is a handful of integer multiply-adds: limited range scales Y
+/// from [16, 235] and Cb/Cr from [16, 240]; full range (JPEG / yuvj420p) takes [0, 255] as is.
+#[derive(Clone, Copy)]
+struct YuvToRgb {
+    y_offset: i32,
+    y: i32,
+    r_cr: i32,
+    g_cb: i32,
+    g_cr: i32,
+    b_cb: i32,
+}
+
+impl YuvToRgb {
+    const ONE: f32 = 65536.0;
+
+    fn new(full_range: bool) -> Self {
+        let (y_offset, y_scale, c_scale) = if full_range {
+            (0, 1.0, 1.0)
+        } else {
+            (16, 255.0 / 219.0, 255.0 / 224.0)
+        };
+        let fixed = |coefficient: f32| (coefficient * Self::ONE).round() as i32;
+        Self {
+            y_offset,
+            y: fixed(y_scale),
+            r_cr: fixed(1.57480 * c_scale),
+            g_cb: fixed(0.18732 * c_scale),
+            g_cr: fixed(0.46812 * c_scale),
+            b_cb: fixed(1.85560 * c_scale),
+        }
+    }
+
+    #[inline(always)]
+    fn argb(&self, y: u8, cb: u8, cr: u8, alpha: u8) -> u32 {
+        // Rounds rather than truncates: half a unit, in fixed point.
+        let y = (y as i32 - self.y_offset) * self.y + (1 << 15);
+        let cb = cb as i32 - 128;
+        let cr = cr as i32 - 128;
+        let channel = |value: i32| (value >> 16).clamp(0, 255) as u32;
+        let r = channel(y + self.r_cr * cr);
+        let g = channel(y - self.g_cb * cb - self.g_cr * cr);
+        let b = channel(y + self.b_cb * cb);
+        ((alpha as u32) << 24) | (r << 16) | (g << 8) | b
+    }
+}
+
+/// Where each destination column samples from: its luma column, and its chroma column already in
+/// units of `chroma_step` bytes (1 for a planar Cb or Cr plane, 2 for NV12's interleaved pairs).
+/// Worked out once per frame rather than divided out again for every pixel of every row.
+fn sample_columns(src_w: usize, dst_w: usize, chroma_step: usize) -> Vec<(usize, usize)> {
+    (0..dst_w)
+        .map(|dx| {
+            let sx = dx * src_w / dst_w;
+            (sx, sx / 2 * chroma_step)
+        })
+        .collect()
+}
+
+/// Nearest-neighbour scale and convert one 4:2:0 frame, given how to read a chroma pair from a
+/// chroma row. `packed_alpha`: top half = colour, bottom half = alpha-as-luma (same layout as
+/// packed MP4).
+#[allow(clippy::too_many_arguments)]
+fn render_420_to_argb<'a>(
+    dst: &mut [u32],
+    dst_w: usize,
+    dst_h: usize,
+    src_w: usize,
+    src_h: usize,
+    full_range: bool,
+    packed_alpha: bool,
+    chroma_step: usize,
+    luma_row: impl Fn(usize) -> &'a [u8],
+    chroma: impl Fn(usize, usize) -> (u8, u8),
+) {
+    if dst_w == 0 || dst_h == 0 || src_w == 0 || src_h == 0 {
+        return;
+    }
+    let convert = YuvToRgb::new(full_range);
+    let columns = sample_columns(src_w, dst_w, chroma_step);
+
+    for (dy, out) in dst.chunks_exact_mut(dst_w).take(dst_h).enumerate() {
+        let sy = dy * src_h / dst_h;
+        let y_row = luma_row(sy);
+        let cy = sy / 2;
+        if packed_alpha {
+            let a_row = luma_row(sy + src_h);
+            for (px, &(sx, cx)) in out.iter_mut().zip(&columns) {
+                let (cb, cr) = chroma(cy, cx);
+                *px = convert.argb(y_row[sx], cb, cr, a_row[sx]);
+            }
+        } else {
+            for (px, &(sx, cx)) in out.iter_mut().zip(&columns) {
+                let (cb, cr) = chroma(cy, cx);
+                *px = convert.argb(y_row[sx], cb, cr, 255);
+            }
+        }
+    }
 }
 
 /// Convert a YUV420P `VideoFrame` into ARGB u32 pixels scaled to `(dst_w, dst_h)`.
-/// `packed_alpha`: top half = colour, bottom half = alpha-as-luma (same layout as packed MP4).
 #[allow(clippy::too_many_arguments)]
 fn render_yuv420p_to_argb(
     frame: &VideoFrame,
@@ -230,36 +307,22 @@ fn render_yuv420p_to_argb(
     packed_alpha: bool,
 ) {
     let f = &frame.frame;
-    let y_data = f.data(0);
-    let cb_data = f.data(1);
-    let cr_data = f.data(2);
-    let y_stride = f.stride(0);
-    let cb_stride = f.stride(1);
-    let cr_stride = f.stride(2);
+    let (y_data, y_stride) = (f.data(0), f.stride(0));
+    let (cb_data, cb_stride) = (f.data(1), f.stride(1));
+    let (cr_data, cr_stride) = (f.data(2), f.stride(2));
 
-    let sw = src_display_w as usize;
-    let sh = src_display_h as usize;
-    let dw = dst_w as usize;
-    let dh = dst_h as usize;
-
-    for dy in 0..dh {
-        let sy = (dy * sh) / dh;
-        let cy = sy / 2;
-        let ay = sy + sh; // alpha row offset (packed only)
-        for dx in 0..dw {
-            let sx = (dx * sw) / dw;
-            let cx = sx / 2;
-            let y = y_data[sy * y_stride + sx];
-            let cb = cb_data[cy * cb_stride + cx];
-            let cr = cr_data[cy * cr_stride + cx];
-            let alpha = if packed_alpha {
-                y_data[ay * y_stride + sx]
-            } else {
-                255
-            };
-            dst[dy * dw + dx] = yuv_to_argb(y, cb, cr, alpha, full_range);
-        }
-    }
+    render_420_to_argb(
+        dst,
+        dst_w as usize,
+        dst_h as usize,
+        src_display_w as usize,
+        src_display_h as usize,
+        full_range,
+        packed_alpha,
+        1,
+        |row| &y_data[row * y_stride..],
+        |row, cx| (cb_data[row * cb_stride + cx], cr_data[row * cr_stride + cx]),
+    );
 }
 
 /// Convert an NV12 `VideoFrame` into ARGB u32 pixels scaled to `(dst_w, dst_h)`.
@@ -276,33 +339,82 @@ fn render_nv12_to_argb(
     packed_alpha: bool,
 ) {
     let f = &frame.frame;
-    let y_data = f.data(0);
-    let uv_data = f.data(1);
-    let y_stride = f.stride(0);
-    let uv_stride = f.stride(1);
+    let (y_data, y_stride) = (f.data(0), f.stride(0));
+    let (uv_data, uv_stride) = (f.data(1), f.stride(1));
 
-    let sw = src_display_w as usize;
-    let sh = src_display_h as usize;
-    let dw = dst_w as usize;
-    let dh = dst_h as usize;
+    render_420_to_argb(
+        dst,
+        dst_w as usize,
+        dst_h as usize,
+        src_display_w as usize,
+        src_display_h as usize,
+        full_range,
+        packed_alpha,
+        2,
+        |row| &y_data[row * y_stride..],
+        |row, cx| {
+            let at = row * uv_stride + cx;
+            (uv_data[at], uv_data[at + 1])
+        },
+    );
+}
 
-    for dy in 0..dh {
-        let sy = (dy * sh) / dh;
-        let cy = sy / 2;
-        let ay = sy + sh;
-        for dx in 0..dw {
-            let sx = (dx * sw) / dw;
-            let cx = sx / 2;
-            let y = y_data[sy * y_stride + sx];
-            // UV plane: interleaved Cb Cr pairs
-            let cb = uv_data[cy * uv_stride + cx * 2];
-            let cr = uv_data[cy * uv_stride + cx * 2 + 1];
-            let alpha = if packed_alpha {
-                y_data[ay * y_stride + sx]
-            } else {
-                255
-            };
-            dst[dy * dw + dx] = yuv_to_argb(y, cb, cr, alpha, full_range);
+#[cfg(test)]
+mod bench;
+
+#[cfg(test)]
+mod tests {
+    use super::YuvToRgb;
+
+    /// The conversion as it was first written, in floats: what the fixed-point one stands in for.
+    fn reference(y: u8, cb: u8, cr: u8, full_range: bool) -> [f32; 3] {
+        let (y, cb, cr) = if full_range {
+            (
+                y as f32 / 255.0,
+                (cb as f32 - 128.0) / 255.0,
+                (cr as f32 - 128.0) / 255.0,
+            )
+        } else {
+            (
+                (y as f32 - 16.0) / 219.0,
+                (cb as f32 - 128.0) / 224.0,
+                (cr as f32 - 128.0) / 224.0,
+            )
+        };
+        [
+            y + 1.57480 * cr,
+            y - 0.18732 * cb - 0.46812 * cr,
+            y + 1.85560 * cb,
+        ]
+        .map(|channel| channel.clamp(0.0, 1.0) * 255.0)
+    }
+
+    #[test]
+    fn fixed_point_conversion_matches_the_float_formula() {
+        for full_range in [false, true] {
+            let convert = YuvToRgb::new(full_range);
+            for y in (0..=255u8).step_by(3) {
+                for cb in (0..=255u8).step_by(5) {
+                    for cr in (0..=255u8).step_by(5) {
+                        let argb = convert.argb(y, cb, cr, 7);
+                        assert_eq!(argb >> 24, 7, "alpha passes through");
+                        let got = [(argb >> 16) & 0xff, (argb >> 8) & 0xff, argb & 0xff];
+                        for (got, want) in got.into_iter().zip(reference(y, cb, cr, full_range)) {
+                            assert!(
+                                (got as f32 - want).abs() <= 0.51,
+                                "yuv ({y}, {cb}, {cr}) full_range {full_range}: {got} vs {want}"
+                            );
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    #[test]
+    fn limited_range_black_and_white_are_exact() {
+        let convert = YuvToRgb::new(false);
+        assert_eq!(convert.argb(16, 128, 128, 255), 0xff00_0000);
+        assert_eq!(convert.argb(235, 128, 128, 255), 0xffff_ffff);
     }
 }

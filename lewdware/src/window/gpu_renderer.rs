@@ -478,63 +478,31 @@ pub fn upload_texture_data(
     source_stride: u32,
     bytes_per_pixel: u32,
 ) {
-    let unpadded_bytes_per_row = width * bytes_per_pixel;
-    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let padded_bytes_per_row_padding = (align - unpadded_bytes_per_row % align) % align;
-    let padded_bytes_per_row = unpadded_bytes_per_row + padded_bytes_per_row_padding;
-
-    if source_stride == padded_bytes_per_row {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded_bytes_per_row),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-    } else {
-        let mut padded_data = Vec::with_capacity((padded_bytes_per_row * height) as usize);
-        for i in 0..height {
-            let src_start = (i * source_stride) as usize;
-            let src_end = src_start + unpadded_bytes_per_row as usize;
-            padded_data.extend_from_slice(&data[src_start..src_end]);
-            padded_data.extend(std::iter::repeat_n(
-                0,
-                padded_bytes_per_row_padding as usize,
-            ));
-        }
-
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &padded_data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded_bytes_per_row),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-    }
+    // Straight from the source rows, whatever their stride. `write_texture`, unlike a buffer copy,
+    // has no `COPY_BYTES_PER_ROW_ALIGNMENT` requirement on `bytes_per_row` — wgpu pads the rows
+    // itself as it copies them into its staging buffer — so repacking them here first only added a
+    // second full copy of the frame, and an allocation, whenever ffmpeg's stride wasn't a multiple
+    // of 256 (a 1080p frame's 1920-byte luma rows, for one).
+    debug_assert!(source_stride >= width * bytes_per_pixel);
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(source_stride),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 impl VideoFrameTextures {

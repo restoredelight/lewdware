@@ -679,16 +679,16 @@ struct VideoMetadata {
     pixel_format: VideoPixelFormat,
 }
 
-struct VideoStream {
-    rx: Receiver<VideoFrame>,
-    native_width: u32,
-    native_height: u32,
-    full_range: bool,
-    pixel_format: VideoPixelFormat,
+pub(crate) struct VideoStream {
+    pub(crate) rx: Receiver<VideoFrame>,
+    pub(crate) native_width: u32,
+    pub(crate) native_height: u32,
+    pub(crate) full_range: bool,
+    pub(crate) pixel_format: VideoPixelFormat,
 }
 
 /// Spawn a thread to decode frames from a video.
-fn spawn_video_stream(
+pub(crate) fn spawn_video_stream(
     source: MediaSource,
     loop_video: Arc<AtomicBool>,
     packed_alpha: bool,
