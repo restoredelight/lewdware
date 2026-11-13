@@ -17,9 +17,9 @@ mod timeline;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::pack::SqliteConnectionManager;
 use anyhow::Result;
 use r2d2::PooledConnection;
-use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::session::Session as Observer;
 use rusqlite::{params, Connection};
 
@@ -38,8 +38,9 @@ pub struct Applied<T> {
 }
 
 pub struct Session {
-    pack: Arc<MediaPack>,
+    // Release the checked-out connection before the final pack reference.
     connection: PooledConnection<SqliteConnectionManager>,
+    pack: Arc<MediaPack>,
     media: MediaIndex,
     history: history::Status,
 }

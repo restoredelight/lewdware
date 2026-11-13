@@ -478,7 +478,8 @@ impl Shell {
                     .size(Size::Compact)
                     .full_width()
                     .loading(busy)
-                    .disabled(saved)
+                    // A clean pack can still have a field awaiting commit. Save must
+                    // dispatch so after_commit can flush it before saving.
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(Save), cx));
                 // Wide enough for the longest label, so the toolbar doesn't shift between them.
                 div().flex_none().w(px(72.)).child(button)

@@ -17,9 +17,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::pack::SqliteConnectionManager;
 use anyhow::{anyhow, bail, Result};
 use r2d2::Pool;
-use r2d2_sqlite::SqliteConnectionManager;
 use rayon::prelude::*;
 use rusqlite::{
     backup::{Backup, StepResult},

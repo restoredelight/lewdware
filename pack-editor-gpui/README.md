@@ -137,13 +137,6 @@ bounded file handles from the model, including saved archives, rather than start
   slot uploads were exercised on Linux. Windows checks also cover Save, Save As, Discard, slot
   upload and a real Explorer drop. These use native dialogs and real imports, beyond the headless
   harness's debug hooks. See the [2026-11-11 test report](../deploy/vm/reports/gpui-flows-2026-11-11.md).
-- **A pending metadata edit needs two toolbar Save clicks.** On a clean saved pack, editing a
-  field without Enter leaves Save disabled until the field commits. The first click commits the
-  field and enables Save; the second saves it. Reproduced on Linux and Windows. Ctrl/Cmd+S commits
-  and saves in one action.
-- **Windows working-copy cleanup logs sharing violations.** Save As, Discard and normal close
-  logged `os error 32` in `MediaPack::drop` while removing the working directory. Saved archives
-  and visible results passed, but cleanup did not. See the same test report and collected logs.
 - **gpui-component's `InputEvent::Blur`** never fires for multi-line inputs and didn't for
   single-line ones headlessly. Save, Save As, Close and switching views emit
   `editor::CommitPending` first, and each view commits any field whose text differs from what's

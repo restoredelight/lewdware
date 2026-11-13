@@ -1,0 +1,70 @@
+use super::*;
+use crate::pack::ops::lifecycle::MetadataField;
+use crate::session::Session;
+
+#[tokio::test]
+async fn discarded_working_copy_waits_for_checked_out_connection() {
+    let data = tempfile::tempdir().unwrap();
+    let pack = MediaPack::new_unsaved(data.path(), "Discard")
+        .await
+        .unwrap();
+    let dir = pack.dir().to_path_buf();
+    let lock = draft_lock_path(data.path(), pack.id());
+    let connection = pack.connection().unwrap();
+    pack.close_and_discard().await;
+    drop(pack);
+    assert!(dir.join("index.db").exists());
+    assert!(lock.exists());
+    connection.execute_batch("SELECT 1").unwrap();
+    drop(connection);
+    assert!(!dir.exists());
+    assert!(!lock.exists());
+}
+
+#[tokio::test]
+async fn saved_working_copy_waits_for_preview_view() {
+    let data = tempfile::tempdir().unwrap();
+    let pack = new_test_pack(&data.path().join("saved.lwpack"), data.path(), "Saved").await;
+    pack.save(|_, _| {}).await.unwrap();
+    let dir = pack.dir().to_path_buf();
+    let view = pack.get_view().unwrap();
+    pack.close().await;
+    drop(pack);
+    assert!(dir.join("index.db").exists());
+    drop(view);
+    assert!(!dir.exists());
+}
+
+#[tokio::test]
+async fn lifecycle_cleanup_with_session_owning_final_pack_reference() {
+    let data = tempfile::tempdir().unwrap();
+    let original = data.path().join("original.lwpack");
+    let copy = data.path().join("copy.lwpack");
+    let pack = Arc::new(new_test_pack(&original, data.path(), "Original").await);
+    pack.save(|_, _| {}).await.unwrap();
+    let old_dir = pack.dir().to_path_buf();
+    let mut session = Session::open(pack.clone()).unwrap();
+    session
+        .set_metadata(MetadataField::Name("Copy".into()))
+        .unwrap();
+    let saved_as = pack.save_as(&copy, |_, _| {}).await.unwrap().unwrap();
+    pack.close().await;
+    drop(pack);
+    drop(session);
+    assert!(!old_dir.exists());
+
+    let copy_dir = saved_as.dir().to_path_buf();
+    let mut session = Session::open(Arc::new(saved_as)).unwrap();
+    session
+        .set_metadata(MetadataField::Name("Discard this".into()))
+        .unwrap();
+    session.pack().discard_changes().await.unwrap();
+    assert_eq!(session.pack().name(), "Copy");
+    session.pack().close().await;
+    drop(session);
+    assert!(!copy_dir.exists());
+
+    let reopened = MediaPack::open(copy, data.path()).await.unwrap();
+    assert_eq!(reopened.name(), "Copy");
+    reopened.close().await;
+}

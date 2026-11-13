@@ -8,9 +8,9 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
 };
 
+use crate::pack::SqliteConnectionManager;
 use anyhow::{bail, Result};
 use r2d2::PooledConnection;
-use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::params;
 use shared::encode::FileType;
 use tokio::{

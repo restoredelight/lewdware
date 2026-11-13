@@ -4,6 +4,10 @@ mod media;
 pub mod ops;
 mod save;
 mod view;
+mod working_copy;
+
+pub use working_copy::SqliteConnectionManager;
+use working_copy::WorkingCopy;
 
 pub use behaviour::{behaviour_edit_on, membership_tag_actions};
 pub use labels::MediaUsage;
@@ -27,7 +31,6 @@ use std::{
 
 use anyhow::{anyhow, bail, Result};
 use r2d2::{Pool, PooledConnection};
-use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{params, vtab::array};
 use serde::{Deserialize, Serialize};
 use shared::{
@@ -329,7 +332,7 @@ impl AddOutcome {
 }
 
 struct Lock {
-    file: fs::File,
+    file: Option<fs::File>,
     path: PathBuf,
 }
 
@@ -342,14 +345,20 @@ impl Lock {
             .truncate(false)
             .open(&path)?;
         file.try_lock()?;
-        Ok(Self { file, path })
+        Ok(Self {
+            file: Some(file),
+            path,
+        })
     }
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        if let Err(err) = self.file.unlock() {
-            tracing::error!("{err}");
+        if let Some(file) = self.file.take() {
+            if let Err(err) = file.unlock() {
+                tracing::error!("{err}");
+            }
+            drop(file);
         }
         if let Err(err) = fs::remove_file(&self.path) {
             if err.kind() != io::ErrorKind::NotFound {
@@ -366,7 +375,6 @@ pub struct MediaPack {
     archive_io: Arc<RwLock<()>>,
     save_serial: Arc<AsyncMutex<()>>,
     garbage_collection: GarbageCollector,
-    _lock: Option<Lock>,
     header: StdRwLock<Header>,
     dir: PathBuf,
     metadata: StdRwLock<Metadata>,
@@ -375,7 +383,7 @@ pub struct MediaPack {
     saved: AtomicBool,
     revision: AtomicU64,
     closing: AtomicBool,
-    delete_on_drop: AtomicBool,
+    working_copy: Arc<WorkingCopy>,
 }
 
 pub struct MediaPackView {
@@ -475,24 +483,36 @@ enum GarbageCollectorCommand {
 struct GarbageCollector {
     sender: mpsc::Sender<GarbageCollectorCommand>,
     handle: AsyncMutex<Option<JoinHandle<()>>>,
+    _pool: Arc<Pool<SqliteConnectionManager>>,
 }
 
 impl GarbageCollector {
     fn start(pool: Pool<SqliteConnectionManager>, media_dir: PathBuf) -> Self {
         let (sender, mut receiver) = mpsc::channel(1);
+        // An idle task must not keep database handles (and the working-copy lock)
+        // alive until the runtime gets around to processing its cancellation.
+        let pool = Arc::new(pool);
+        let weak_pool = Arc::downgrade(&pool);
         let handle = tokio::spawn(async move {
             while let Some(command) = receiver.recv().await {
+                let Some(pool) = weak_pool.upgrade() else {
+                    break;
+                };
                 match command {
                     GarbageCollectorCommand::Collect => {
                         if let Err(error) =
-                            process_pending_file_deletions(pool.clone(), media_dir.clone()).await
+                            process_pending_file_deletions(pool.as_ref().clone(), media_dir.clone())
+                                .await
                         {
                             tracing::error!("loose-media garbage collection failed: {error}");
                         }
                     }
                     GarbageCollectorCommand::CollectAndWait(reply) => {
-                        let result =
-                            process_pending_file_deletions(pool.clone(), media_dir.clone()).await;
+                        let result = process_pending_file_deletions(
+                            pool.as_ref().clone(),
+                            media_dir.clone(),
+                        )
+                        .await;
                         let _ = reply.send(result);
                     }
                     GarbageCollectorCommand::Shutdown(reply) => {
@@ -505,6 +525,7 @@ impl GarbageCollector {
         Self {
             sender,
             handle: AsyncMutex::new(Some(handle)),
+            _pool: pool,
         }
     }
 
@@ -718,7 +739,8 @@ impl MediaPack {
         if !db_path.is_file() {
             bail!("draft database is missing");
         }
-        let manager = sqlite_connection_manager(&db_path);
+        let working_copy = Arc::new(WorkingCopy::new(dir.clone(), Some(lock)));
+        let manager = sqlite_connection_manager(&db_path).with_working_copy(working_copy.clone());
         let db_pool = Pool::builder().build(manager)?;
         let pool = db_pool.clone();
         let metadata = spawn_blocking(move || -> Result<_> {
@@ -737,7 +759,6 @@ impl MediaPack {
             archive_io: Arc::new(RwLock::new(())),
             save_serial: Arc::new(AsyncMutex::new(())),
             garbage_collection: GarbageCollector::start(db_pool.clone(), dir.join("media")),
-            _lock: Some(lock),
             header: StdRwLock::new(header),
             dir,
             metadata: StdRwLock::new(metadata),
@@ -746,7 +767,7 @@ impl MediaPack {
             saved: AtomicBool::new(false),
             revision: AtomicU64::new(0),
             closing: AtomicBool::new(false),
-            delete_on_drop: AtomicBool::new(false),
+            working_copy,
         };
         pack.sweep_loose_files().await?;
         Ok(pack)
@@ -796,7 +817,8 @@ impl MediaPack {
         };
 
         let db_path = dir.join("index.db");
-        let manager = sqlite_connection_manager(&db_path);
+        let working_copy = Arc::new(WorkingCopy::new(dir.clone(), lock));
+        let manager = sqlite_connection_manager(&db_path).with_working_copy(working_copy.clone());
         let db_pool = Pool::builder().build(manager)?;
 
         let pool = db_pool.clone();
@@ -817,7 +839,6 @@ impl MediaPack {
             archive_io: Arc::new(RwLock::new(())),
             save_serial: Arc::new(AsyncMutex::new(())),
             garbage_collection: GarbageCollector::start(db_pool.clone(), dir.join("media")),
-            _lock: lock,
             header: StdRwLock::new(header),
             dir,
             metadata: StdRwLock::new(metadata),
@@ -825,7 +846,7 @@ impl MediaPack {
             saved: AtomicBool::new(false),
             revision: AtomicU64::new(0),
             closing: AtomicBool::new(false),
-            delete_on_drop: AtomicBool::new(false),
+            working_copy,
             db_path,
         };
         pack.sweep_loose_files().await?;
@@ -907,7 +928,8 @@ impl MediaPack {
             db_file.flush().await?;
         }
 
-        let manager = sqlite_connection_manager(&db_path);
+        let working_copy = Arc::new(WorkingCopy::new(dir.clone(), Some(lock)));
+        let manager = sqlite_connection_manager(&db_path).with_working_copy(working_copy.clone());
         // Sized to comfortably cover the parallel-copy worker count in write_files,
         // so workers grabbing a connection to record their offset never queue on
         // the pool itself (they may still briefly serialize on SQLite's own write
@@ -958,7 +980,6 @@ impl MediaPack {
             archive_io: Arc::new(RwLock::new(())),
             save_serial: Arc::new(AsyncMutex::new(())),
             garbage_collection: GarbageCollector::start(db_pool.clone(), dir.join("media")),
-            _lock: Some(lock),
             header: StdRwLock::new(header),
             dir,
             metadata: StdRwLock::new(metadata),
@@ -966,7 +987,7 @@ impl MediaPack {
             saved: AtomicBool::new(!has_unsaved),
             revision: AtomicU64::new(0),
             closing: AtomicBool::new(false),
-            delete_on_drop: AtomicBool::new(false),
+            working_copy,
             db_path,
         };
         if sweep_orphans {
@@ -1088,7 +1109,7 @@ impl MediaPack {
 
     pub async fn close_and_discard(&self) {
         self.close().await;
-        self.delete_on_drop.store(true, Ordering::SeqCst);
+        self.working_copy.delete.store(true, Ordering::SeqCst);
     }
 
     pub async fn mark_unsaved(&self) -> Result<()> {
@@ -1251,13 +1272,10 @@ impl MediaPack {
 
 impl Drop for MediaPack {
     fn drop(&mut self) {
-        let explicitly_discarded = self.delete_on_drop.load(Ordering::Relaxed);
-        let safely_saved =
-            self.saved.load(Ordering::Relaxed) && !self.dir.join("UNSAVED").is_file();
-        if explicitly_discarded || safely_saved {
-            if let Err(err) = fs::remove_dir_all(&self.dir) {
-                tracing::error!("{err}");
-            }
+        // The pool, background collector, views and checked-out connections can outlive
+        // this value. WorkingCopy removes the directory after their SQLite handles close.
+        if self.saved.load(Ordering::Relaxed) && !self.dir.join("UNSAVED").is_file() {
+            self.working_copy.delete.store(true, Ordering::SeqCst);
         }
     }
 }
