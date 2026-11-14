@@ -124,7 +124,7 @@ impl WindowState {
             LogicalSize::new(opts.popup_opts.width, opts.popup_opts.height)
                 .to_physical(scale_factor);
 
-        let redraw = RedrawRequester::new(window.clone(), event_loop_proxy, redraw_wakeup_pending);
+        let redraw = RedrawRequester::new(event_loop_proxy, redraw_wakeup_pending);
 
         // Resolved here rather than on the Lua thread because `auto` is runtime state only the
         // main thread can read -- and resolvable this late precisely because appearance never
@@ -228,7 +228,13 @@ impl WindowState {
         self.redraw.request_redraw();
     }
 
-    /// Clears and returns this window's dirty flag. Used by the Windows `about_to_wait` path.
+    /// Mark the window as needing a draw without waking the event loop; see
+    /// [`RedrawRequester::mark`].
+    pub fn mark_redraw(&self) {
+        self.redraw.mark();
+    }
+
+    /// Clears and returns this window's dirty flag. `about_to_wait` draws the windows it is set on.
     pub fn take_redraw_requested(&self) -> bool {
         self.redraw.take_requested()
     }

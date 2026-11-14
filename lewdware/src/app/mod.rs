@@ -22,7 +22,7 @@ use crate::media::{
 };
 use crate::monitor::Monitors;
 use crate::wgpu::WgpuState;
-use crate::window::{Popup, WindowPool};
+use crate::window::{FrameBatch, Popup, WindowPool};
 
 mod actions;
 mod pending;
@@ -272,20 +272,10 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
                 return;
             };
 
+            // The system wants the window drawn (it was exposed, say). `about_to_wait` draws it,
+            // along with every other window due a frame.
             if event == WindowEvent::RedrawRequested {
-                popup.state.take_redraw_requested();
-            }
-
-            if event == WindowEvent::RedrawRequested {
-                match popup.render() {
-                    Ok(outcome) => {
-                        if outcome.finished {
-                            self.remove_item(popup_id);
-                            return;
-                        }
-                    }
-                    Err(err) => tracing::error!("Error rendering window: {err}"),
-                }
+                popup.state.mark_redraw();
             } else {
                 popup.handle_event(&event);
             }
@@ -382,6 +372,12 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
         }
     }
 
+    /// Draws every window that is due a frame, all in one GPU submission (see `FrameBatch`), and
+    /// decides how long the loop may sleep.
+    ///
+    /// Every window is drawn here rather than in its `RedrawRequested`, on every platform: that is
+    /// what lets their frames share a submission. (Windows always worked this way, for
+    /// <https://github.com/rust-windowing/winit/issues/3648>.)
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let mut poll = false;
         // The soonest a playing video needs rendering again, for the loop to sleep until.
@@ -389,6 +385,8 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
         let mut finished_videos = Vec::new();
         let mut finished_audio_fades = Vec::new();
         let mut finished_video_fades = Vec::new();
+        let mut batch = FrameBatch::default();
+        let now = std::time::Instant::now();
 
         for (id, item) in self.items.iter_mut() {
             if let ItemSlot::Audio(player) = item {
@@ -404,16 +402,22 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
                 continue;
             };
 
+            // Animation steps first, so a window that moved or faded is drawn on this same pass.
+            if popup.state.is_moving() {
+                popup.state.update_position();
+                poll = true;
+            }
+
+            if popup.state.is_fading() {
+                popup.state.update_fade();
+                poll = true;
+            }
+
             if popup.is_video() {
-                // Redraw only a video whose next frame is due, and sleep until the soonest of the
-                // rest. A redraw request wakes the loop at once, so asking for one on every pass
-                // spun it flat out.
-                if let Some(at) = popup.next_video_wakeup() {
-                    if at <= std::time::Instant::now() {
-                        popup.state.request_redraw();
-                    } else {
-                        wake_at = Some(wake_at.map_or(at, |soonest| soonest.min(at)));
-                    }
+                // Draw only a video whose next frame is due; asking for every video to be drawn
+                // on every pass spun the loop flat out.
+                if popup.next_video_wakeup().is_some_and(|at| at <= now) {
+                    popup.state.mark_redraw();
                 }
                 // A volume fade steps on every pass, so it still polls.
                 if popup.is_fading_volume() {
@@ -424,28 +428,25 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
                 }
             }
 
-            let redraw_requested = popup.state.take_redraw_requested();
-
-            // Handle rendering manually on Windows, rather than through RedrawRequested
-            // See https://github.com/rust-windowing/winit/issues/3648
-            if cfg!(target_os = "windows") && redraw_requested {
-                match popup.render() {
-                    Ok(outcome) if outcome.finished => finished_videos.push(*id),
+            if popup.state.take_redraw_requested() {
+                match popup.render_into(&mut batch) {
+                    Ok(outcome) if outcome.finished => {
+                        finished_videos.push(*id);
+                        continue;
+                    }
                     Ok(_) => {}
                     Err(err) => tracing::error!("Error rendering window: {err}"),
                 }
             }
 
-            if popup.state.is_moving() {
-                popup.state.update_position();
-                poll = true;
-            }
-
-            if popup.state.is_fading() {
-                popup.state.update_fade();
-                poll = true;
+            // Asked after drawing, so a video drawn just now sleeps until its *next* frame:
+            // nothing else would wake the loop for it.
+            if let Some(at) = popup.next_video_wakeup() {
+                wake_at = Some(wake_at.map_or(at, |soonest| soonest.min(at)));
             }
         }
+
+        batch.submit();
 
         for id in finished_videos {
             self.remove_item(id);
@@ -471,9 +472,17 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
         if poll {
             event_loop.set_control_flow(ControlFlow::Poll);
         } else if let Some(at) = wake_at {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(at));
+            // Late by up to `FRAME_COALESCE`, so the frames falling due around the same time are
+            // drawn on one pass and share a submission.
+            event_loop.set_control_flow(ControlFlow::WaitUntil(at + FRAME_COALESCE));
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
         }
     }
 }
+
+/// How late a video frame may go up so that frames falling due close together are drawn on the
+/// same pass and share one submission. Well under the 16.7 ms a 60 Hz display shows each frame
+/// for: the compositor only puts frames up at vsync anyway, so a frame this late usually shows on
+/// the same refresh it would have.
+const FRAME_COALESCE: std::time::Duration = std::time::Duration::from_millis(4);

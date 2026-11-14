@@ -1,0 +1,25 @@
+{
+  "$schema": "../../docs/src/data/config.schema.json",
+  "id": "44629ae5-6d9f-4de2-8b01-75ab5fea9ae3",
+  "name": "Video stress",
+  "version": "0.1.0",
+  "author": "restoredelight",
+  "include": ["src"],
+  "entrypoint": "src/main.lua",
+  "options": {
+    "windows": {
+      "label": "Windows",
+      "description": "How many video popups to keep open at once",
+      "type": "integer",
+      "default": 10,
+      "min": 1,
+      "max": 128
+    },
+    "audio": {
+      "label": "Audio",
+      "description": "Play each video's soundtrack, so audio decode and the audio clock are part of the load",
+      "type": "boolean",
+      "default": false
+    }
+  }
+}

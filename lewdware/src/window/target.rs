@@ -236,16 +236,28 @@ impl RenderTarget {
         Ok(())
     }
 
-    /// Acquire a swapchain frame, open a render pass cleared to the window's clear colour, and
-    /// hand it to `draw_fn`. The viewport starts out covering the whole outer window; callers
-    /// that draw into a sub-rect are responsible for narrowing it.
-    /// Acquire a swapchain frame, open a render pass cleared to the window's clear colour, and
-    /// hand it to `draw_fn`. The viewport starts out covering the whole outer window; callers
-    /// that draw into a sub-rect are responsible for narrowing it.
+    /// Draw one frame on its own and submit it now: [`Self::draw_wgpu_into`] with a batch of one.
+    /// For the frames that must be on screen before something else happens (`pre_show`, the
+    /// first frame of a window), and for tests. Returns the submission, if there was one.
     pub fn draw_wgpu(
         &mut self,
         draw_fn: impl FnOnce(&mut wgpu::RenderPass<'static>),
     ) -> Result<Option<wgpu::SubmissionIndex>> {
+        let mut batch = FrameBatch::default();
+        self.draw_wgpu_into(&mut batch, draw_fn)?;
+        Ok(batch.submit())
+    }
+
+    /// Acquire a swapchain frame, record a render pass into `batch` cleared to the window's clear
+    /// colour, and hand it to `draw_fn`. The frame goes up when the batch is submitted. The
+    /// viewport starts out covering the whole outer window; callers that draw into a sub-rect are
+    /// responsible for narrowing it. Returns whether a frame was recorded: none is when the
+    /// swapchain had no image to give.
+    pub fn draw_wgpu_into(
+        &mut self,
+        batch: &mut FrameBatch,
+        draw_fn: impl FnOnce(&mut wgpu::RenderPass<'static>),
+    ) -> Result<bool> {
         match &mut self.surface {
             Surface::Wgpu {
                 surface,
@@ -259,11 +271,11 @@ impl RenderTarget {
                 let output = match surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(surface_texture) => surface_texture,
                     wgpu::CurrentSurfaceTexture::Suboptimal(surface_texture) => surface_texture,
-                    wgpu::CurrentSurfaceTexture::Timeout => return Ok(None),
+                    wgpu::CurrentSurfaceTexture::Timeout => return Ok(false),
                     wgpu::CurrentSurfaceTexture::Outdated => {
                         surface.configure(&wgpu.device, surface_config);
                         self.request_redraw();
-                        return Ok(None);
+                        return Ok(false);
                     }
                     wgpu::CurrentSurfaceTexture::Lost => {
                         *surface = wgpu
@@ -271,9 +283,9 @@ impl RenderTarget {
                             .create_surface(self.window.clone().expect("windowed target"))?;
                         surface.configure(&wgpu.device, surface_config);
                         self.request_redraw();
-                        return Ok(None);
+                        return Ok(false);
                     }
-                    wgpu::CurrentSurfaceTexture::Occluded => return Ok(None),
+                    wgpu::CurrentSurfaceTexture::Occluded => return Ok(false),
                     wgpu::CurrentSurfaceTexture::Validation => {
                         bail!("Validation error")
                     }
@@ -283,8 +295,8 @@ impl RenderTarget {
                     .texture
                     .create_view(&wgpu::TextureViewDescriptor::default());
 
-                let idx = record_frame(
-                    wgpu,
+                record_pass(
+                    batch.encoder(wgpu),
                     &view,
                     self.clear_color,
                     surface_config.width,
@@ -292,22 +304,23 @@ impl RenderTarget {
                     draw_fn,
                 );
 
-                output.present();
-                Ok(Some(idx))
+                batch.frames.push(output);
+                Ok(true)
             }
             #[cfg(test)]
             Surface::Offscreen { texture, .. } => {
                 let wgpu = self.wgpu_state.as_ref().unwrap();
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-                Ok(Some(record_frame(
-                    wgpu,
+                record_pass(
+                    batch.encoder(wgpu),
                     &view,
                     self.clear_color,
                     self.outer_size.width,
                     self.outer_size.height,
                     draw_fn,
-                )))
+                );
+                Ok(true)
             }
             _ => bail!("Called draw_wgpu on a non-GPU surface"),
         }
@@ -455,46 +468,110 @@ impl RenderTarget {
     }
 }
 
-/// Clear `view`, open a render pass over the whole target, run `draw_fn`, and submit.
-fn record_frame(
-    wgpu: &WgpuState,
+/// The frames of every window drawn in one pass of the event loop, submitted together.
+///
+/// Each window used to submit its own frame. A submission has a fixed cost in the driver, and on
+/// some (Intel's Linux driver, for one) a cost that grows with how many GPU buffers exist at all,
+/// so with dozens of windows open the submissions alone had the main thread flat out. Uploads
+/// made along the way (`Queue::write_texture`, `write_buffer`) are fine to mix in: wgpu runs them
+/// all before the batch's commands, and no two windows share a texture or buffer.
+///
+/// Each window still records into a command buffer of its own ([`Self::end_window`] closes it);
+/// only the submission is shared. Recording every window into one command list failed on D3D12
+/// (WARP, at least): with a dozen swapchain images in it, closing the list returned
+/// `E_INVALIDARG` and left the device unusable.
+#[derive(Default)]
+pub struct FrameBatch {
+    queue: Option<Arc<wgpu::Queue>>,
+    /// The window being drawn: its encoder, created on first use.
+    encoder: Option<wgpu::CommandEncoder>,
+    /// Command buffers to run before every window's: egui's, from `update_buffers`.
+    before: Vec<wgpu::CommandBuffer>,
+    /// Finished windows' command buffers, in the order they were drawn.
+    windows: Vec<wgpu::CommandBuffer>,
+    /// Swapchain images drawn into, presented once the batch has been submitted.
+    frames: Vec<wgpu::SurfaceTexture>,
+}
+
+impl FrameBatch {
+    /// The current window's encoder, created on first use. Every window shares one wgpu device.
+    pub fn encoder(&mut self, wgpu: &WgpuState) -> &mut wgpu::CommandEncoder {
+        self.queue.get_or_insert_with(|| wgpu.queue.clone());
+        self.encoder.get_or_insert_with(|| {
+            wgpu.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Window Frame Encoder"),
+                })
+        })
+    }
+
+    /// Command buffers that must run before anything recorded into [`Self::encoder`].
+    pub fn run_first(&mut self, wgpu: &WgpuState, buffers: Vec<wgpu::CommandBuffer>) {
+        self.queue.get_or_insert_with(|| wgpu.queue.clone());
+        self.before.extend(buffers);
+    }
+
+    /// The current window is done: close its command buffer, so the next window starts its own.
+    pub fn end_window(&mut self) {
+        if let Some(encoder) = self.encoder.take() {
+            self.windows.push(encoder.finish());
+        }
+    }
+
+    /// Submit everything recorded, in one submission, then present every frame. `None` if
+    /// nothing was recorded.
+    pub fn submit(mut self) -> Option<wgpu::SubmissionIndex> {
+        self.end_window();
+        let Self {
+            queue,
+            mut before,
+            windows,
+            frames,
+            ..
+        } = self;
+        let queue = queue?;
+
+        before.extend(windows);
+        let index = queue.submit(before);
+
+        for frame in frames {
+            frame.present();
+        }
+
+        Some(index)
+    }
+}
+
+/// Clear `view`, open a render pass over the whole target in `encoder`, and run `draw_fn`.
+fn record_pass(
+    encoder: &mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     clear_color: wgpu::Color,
     width: u32,
     height: u32,
     draw_fn: impl FnOnce(&mut wgpu::RenderPass<'static>),
-) -> wgpu::SubmissionIndex {
-    let mut encoder = wgpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Wgpu Surface Render Encoder"),
-        });
+) {
+    let rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Render Pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(clear_color),
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    let mut rpass = rpass.forget_lifetime();
 
-    {
-        let rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Render Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear_color),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        let mut rpass = rpass.forget_lifetime();
+    rpass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
 
-        rpass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-
-        draw_fn(&mut rpass);
-    }
-
-    wgpu.queue.submit(Some(encoder.finish()))
+    draw_fn(&mut rpass);
 }
 
 type SoftbufferContextAndSurface = (

@@ -349,7 +349,10 @@ mod shared_output_lifecycle {
     fn players_share_one_stream_and_a_new_one_opens_after_the_last_goes() {
         let first = shared_output().expect("an output device");
         let second = shared_output().expect("an output device");
-        assert!(Arc::ptr_eq(&first, &second), "a second player opened a stream of its own");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "a second player opened a stream of its own"
+        );
 
         let old = Arc::downgrade(&first);
         drop((first, second));

@@ -8,6 +8,7 @@ use winit::{dpi::PhysicalSize, event::WindowEvent, window::Window};
 
 use crate::wgpu::WgpuState;
 use crate::window::RedrawRequester;
+use crate::window::target::FrameBatch;
 
 /// GPU-accelerated egui renderer that does NOT own a wgpu surface. It renders into the caller's
 /// existing `wgpu::RenderPass<'static>` (obtained via [`RenderTarget::draw_wgpu`]).
@@ -153,13 +154,14 @@ impl EguiGpuRenderer {
 
     /// Render the egui UI into the internal intermediate texture.
     ///
-    /// This submits its own command buffer. After this returns, `self.bind_group` holds the
-    /// freshly rendered frame and can be blitted into the window surface via `draw_wgpu`.
+    /// The pass is recorded into `batch`, ahead of the window's own pass that blits the texture
+    /// (via `self.bind_group`), so both go up in the batch's one submission.
     ///
     /// * `inner_size` — physical pixel size of the egui content area (excluding decorations).
     pub fn render_to_texture(
         &mut self,
         wgpu_state: &WgpuState,
+        batch: &mut FrameBatch,
         window: &Arc<Window>,
         inner_size: PhysicalSize<u32>,
         run_ui: impl FnMut(&mut Ui),
@@ -207,17 +209,12 @@ impl EguiGpuRenderer {
             .context
             .tessellate(full_output.shapes, pixels_per_point);
 
-        let mut encoder =
-            wgpu_state
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("egui_texture_encoder"),
-                });
+        let encoder = batch.encoder(wgpu_state);
 
-        let mut extra_cbs = self.renderer.update_buffers(
+        let extra_cbs = self.renderer.update_buffers(
             &wgpu_state.device,
             &wgpu_state.queue,
-            &mut encoder,
+            encoder,
             &paint_jobs,
             &screen_descriptor,
         );
@@ -246,8 +243,7 @@ impl EguiGpuRenderer {
                 .render(&mut rpass, &paint_jobs, &screen_descriptor);
         }
 
-        extra_cbs.push(encoder.finish());
-        wgpu_state.queue.submit(extra_cbs);
+        batch.run_first(wgpu_state, extra_cbs);
 
         Ok(())
     }

@@ -16,6 +16,7 @@ use crate::window::layer::egui_renderer::{EguiCPUWindow, EguiGpuRenderer};
 use crate::window::layer::{CpuFrame, GpuFrame, LayerStatus};
 use crate::window::state::WindowState;
 use crate::window::surface::Buffer;
+use crate::window::target::FrameBatch;
 use crate::window::target::RenderTarget;
 use crate::window::theme::{self, Theme, WidgetEdge, to_color32};
 
@@ -586,6 +587,7 @@ impl EguiLayer {
         &mut self,
         state: &WindowState,
         frame: &GpuFrame<'_>,
+        batch: &mut FrameBatch,
     ) -> Result<LayerStatus> {
         let EguiBackend::Gpu(gpu) = &mut self.backend else {
             return Ok(LayerStatus::Idle);
@@ -598,7 +600,7 @@ impl EguiLayer {
         let default_button_style = self.default_button_style;
 
         let mut interaction = None;
-        gpu.render_to_texture(frame.wgpu, &window, inner_size, |ui| {
+        gpu.render_to_texture(frame.wgpu, batch, &window, inner_size, |ui| {
             interaction = paint.run(ui, &edge, default_button_style);
         })?;
         gpu.set_opacity(&frame.wgpu.queue, frame.opacity);

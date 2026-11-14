@@ -11,7 +11,7 @@ use crate::window::layer::{
     CpuFrame, EguiLayer, GpuFrame, ImageLayer, Layer, LayerInit, LayerStatus, Rect, VideoLayer,
 };
 use crate::window::state::WindowState;
-use crate::window::target::RenderTarget;
+use crate::window::target::{FrameBatch, RenderTarget};
 
 /// A live popup window: its content, where that content is drawn, and everything about the
 /// window that isn't either of those.
@@ -23,11 +23,12 @@ pub struct Popup {
     pub target: RenderTarget,
 }
 
-/// What one [`Popup::render`] produced.
+/// What one [`Popup::render`] or [`Popup::render_into`] produced.
 #[derive(Default)]
 pub struct RenderOutcome {
     /// The wgpu submission, when a GPU frame was actually submitted. Callers that need the frame
-    /// on screen before moving the window (see [`RenderTarget::gpu_sync`]) wait on this.
+    /// on screen before moving the window (see [`RenderTarget::gpu_sync`]) wait on this. Always
+    /// `None` from `render_into`, whose frame goes up with the rest of its batch.
     pub submission: Option<wgpu::SubmissionIndex>,
     /// The content finished (a video ran to its end) and the window should be closed.
     pub finished: bool,
@@ -107,9 +108,22 @@ impl Popup {
         }
     }
 
-    /// Draw one frame: prepare the content layer and the decorations, then — if either has
-    /// something new to show — submit a frame with the content underneath the decorations.
+    /// Draw one frame and submit it straight away, for a frame that has to be on screen before
+    /// something else happens (a window's first frame, before it is shown). Everything else is
+    /// drawn with [`Self::render_into`], batched with every other window due a frame.
     pub fn render(&mut self) -> Result<RenderOutcome> {
+        let mut batch = FrameBatch::default();
+        let outcome = self.render_into(&mut batch)?;
+        Ok(RenderOutcome {
+            submission: batch.submit(),
+            ..outcome
+        })
+    }
+
+    /// Draw one frame into `batch`: prepare the content layer and the decorations, then — if
+    /// either has something new to show — record a frame with the content underneath the
+    /// decorations. A GPU frame goes up when the batch is submitted; a CPU one is presented now.
+    pub fn render_into(&mut self, batch: &mut FrameBatch) -> Result<RenderOutcome> {
         // A wgpu device loss silently swaps the surface for a software one. The layer's GPU
         // resources are meaningless against the new surface, so rebuild them before drawing;
         // without this the window renders nothing ever again.
@@ -123,13 +137,20 @@ impl Popup {
         let opacity = self.state.opacity;
 
         if self.target.is_gpu() {
-            self.render_gpu(content, opacity)
+            let outcome = self.render_gpu(content, opacity, batch);
+            batch.end_window();
+            outcome
         } else {
             self.render_cpu(content)
         }
     }
 
-    fn render_gpu(&mut self, content: Rect, opacity: f32) -> Result<RenderOutcome> {
+    fn render_gpu(
+        &mut self,
+        content: Rect,
+        opacity: f32,
+        batch: &mut FrameBatch,
+    ) -> Result<RenderOutcome> {
         let wgpu = self.target.wgpu_state().clone();
         let pipeline = self.target.rgba_pipeline();
 
@@ -140,7 +161,7 @@ impl Popup {
             opacity,
         };
 
-        let status = self.layer.prepare_gpu(&self.state, &frame)?;
+        let status = self.layer.prepare_gpu(&self.state, &frame, batch)?;
         self.send_fired_cues();
         if status == LayerStatus::Finished {
             return Ok(RenderOutcome {
@@ -162,17 +183,14 @@ impl Popup {
 
         let layer = &self.layer;
         let decorations = self.state.decorations();
-        let submission = self.target.draw_wgpu(|rpass| {
+        self.target.draw_wgpu_into(batch, |rpass| {
             layer.draw_gpu(rpass, &frame);
             decorations.draw_gpu(rpass, &pipeline);
         })?;
 
         self.layer.flush_events(&self.state);
 
-        Ok(RenderOutcome {
-            submission,
-            finished: false,
-        })
+        Ok(RenderOutcome::default())
     }
 
     fn render_cpu(&mut self, content: Rect) -> Result<RenderOutcome> {

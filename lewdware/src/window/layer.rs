@@ -4,7 +4,7 @@ use winit::event::WindowEvent;
 use crate::wgpu::WgpuState;
 use crate::window::state::WindowState;
 use crate::window::surface::Buffer;
-use crate::window::target::RenderTarget;
+use crate::window::target::{FrameBatch, RenderTarget};
 
 pub mod bevel;
 mod egui;
@@ -151,15 +151,18 @@ impl Layer {
         }
     }
 
+    /// Get the layer's content ready for a frame. GPU work it needs done before the window's
+    /// own pass (egui rendering its UI to a texture) is recorded into `batch`.
     pub fn prepare_gpu(
         &mut self,
         state: &WindowState,
         frame: &GpuFrame<'_>,
+        batch: &mut FrameBatch,
     ) -> Result<LayerStatus> {
         match self {
             Self::Image(layer) => layer.prepare_gpu(frame),
             Self::Video(layer) => layer.prepare_gpu(frame),
-            Self::Egui(layer) => layer.prepare_gpu(state, frame),
+            Self::Egui(layer) => layer.prepare_gpu(state, frame, batch),
         }
     }
 
