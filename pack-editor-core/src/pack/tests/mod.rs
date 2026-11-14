@@ -13,6 +13,7 @@ mod storage;
 mod timeline;
 mod timing;
 mod view;
+mod working_copy;
 
 use rusqlite::params;
 use shared::behaviour::Behaviour;

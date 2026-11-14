@@ -45,6 +45,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::editor_db;
+use super::working_copy::{self, Commit};
 
 impl MediaPack {
     pub(super) async fn create_save_snapshot(&self) -> Result<SaveSnapshot> {
@@ -163,6 +164,7 @@ impl MediaPack {
     pub(super) async fn reconcile_save_snapshot(
         &self,
         snapshot: &SaveSnapshot,
+        committed_seq: u64,
         mark_snapshot_saved: bool,
     ) -> Result<bool> {
         let reconcile_started = Instant::now();
@@ -228,6 +230,13 @@ impl MediaPack {
                  WHERE singleton = 1",
                 params![generation_id, saved_state_id],
             )?;
+            working_copy::advance_base(
+                &tx,
+                &Commit {
+                    seq: committed_seq,
+                    generation: Some(generation_id.clone()),
+                },
+            )?;
             tx.commit()?;
             // This is a dedicated connection. Closing it below reliably discards the attachment;
             // a fallible DETACH after commit must not turn a durable save into a reported failure.
@@ -282,6 +291,11 @@ impl MediaPack {
         let index = tokio::fs::read(&snapshot.runtime_path).await?;
         let mut file = OpenOptions::new().write(true).open(archive_path).await?;
         let previous = self.header.read().unwrap().clone();
+        self.record_pending(Commit {
+            seq: previous.seq + 1,
+            generation: Some(snapshot.generation_id.clone()),
+        })
+        .await?;
         let pack = self
             .path
             .clone()
@@ -289,6 +303,13 @@ impl MediaPack {
         let header = commit_index(&mut file, &previous, offset, &index, &pack).await?;
         log_save_phase("commit_index_and_header", tail_started);
         Ok((header, committed))
+    }
+
+    /// Notes in the working copy that `pending` is about to be committed (see
+    /// [`working_copy::record_pending`]). Must succeed before the commit's header is written.
+    pub(super) async fn record_pending(&self, pending: Commit) -> Result<()> {
+        let pool = self.db_pool.clone();
+        spawn_blocking(move || working_copy::record_pending(&*pool.get()?, &pending)).await?
     }
 
     /// Appends the snapshot's new media and index to the live pack and commits them.
@@ -320,9 +341,10 @@ impl MediaPack {
         .await?;
 
         let _mutation_guard = self.saving.write().await;
+        let seq = committed.seq;
         *self.header.write().unwrap() = committed;
         self.note_committed(Some(ranges), false);
-        if self.reconcile_save_snapshot(snapshot, true).await? {
+        if self.reconcile_save_snapshot(snapshot, seq, true).await? {
             self.mark_saved().await?;
         }
         Ok(())
@@ -349,16 +371,34 @@ impl MediaPack {
             Ok(opened)
         })
         .await??;
-        let mut header = self.header.write().unwrap();
-        if *header != opened.header {
-            tracing::warn!(
-                "a failed save's commit reached the disk; continuing from seq {}",
-                opened.header.seq
-            );
-            // What that commit references isn't known here, so clearing waits for the next one.
-            self.note_committed(None, false);
-        }
-        *header = opened.header;
+        let landed = {
+            let mut header = self.header.write().unwrap();
+            let landed = *header != opened.header;
+            if landed {
+                tracing::warn!(
+                    "a failed save's commit reached the disk; continuing from seq {}",
+                    opened.header.seq
+                );
+                // What that commit references isn't known here, so clearing waits for the next
+                // one.
+                self.note_committed(None, false);
+            }
+            *header = opened.header;
+            landed
+        };
+        // The working copy is now a draft of whichever commit is on disk: the pending one if it
+        // landed, the one before if not.
+        let pool = self.db_pool.clone();
+        spawn_blocking(move || -> Result<()> {
+            let connection = pool.get()?;
+            let record = working_copy::Record::read(&connection)?;
+            let base = if landed { record.pending } else { record.base };
+            if let Some(base) = base {
+                working_copy::advance_base(&connection, &base)?;
+            }
+            Ok(())
+        })
+        .await??;
         Ok(())
     }
 
@@ -744,7 +784,11 @@ impl MediaPack {
         if self.closing.load(Ordering::SeqCst) {
             bail!("pack is closing");
         }
-        if self.path.as_deref() == Some(path) {
+        let same_file = |a: &Path, b: &Path| match (fs::canonicalize(a), fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => a == b,
+        };
+        if self.path.as_deref().is_some_and(|current| same_file(current, path)) {
             self.save(on_progress).await?;
             return Ok(None);
         }
@@ -817,10 +861,9 @@ impl MediaPack {
             self.mark_saved().await?;
         }
 
-        let opened = Self::open_internal(path.to_path_buf(), &self.data_dir, false, true).await?;
-        if first_save {
-            self.saved.store(false, Ordering::Relaxed);
-        }
+        // The new file gets a working copy of its own (keyed by its path). This one, now saved,
+        // goes when it's dropped: for an untitled draft, that's the draft.
+        let opened = Self::open_internal(path.to_path_buf(), &self.data_dir, true).await?;
         Ok(Some(opened))
     }
 

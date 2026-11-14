@@ -20,6 +20,7 @@ const MIGRATION_1: &str = concat!(
 const MIGRATIONS: &[&str] = &[
     MIGRATION_1,
     include_str!("migrations/0002_lookup_indexes.sql"),
+    include_str!("migrations/0003_working_copy_base.sql"),
 ];
 
 /// The behaviour document's structural half (see `shared::behaviour::Behaviour`), in an order that
@@ -488,6 +489,11 @@ pub fn set_runtime_generation(runtime: &Connection, generation: &str) -> Result<
         params![generation.as_bytes(), ARCHIVE_GENERATION_KEY],
     )?;
     Ok(())
+}
+
+/// The archive generation a runtime index (a pack's embedded database) was committed with.
+pub fn runtime_generation(path: &Path) -> Result<Option<String>> {
+    runtime_marker(path, ARCHIVE_GENERATION_KEY)
 }
 
 fn runtime_marker(path: &Path, key: &str) -> Result<Option<String>> {

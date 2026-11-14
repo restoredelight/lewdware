@@ -14,6 +14,7 @@ use super::*;
 use crate::pack::{
     failpoints::{self, Step},
     save::committed_end,
+    working_copy,
 };
 
 /// Each media id in the committed index, with its offset.
@@ -92,10 +93,18 @@ impl Scenario {
 }
 
 /// Copies the pack and the editor's data folder the way a crash at this instant would leave
-/// them, into `into`. Lock files are left out: a crashed process holds no locks.
+/// them, into `into`. Lock files are left out: a crashed process holds no locks. Working copies
+/// are keyed by the pack's path, so the pack's moves to the copy's key.
 fn crash_image(pack: &Path, data: &Path, into: &Path) {
-    fs::copy(pack, into.join("pack.lwpack")).unwrap();
-    copy_dir(data, &into.join("data"));
+    let copy = into.join("pack.lwpack");
+    fs::copy(pack, &copy).unwrap();
+    let image = into.join("data");
+    copy_dir(data, &image);
+    fs::rename(
+        working_copy::saved_dir(&image, pack),
+        working_copy::saved_dir(&image, &copy),
+    )
+    .unwrap();
 }
 
 fn copy_dir(from: &Path, to: &Path) {

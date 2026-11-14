@@ -95,6 +95,9 @@ struct Opened {
     edgeware: Option<(EdgewareMedia, Vec<ConversionWarning>)>,
     /// A saved pack with unsaved work recovered from an earlier session.
     recovered: bool,
+    /// Unsaved work from an earlier session was made against a version of the pack that's since
+    /// been replaced, so it was discarded.
+    discarded_stale_draft: bool,
 }
 
 /// What closing is for: back to the start screen, or quitting.
@@ -113,6 +116,9 @@ pub struct Root {
     confirm_close: Option<CloseIntent>,
     /// "Discard changes" is waiting on its confirmation.
     confirm_discard: bool,
+    /// The open pack's name, while the editor says its old unsaved changes were discarded.
+    stale_draft_notice: Option<String>,
+    stale_draft_focused: bool,
     /// What the window title was last set to.
     title: String,
     /// Bumped by every save, so an idle compaction only runs for the latest one.
@@ -140,6 +146,8 @@ impl Root {
             error: None,
             confirm_close: None,
             confirm_discard: false,
+            stale_draft_notice: None,
+            stale_draft_focused: false,
             title: APP_TITLE.to_string(),
             idle_compaction: 0,
             quit_after_close: false,
@@ -228,6 +236,9 @@ impl Root {
     }
 
     fn show_editor(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
+        let stale_draft_notice = opened
+            .discarded_stale_draft
+            .then(|| opened.session.pack().name());
         let editor = self.new_editor(opened.session, cx);
         if let Some((media, warnings)) = opened.edgeware {
             editor.update(cx, |editor, cx| editor.import_edgeware(media, warnings, cx));
@@ -242,7 +253,51 @@ impl Root {
         }
         let shell = cx.new(|cx| Shell::new(editor.clone(), window, cx));
         self.screen = Screen::Editor { editor, shell };
+        // The notice's dialog takes focus once it's showing (so Escape closes it).
+        self.stale_draft_notice = stale_draft_notice;
+        self.stale_draft_focused = false;
         window.focus(&self.focus, cx);
+    }
+
+    fn dismiss_stale_draft_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stale_draft_notice = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn stale_draft_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if !matches!(self.screen, Screen::Editor { .. }) {
+            return None;
+        }
+        let name = self.stale_draft_notice.as_ref()?;
+        if !self.stale_draft_focused {
+            // On the next frame: the editor's first render (this one) creates its view, which
+            // takes focus.
+            self.stale_draft_focused = true;
+            let focus = self.dialog_focus.clone();
+            window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+        }
+        let (ok, close) = (cx.entity(), cx.entity());
+        Some(ui::dialog(
+            "Unsaved changes discarded",
+            format!(
+                "\"{name}\" had changes from an earlier session that were never saved, but the \
+                 pack has been changed elsewhere since. They were made to a version that no \
+                 longer exists, so they've been discarded and the pack is shown as it is now."
+            ),
+            vec![DialogAction::new("OK", Variant::Primary, move |_, window, cx| {
+                ok.update(cx, |this, cx| this.dismiss_stale_draft_notice(window, cx))
+            })],
+            move |window, cx| {
+                close.update(cx, |this, cx| this.dismiss_stale_draft_notice(window, cx))
+            },
+            &self.dialog_focus,
+            window,
+        ))
     }
 
     fn new_editor(&mut self, session: Session, cx: &mut Context<Self>) -> Entity<Editor> {
@@ -282,6 +337,7 @@ impl Root {
                     session,
                     edgeware: None,
                     recovered: false,
+                    discarded_stale_draft: false,
                 };
                 self.show_editor(opened, window, cx);
             }
@@ -300,6 +356,7 @@ impl Root {
                                         session,
                                         edgeware: None,
                                         recovered: false,
+                                        discarded_stale_draft: false,
                                     };
                                     this.show_editor(opened, window, cx);
                                 }
@@ -990,6 +1047,7 @@ impl Render for Root {
         let dialog = self.close_dialog(window, cx);
         let recovered = self.recovered_dialog(window, cx);
         let discard = self.discard_dialog(window, cx);
+        let stale_draft = self.stale_draft_dialog(window, cx);
 
         div()
             .key_context(KEY_CONTEXT)
@@ -1038,6 +1096,7 @@ impl Render for Root {
             .children(dialog)
             .children(recovered)
             .children(discard)
+            .children(stale_draft)
     }
 }
 
@@ -1135,6 +1194,7 @@ async fn open_session(
 
     // A saved pack with an unsaved working copy left over from an earlier session.
     let recovered = from_file && !pack.is_saved_now();
+    let discarded_stale_draft = pack.discarded_stale_draft();
     let session = runtime::blocking(move || Session::open(Arc::new(pack)))
         .await?
         .context("Couldn't read the pack's media")?;
@@ -1142,6 +1202,7 @@ async fn open_session(
         session,
         edgeware,
         recovered,
+        discarded_stale_draft,
     }))
 }
 

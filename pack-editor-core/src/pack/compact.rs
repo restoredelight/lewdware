@@ -216,6 +216,13 @@ impl MediaPack {
             }
         })
         .await??;
+        // Before the rename can make it the pack: a crash after that has to find the working
+        // copy a draft of the compacted pack.
+        self.record_pending(Commit {
+            seq: header.seq + 1,
+            generation: Some(generation.clone()),
+        })
+        .await?;
         let index_offset = HEADER_SIZE as u64 + footprint.live_media;
         let mut out = File::from_std(fs::OpenOptions::new().write(true).open(file.path())?);
         let new_header = commit_index(&mut out, &header, index_offset, &index_bytes, &pack).await?;
@@ -243,6 +250,7 @@ impl MediaPack {
             }
         })
         .await??;
+        let new_seq = new_header.seq;
         *self.header.write().unwrap() = new_header;
         self.note_committed(Some(ranges), true);
         let pool = self.db_pool.clone();
@@ -264,6 +272,13 @@ impl MediaPack {
             tx.execute(
                 "UPDATE editor_state SET archive_generation = ? WHERE singleton = 1",
                 [&generation],
+            )?;
+            working_copy::advance_base(
+                &tx,
+                &Commit {
+                    seq: new_seq,
+                    generation: Some(generation.clone()),
+                },
             )?;
             tx.commit()?;
             Ok(())

@@ -33,6 +33,8 @@
 #   --seed N      seed a draft pack with N files before launching
 #   --fixtures F  seed real media from seed_previews' JSON manifest instead
 #   --saved-fixtures F  seed the same fixtures into a saved archive
+#   --stale-draft  seed a saved pack whose unsaved draft is stale (changed elsewhere since), so
+#                 opening it from the recent list shows "Unsaved changes discarded"
 #   --gpu         use private headless sway/Xwayland on the real GPU (needs sway, grim)
 #   --no-build    don't build first
 #   --settle N    seconds to wait after launch before the first step (default 4)
@@ -46,12 +48,13 @@
 
 set -euo pipefail
 
-build=1 settle=4 keep=0 seed='' fixtures='' saved=0 gpu=0
+build=1 settle=4 keep=0 seed='' fixtures='' saved=0 gpu=0 stale=0
 while [[ $# -gt 0 && $1 == --* ]]; do
     case $1 in
         --seed) seed=$2; shift ;;
         --fixtures) fixtures=$(realpath "$2"); shift ;;
         --saved-fixtures) fixtures=$(realpath "$2"); saved=1; shift ;;
+        --stale-draft) stale=1 ;;
         --gpu) gpu=1 ;;
         --no-build) build=0 ;;
         --settle) settle=$2; shift ;;
@@ -102,10 +105,12 @@ mkdir -p "$target"
         cargo build -q -p lewdware-pack-editor
         [[ -z $seed ]] || cargo build -q -p pack-editor-core --example seed_draft
         [[ -z $fixtures ]] || cargo build -q -p pack-editor-core --example seed_previews
+        [[ $stale != 1 ]] || cargo build -q -p pack-editor-core --example seed_stale_draft
     fi
     cp "$target/debug/lewdware-pack-editor" "$tmp/bin/"
     [[ -z $seed ]] || cp "$target/debug/examples/seed_draft" "$tmp/bin/"
     [[ -z $fixtures ]] || cp "$target/debug/examples/seed_previews" "$tmp/bin/"
+    [[ $stale != 1 ]] || cp "$target/debug/examples/seed_stale_draft" "$tmp/bin/"
 ) 9>"$target/.pack-editor-ui-check.lock"
 xdg=(
     XDG_CONFIG_HOME="$tmp/config"
@@ -121,6 +126,10 @@ if [[ -n $fixtures ]]; then
     destination=()
     [[ $saved != 1 ]] || destination+=("$tmp/fixtures.lwpack")
     env "${xdg[@]}" "$tmp/bin/seed_previews" "$fixtures" "${destination[@]}" >/dev/null
+fi
+if [[ $stale == 1 ]]; then
+    mkdir -p "$tmp/elsewhere"
+    env "${xdg[@]}" "$tmp/bin/seed_stale_draft" "$tmp/stale.lwpack" "$tmp/elsewhere" >/dev/null
 fi
 
 if [[ $gpu == 1 ]]; then

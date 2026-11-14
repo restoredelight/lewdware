@@ -10,7 +10,7 @@ mod view;
 mod working_copy;
 
 pub use working_copy::SqliteConnectionManager;
-use working_copy::WorkingCopy;
+use working_copy::{Commit, WorkingCopy};
 
 pub use behaviour::{behaviour_edit_on, membership_tag_actions};
 pub use compact::{CompactWhen, Compacted};
@@ -396,6 +396,9 @@ pub struct MediaPack {
     /// What's committed and what's been cleared, for clearing garbage (`garbage.rs`).
     garbage: std::sync::Mutex<garbage::GarbageState>,
     working_copy: Arc<WorkingCopy>,
+    /// Opening found a draft made against a version of the pack that no longer exists, and
+    /// discarded it.
+    discarded_stale_draft: bool,
 }
 
 pub struct MediaPackView {
@@ -710,6 +713,13 @@ impl std::fmt::Display for InvalidRange {
 
 impl std::error::Error for InvalidRange {}
 
+fn remove_dir_if_exists(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 fn draft_lock_path(data_dir: &Path, id: Uuid) -> PathBuf {
     data_dir
         .join("Lewdware Pack Editor")
@@ -784,6 +794,7 @@ impl MediaPack {
                 ..Default::default()
             }),
             working_copy,
+            discarded_stale_draft: false,
         };
         pack.sweep_loose_files().await?;
         Ok(pack)
@@ -819,9 +830,16 @@ impl MediaPack {
         metadata: Metadata,
         lock: Option<Lock>,
     ) -> Result<Self> {
-        let dir = data_dir
-            .join("Lewdware Pack Editor")
-            .join(header.id.to_string());
+        let dir = match &path {
+            Some(path) => {
+                // The file was just created, so a working copy at its path is from whatever was
+                // there before.
+                let dir = working_copy::saved_dir(data_dir, path);
+                remove_dir_if_exists(&dir)?;
+                dir
+            }
+            None => working_copy::editor_dir(data_dir).join(header.id.to_string()),
+        };
 
         create_dir_all(&dir)?;
         create_dir_all(dir.join("media"))?;
@@ -839,10 +857,16 @@ impl MediaPack {
 
         let pool = db_pool.clone();
         let metadata_for_db = metadata.clone();
+        let (id, pack_path) = (header.id, path.clone());
+        let base = Commit {
+            seq: header.seq,
+            generation: None,
+        };
         spawn_blocking(move || -> Result<_> {
             let conn = pool.get()?;
             conn.pragma_update(None, "journal_mode", "WAL")?;
-            editor_db::initialize_empty(&conn, &metadata_for_db)
+            editor_db::initialize_empty(&conn, &metadata_for_db)?;
+            working_copy::record_base(&conn, id, pack_path.as_deref(), &base)
         })
         .await??;
 
@@ -870,21 +894,27 @@ impl MediaPack {
             }),
             working_copy,
             db_path,
+            discarded_stale_draft: false,
         };
         pack.sweep_loose_files().await?;
         Ok(pack)
     }
 
     pub async fn open(path: PathBuf, data_dir: &Path) -> Result<Self> {
-        Self::open_internal(path, data_dir, true, false).await
+        Self::open_internal(path, data_dir, false).await
     }
 
-    async fn open_internal(
-        path: PathBuf,
-        data_dir: &Path,
-        sweep_orphans: bool,
-        reuse_working_db: bool,
-    ) -> Result<Self> {
+    /// Opens the pack at `path` for editing, with the working copy keyed by that path
+    /// (`design/pack-storage.md`, "Working copy: keyed by path, pinned to a `seq`").
+    ///
+    /// A draft left there is kept only if it's still a draft of the pack on disk (see
+    /// [`Record::is_draft_of`](working_copy::Record::is_draft_of)); otherwise it's discarded, and
+    /// [`discarded_stale_draft`](Self::discarded_stale_draft) says so. With no working copy at
+    /// `path`, a draft of the same pack whose recorded path is gone (the pack moved) is adopted.
+    ///
+    /// `fresh`: the pack was just written ("Save as"), so a working copy at its path is from what
+    /// was there before, and is dropped without a look.
+    async fn open_internal(path: PathBuf, data_dir: &Path, fresh: bool) -> Result<Self> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -907,33 +937,82 @@ impl MediaPack {
         let header = opened.header;
         remove_abandoned_rewrites(&path);
 
-        let dir = data_dir
-            .join("Lewdware Pack Editor")
-            .join(header.id.to_string());
+        // The committed index goes to a scratch folder first: which working copy applies depends
+        // on the generation it carries.
+        let editor_dir = working_copy::editor_dir(data_dir);
+        create_dir_all(&editor_dir)?;
+        let staging = tempfile::Builder::new()
+            .prefix(".open-")
+            .tempdir_in(&editor_dir)?;
+        let runtime_path = staging.path().join("saved-index.db");
+        let never_saved = matches!(opened.index, Err(ReadError::NeverSaved));
+        let (db_data, index_damaged) = match opened.index {
+            Ok(index) => (Some(index), false),
+            Err(ReadError::NeverSaved) => (None, false),
+            Err(ReadError::DamagedIndex) => (None, true),
+            Err(error) => return Err(error.into()),
+        };
+        let generation = match &db_data {
+            Some(db_data) => {
+                tokio::fs::write(&runtime_path, db_data).await?;
+                let runtime = runtime_path.clone();
+                spawn_blocking(move || editor_db::runtime_generation(&runtime)).await??
+            }
+            None => None,
+        };
+        let on_disk = Commit {
+            seq: header.seq,
+            generation,
+        };
+
+        let dir = working_copy::saved_dir(data_dir, &path);
+        if fresh {
+            remove_dir_if_exists(&dir)?;
+        } else if !dir.join("UNSAVED").is_file() {
+            if let Some((moved, _old_lock)) =
+                working_copy::find_moved(data_dir, header.id, &on_disk, &dir)
+            {
+                tracing::info!(
+                    "{}: picking up the draft left when the pack was at another path",
+                    path.display()
+                );
+                remove_dir_if_exists(&dir)?;
+                fs::rename(&moved, &dir)?;
+            }
+        }
+        let mut discarded_stale_draft = false;
+        if dir.join("UNSAVED").is_file() && dir.join("index.db").is_file() {
+            let current = working_copy::Record::read_dir(&dir)
+                .is_some_and(|record| record.is_draft_of(header.id, &on_disk));
+            if !current {
+                // Made against a version of the pack that no longer exists: applying it would
+                // apply old edits over someone else's newer ones.
+                tracing::warn!(
+                    "{}: discarding unsaved changes made to an earlier version of the pack",
+                    path.display()
+                );
+                remove_dir_if_exists(&dir)?;
+                discarded_stale_draft = true;
+            }
+        }
 
         create_dir_all(&dir)?;
         create_dir_all(dir.join("media"))?;
 
         let db_path = dir.join("index.db");
         let has_unsaved = fs::exists(dir.join("UNSAVED"))? && fs::exists(&db_path)?;
-        let has_working_db = has_unsaved || (reuse_working_db && fs::exists(&db_path)?);
-
-        let runtime_path = dir.join("saved-index.db");
-        let never_saved = matches!(opened.index, Err(ReadError::NeverSaved));
-        let db_data = match opened.index {
-            Ok(index) => Some(index),
-            Err(ReadError::NeverSaved) => None,
-            Err(ReadError::DamagedIndex) if has_unsaved => {
-                // Saves never write over a committed index, so this is damage from outside the
-                // editor. With a draft pending, the UNSAVED database still says what the pack
-                // holds and where, so recover from it rather than refuse the pack.
-                tracing::warn!(
-                    "could not read the saved pack index; recovering from the working database"
-                );
-                None
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let has_working_db = has_unsaved;
+        if index_damaged && !has_unsaved {
+            return Err(ReadError::DamagedIndex.into());
+        }
+        if index_damaged {
+            // Saves never write over a committed index, so this is damage from outside the
+            // editor. With a draft pending, the UNSAVED database still says what the pack holds
+            // and where, so recover from it rather than refuse the pack.
+            tracing::warn!(
+                "could not read the saved pack index; recovering from the working database"
+            );
+        }
         let has_archive_db = db_data.is_some();
 
         if !has_working_db {
@@ -942,11 +1021,6 @@ impl MediaPack {
             // SQLite could otherwise replay stale pages into the extracted index.
             remove_sqlite_sidecars(&db_path)?;
             let _ = fs::remove_file(&db_path);
-        }
-        if let Some(db_data) = db_data {
-            let mut db_file = File::create(&runtime_path).await?;
-            db_file.write_all(&db_data).await?;
-            db_file.flush().await?;
         }
 
         let working_copy = Arc::new(WorkingCopy::new(dir.clone(), Some(lock)));
@@ -960,6 +1034,7 @@ impl MediaPack {
 
         let pool = db_pool.clone();
         let runtime = has_archive_db.then_some(runtime_path.clone());
+        let (id, pack_path) = (header.id, path.clone());
         let (metadata, committed) = spawn_blocking(move || -> Result<_> {
             // What the committed index references, for clearing garbage. Unknown when the index
             // was damaged, which keeps clearing off until the next commit.
@@ -994,12 +1069,11 @@ impl MediaPack {
                 }
                 editor_db::reset_session(&mut conn, has_unsaved)?;
             }
-            if let Some(runtime) = runtime {
-                let _ = fs::remove_file(runtime);
-            }
+            working_copy::record_base(&conn, id, Some(&pack_path), &on_disk)?;
             Ok((Metadata::read(&conn)?, committed))
         })
         .await??;
+        drop(staging);
 
         let pack = Self {
             path: Some(path),
@@ -1023,8 +1097,9 @@ impl MediaPack {
             }),
             working_copy,
             db_path,
+            discarded_stale_draft,
         };
-        if sweep_orphans {
+        if !fresh {
             pack.sweep_loose_files().await?;
         }
         pack.process_pending_file_deletions().await?;
@@ -1054,6 +1129,12 @@ impl MediaPack {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Whether opening found unsaved changes made against a version of the pack that no longer
+    /// exists (it was changed elsewhere since), and discarded them.
+    pub fn discarded_stale_draft(&self) -> bool {
+        self.discarded_stale_draft
     }
 
     /// Remove physical media files that have no durable loose-source row.
