@@ -199,7 +199,8 @@ impl MediaSlotView {
             .editor
             .read(cx)
             .session()
-            .read(|c| content_ops::thumbnail(c, id))
+            .pack()
+            .thumbnail(id)
             .unwrap_or_else(|error| {
                 tracing::warn!("couldn't read the thumbnail of {id}: {error:#}");
                 None

@@ -99,9 +99,12 @@ pub(super) struct GarbageState {
     pub wrote_this_session: bool,
 }
 
-/// The media ranges in a runtime index (the database embedded in a pack).
+/// The media ranges in a runtime index (the database embedded in a pack): each file's bytes and
+/// the thumbnail stored after them.
 pub(super) fn index_media_ranges(runtime: &rusqlite::Connection) -> Result<RangeSet> {
-    let mut statement = runtime.prepare("SELECT \"offset\", length FROM media")?;
+    let mut statement = runtime.prepare(
+        "SELECT \"offset\", length + COALESCE(thumbnail_length, 0) FROM media",
+    )?;
     let ranges = statement
         .query_map([], |row| {
             let offset: u64 = row.get(0)?;
@@ -119,9 +122,11 @@ pub(super) fn index_file_media_ranges(path: &Path) -> Result<RangeSet> {
     index_media_ranges(&connection)
 }
 
-/// The ranges the working copy's `pack_media` points at.
+/// The ranges the working copy's `pack_media` points at, thumbnails included.
 pub(super) fn working_media_ranges(connection: &rusqlite::Connection) -> Result<RangeSet> {
-    let mut statement = connection.prepare("SELECT \"offset\", length FROM pack_media")?;
+    let mut statement = connection.prepare(
+        "SELECT \"offset\", length + COALESCE(thumbnail_length, 0) FROM pack_media",
+    )?;
     let ranges = statement
         .query_map([], |row| {
             let offset: u64 = row.get(0)?;

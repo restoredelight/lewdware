@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0003_working_copy_base.sql"),
     include_str!("migrations/0004_drop_save_snapshots.sql"),
     include_str!("migrations/0005_media_only_in_the_pack.sql"),
+    include_str!("migrations/0006_thumbnails_in_the_pack.sql"),
 ];
 
 /// The behaviour document's structural half (see `shared::behaviour::Behaviour`), in an order that
@@ -253,15 +254,15 @@ pub fn import_runtime(pooled: &mut Connection, runtime_path: &Path) -> Result<St
         tx.execute(
             "INSERT INTO media
              (id, file_name, file_type, width, height, transparent, duration, audio,
-              hash, thumbnail, source_url, deleted)
+              hash, source_url, deleted)
              SELECT id, file_name, file_type, width, height, transparent, duration, audio,
-                    hash, thumbnail, source_url, FALSE
+                    hash, source_url, FALSE
              FROM runtime.media",
             [],
         )?;
         tx.execute(
-            "INSERT INTO pack_media(media_id, generation_id, \"offset\", length)
-             SELECT id, ?, \"offset\", length FROM runtime.media",
+            "INSERT INTO pack_media(media_id, generation_id, \"offset\", length, thumbnail_length)
+             SELECT id, ?, \"offset\", length, thumbnail_length FROM runtime.media",
             [&generation],
         )?;
         tx.execute("INSERT INTO tags SELECT * FROM runtime.tags", [])?;
@@ -318,14 +319,14 @@ pub fn replace_from_runtime(pooled: &mut Connection, runtime_path: &Path) -> Res
         tx.execute(
             "INSERT INTO media
              (id, file_name, file_type, width, height, transparent, duration, audio,
-              hash, thumbnail, source_url, deleted)
+              hash, source_url, deleted)
              SELECT id, file_name, file_type, width, height, transparent, duration, audio,
-                    hash, thumbnail, source_url, FALSE FROM runtime.media",
+                    hash, source_url, FALSE FROM runtime.media",
             [],
         )?;
         tx.execute(
-            "INSERT INTO pack_media(media_id, generation_id, \"offset\", length)
-              SELECT id, ?, \"offset\", length FROM runtime.media",
+            "INSERT INTO pack_media(media_id, generation_id, \"offset\", length, thumbnail_length)
+              SELECT id, ?, \"offset\", length, thumbnail_length FROM runtime.media",
             [&generation],
         )?;
         tx.execute("INSERT INTO tags SELECT * FROM runtime.tags", [])?;
@@ -396,10 +397,10 @@ pub fn copy_to_runtime(
         &format!(
             "INSERT INTO {dst}.media
              (id, file_name, file_type, \"offset\", length, width, height,
-              transparent, duration, audio, hash, thumbnail, source_url)
+              transparent, duration, audio, hash, thumbnail_length, source_url)
              SELECT m.id, m.file_name, m.file_type, p.\"offset\", p.length,
                     m.width, m.height, m.transparent, m.duration, m.audio, m.hash,
-                    m.thumbnail, m.source_url
+                    p.thumbnail_length, m.source_url
              FROM {src}.media m
              JOIN {src}.pack_media p ON p.media_id = m.id
              WHERE m.deleted = FALSE"
@@ -474,8 +475,9 @@ pub fn reconcile_archive(connection: &mut Connection, runtime_path: &Path) -> Re
         if current_generation.as_deref() != Some(&generation) {
             tx.execute("DELETE FROM pack_media", [])?;
             tx.execute(
-                "INSERT INTO pack_media(media_id, generation_id, \"offset\", length)
-                 SELECT m.id, ?, r.\"offset\", r.length
+                "INSERT INTO pack_media(media_id, generation_id, \"offset\", length,
+                                        thumbnail_length)
+                 SELECT m.id, ?, r.\"offset\", r.length, r.thumbnail_length
                  FROM media m JOIN runtime.media r ON r.id = m.id AND r.hash = m.hash",
                 [&generation],
             )?;

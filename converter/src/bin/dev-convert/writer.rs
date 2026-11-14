@@ -94,10 +94,18 @@ pub fn write_pack(
         let length = io::copy(&mut encoded_file, &mut out)?;
         drop(encoded_file);
         let _ = fs::remove_file(&encoded.path);
+        // The thumbnail goes straight after the media's bytes (`thumbnail_length` in the index).
+        let thumbnail_length = match &encoded.thumbnail {
+            Some(thumbnail) => {
+                out.write_all(thumbnail)?;
+                Some(thumbnail.len() as u64)
+            }
+            None => None,
+        };
 
         let parts = encoded.info.to_parts();
         db.execute(
-            "INSERT INTO media (file_name, file_type, offset, length, width, height, transparent, duration, audio, hash, thumbnail)
+            "INSERT INTO media (file_name, file_type, offset, length, width, height, transparent, duration, audio, hash, thumbnail_length)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 file_name,
@@ -110,7 +118,7 @@ pub fn write_pack(
                 parts.duration,
                 parts.audio,
                 hash.as_bytes().as_slice(),
-                encoded.thumbnail,
+                thumbnail_length,
             ],
         )?;
         let media_id = db.last_insert_rowid();

@@ -11,6 +11,7 @@ mod saving;
 mod session;
 mod storage;
 mod timeline;
+mod thumbnails;
 mod timing;
 mod view;
 mod working_copy;
@@ -106,7 +107,9 @@ pub(super) async fn insert_staged_audio(pack: &MediaPack, content: &[u8]) -> u64
         })
         .await
         .unwrap();
-    pack.append_raw_media(id, content.to_vec()).await.unwrap();
+    pack.append_raw_media(id, content.to_vec(), None)
+        .await
+        .unwrap();
     id
 }
 
@@ -142,7 +145,9 @@ pub(super) async fn add_staged_file(
         })
         .await
         .unwrap();
-    pack.append_raw_media(id, content.clone()).await.unwrap();
+    pack.append_raw_media(id, content.clone(), None)
+        .await
+        .unwrap();
 
     (id, content)
 }
@@ -151,4 +156,15 @@ pub(super) async fn add_staged_file(
 /// preview/download uses.
 pub(super) async fn read_back(pack: &MediaPack, id: u64) -> Vec<u8> {
     pack.get_view().unwrap().get_file_data(id).await.unwrap().0
+}
+
+/// The thumbnails `pack` has for `ids`, read the way the media grid reads them. That blocks, and
+/// mustn't run on a runtime thread, so it runs on a thread of its own.
+pub(super) fn read_thumbnails(pack: &MediaPack, ids: &[u64]) -> Vec<(u64, Vec<u8>)> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| pack.thumbnails(ids).unwrap())
+            .join()
+            .unwrap()
+    })
 }

@@ -454,19 +454,6 @@ pub fn clear_media_slot(connection: &Connection, slot: &MediaSlot) -> Result<Opt
     Ok(deleted)
 }
 
-/// A file's stored thumbnail (a small WebP made at import), if it has one.
-pub fn thumbnail(connection: &Connection, id: u64) -> Result<Option<Vec<u8>>> {
-    use rusqlite::OptionalExtension;
-    Ok(connection
-        .query_row(
-            "SELECT thumbnail FROM media WHERE id = ?",
-            params![id],
-            |row| row.get::<_, Option<Vec<u8>>>(0),
-        )
-        .optional()?
-        .flatten())
-}
-
 /// The file types a slot's file picker offers, with the filter's name: a wallpaper has to be an
 /// image, a splash may also be a video (`fill_media_slot_dialog` in the Tauri editor).
 pub fn slot_file_filter(slot: &MediaSlot) -> (&'static str, &'static [&'static str]) {

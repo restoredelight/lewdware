@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::{App, AppContext, RenderImage, WeakEntity, Window};
-use pack_editor_core::pack::{ops, MediaPack};
+use pack_editor_core::pack::MediaPack;
 
 /// About four screens of a full-HD grid; 100x75 thumbnails are ~30 KB each, so ~15 MB.
 const CAPACITY: usize = 480;
@@ -99,9 +99,7 @@ impl Thumbnails {
 
         let pack = pack.clone();
         let decode = cx.background_spawn(async move {
-            let stored = pack
-                .connection()
-                .and_then(|connection| ops::library::thumbnails(&connection, &batch));
+            let stored = pack.thumbnails(&batch);
             let mut decoded: HashMap<u64, Arc<RenderImage>> = HashMap::new();
             match stored {
                 Ok(stored) => {

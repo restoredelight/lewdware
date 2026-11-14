@@ -34,7 +34,9 @@ CREATE TABLE IF NOT EXISTS media (
     duration REAL,
     audio INTEGER,
     hash BLOB NOT NULL UNIQUE,
-    thumbnail BLOB,
+    -- The thumbnail (a small WebP), if the file has one, is stored in the pack straight after the
+    -- media's own bytes: `thumbnail_length` bytes from `offset + length`.
+    thumbnail_length INTEGER,
     source_url TEXT
 ) STRICT;
 

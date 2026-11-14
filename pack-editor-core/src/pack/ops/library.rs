@@ -1,6 +1,6 @@
 //! Recorded edits for media, tags, artists and per-file attributes, as functions over a connection.
 //! See `super` for the contract. Also the library's reads that the session's media index can't
-//! answer: what the Tags and Artists views list, which slots a file fills, stored thumbnails.
+//! answer: what the Tags and Artists views list, which slots a file fills, where thumbnails are.
 
 #[allow(unused_imports)]
 use super::*;
@@ -182,17 +182,20 @@ pub fn audio_volume(connection: &Connection, id: u64) -> Result<Option<f64>> {
         .and_then(|(_, attributes)| attributes.volume))
 }
 
-/// The thumbnails stored for `ids`, as encoded at import (a small WebP). Files without one, and
-/// ids that don't exist, are left out.
-pub fn thumbnails(connection: &Connection, ids: &[u64]) -> Result<Vec<(u64, Vec<u8>)>> {
+/// Where the thumbnails stored for `ids` are in the pack, as `(id, offset, length)`: straight
+/// after each file's own bytes. Files without one, and ids that don't exist, are left out. The
+/// bytes are read by `MediaPack::thumbnails`.
+pub fn thumbnail_ranges(connection: &Connection, ids: &[u64]) -> Result<Vec<(u64, u64, u64)>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let selected = media_id_array(ids)?;
     let mut statement = connection.prepare_cached(
-        "SELECT id, thumbnail FROM media
-         WHERE id IN (SELECT value FROM rarray(?)) AND thumbnail IS NOT NULL",
+        "SELECT media_id, \"offset\" + length, thumbnail_length FROM pack_media
+         WHERE media_id IN (SELECT value FROM rarray(?)) AND thumbnail_length > 0",
     )?;
-    let rows = statement.query_map(params![selected], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let rows = statement.query_map(params![selected], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

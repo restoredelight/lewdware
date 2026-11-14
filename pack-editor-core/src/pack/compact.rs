@@ -106,6 +106,7 @@ pub(super) fn should_compact(footprint: &Footprint, when: CompactWhen) -> bool {
 struct Committed {
     id: u64,
     offset: u64,
+    /// The file's bytes and the thumbnail after them, which move together.
     length: u64,
 }
 
@@ -334,7 +335,10 @@ fn uncommitted_ranges(
     committed: &HashSet<u64>,
 ) -> Result<Vec<(u64, u64)>> {
     let mut statement = connection
-        .prepare("SELECT DISTINCT \"offset\", length FROM pack_media ORDER BY \"offset\"")?;
+        .prepare(
+            "SELECT DISTINCT \"offset\", length + COALESCE(thumbnail_length, 0) FROM pack_media
+             ORDER BY \"offset\"",
+        )?;
     let rows = statement
         .query_map([], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -362,7 +366,10 @@ fn read_committed_index(pack: &Path, dir: &Path, header: &Header) -> Result<Comm
         let connection =
             rusqlite::Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let mut statement =
-            connection.prepare("SELECT id, \"offset\", length FROM media ORDER BY \"offset\"")?;
+            connection.prepare(
+                "SELECT id, \"offset\", length + COALESCE(thumbnail_length, 0) FROM media
+                 ORDER BY \"offset\"",
+            )?;
         let media = statement
             .query_map([], |row| {
                 Ok(Committed {

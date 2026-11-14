@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const MAGIC: &[u8; 6] = b"LWPACK";
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 pub const HEADER_SIZE: usize = 64;
 pub const TRAILER_MAGIC: &[u8; 8] = b"LWINDEX\0";
 pub const TRAILER_SIZE: usize = 48;

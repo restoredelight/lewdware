@@ -44,8 +44,8 @@ async fn main() -> Result<()> {
         };
         let id: u64 = tx.query_row(
             "INSERT INTO media (file_name, file_type, width, height, transparent, duration,
-                                audio, hash, thumbnail)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                                audio, hash)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
             params![
                 format!(
                     "{} {n:04}.{}",
@@ -59,11 +59,11 @@ async fn main() -> Result<()> {
                 duration,
                 audio,
                 blake3::hash(bytes.as_bytes()).as_bytes(),
-                (kind != "audio").then(|| thumbnail(n)).transpose()?,
             ],
             |row| row.get(0),
         )?;
-        placeholders.push((id, bytes.clone().into_bytes()));
+        let thumbnail = (kind != "audio").then(|| thumbnail(n)).transpose()?;
+        placeholders.push((id, bytes.clone().into_bytes(), thumbnail));
         for k in 0..(n % 3) {
             tx.execute(
                 "INSERT OR IGNORE INTO media_tags (media_id, tag_id)
@@ -74,8 +74,8 @@ async fn main() -> Result<()> {
     }
     tx.commit()?;
     drop(connection);
-    for (id, bytes) in placeholders {
-        pack.append_raw_media(id, bytes).await?;
+    for (id, bytes, thumbnail) in placeholders {
+        pack.append_raw_media(id, bytes, thumbnail).await?;
     }
 
     recents::remember_draft(pack.id(), pack.name())?;

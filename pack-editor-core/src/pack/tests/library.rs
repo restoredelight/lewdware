@@ -19,6 +19,7 @@ async fn session_with(files: &[(&str, &str)]) -> (tempfile::TempDir, Session, Ve
     let pack = new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await;
     let mut ids = Vec::new();
     for (n, (kind, name)) in files.iter().enumerate() {
+        let thumbnail = (*kind != "audio").then(|| vec![0xa0 + n as u8; 4]);
         let (kind, name) = (kind.to_string(), name.to_string());
         let id = pack
             .db_execute(move |conn| {
@@ -30,8 +31,8 @@ async fn session_with(files: &[(&str, &str)]) -> (tempfile::TempDir, Session, Ve
                 };
                 let id: u64 = conn.query_row(
                     "INSERT INTO media (file_name, file_type, width, height, transparent,
-                                        duration, audio, hash, thumbnail)
-                     VALUES (?, ?, ?, ?, 0, ?, 0, ?, ?) RETURNING id",
+                                        duration, audio, hash)
+                     VALUES (?, ?, ?, ?, 0, ?, 0, ?) RETURNING id",
                     params![
                         name,
                         kind,
@@ -39,7 +40,6 @@ async fn session_with(files: &[(&str, &str)]) -> (tempfile::TempDir, Session, Ve
                         height,
                         duration,
                         blake3::hash(bytes.as_bytes()).as_bytes(),
-                        (kind != "audio").then(|| vec![n as u8; 4]),
                     ],
                     |row| row.get(0),
                 )?;
@@ -47,7 +47,9 @@ async fn session_with(files: &[(&str, &str)]) -> (tempfile::TempDir, Session, Ve
             })
             .await
             .unwrap();
-        pack.append_raw_media(id, vec![n as u8]).await.unwrap();
+        pack.append_raw_media(id, vec![n as u8], thumbnail)
+            .await
+            .unwrap();
         ids.push(id);
     }
     let session = tokio::task::spawn_blocking(move || Session::open(Arc::new(pack)))
@@ -233,9 +235,8 @@ async fn tag_and_artist_rows_count_visible_files_and_hide_managed_tags() {
 #[tokio::test(flavor = "multi_thread")]
 async fn thumbnails_are_read_for_the_files_that_have_them() {
     let (_dir, session, ids) = session_with(&[("image", "a.webp"), ("audio", "b.ogg")]).await;
-    let thumbnails = session.read(|c| ops::library::thumbnails(c, &ids)).unwrap();
-    assert_eq!(thumbnails.len(), 1);
-    assert_eq!(thumbnails[0].0, ids[0]);
+    let thumbnails = read_thumbnails(session.pack(), &ids);
+    assert_eq!(thumbnails, vec![(ids[0], vec![0xa0; 4])]);
 }
 
 // ── Filters and sorting ─────────────────────────────────────────────────────────────────────

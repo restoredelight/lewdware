@@ -62,14 +62,11 @@ impl MediaPack {
         .await
     }
 
-    /// Adds an encoded file to the pack: appends it at the end of the last append, syncs it, and
-    /// records it and its place in the pack in one transaction (`design/pack-storage.md`,
-    /// "Imports straight into the pack"). The encoded file is deleted either way. A file the pack
-    /// already has (live, or deleted and still in undo history) isn't appended at all.
-    /// Adds an encoded file to the pack: appends it at the end of the last append, syncs it, and
-    /// records it and its place in the pack in one transaction (`design/pack-storage.md`,
-    /// "Imports straight into the pack"). The encoded file is deleted either way. A file the pack
-    /// already has (live, or deleted and still in undo history) isn't appended at all.
+    /// Adds an encoded file to the pack: appends it, and its thumbnail straight after it, at the
+    /// end of the last append, syncs them, and records the file and its place in the pack in one
+    /// transaction (`design/pack-storage.md`, "Imports straight into the pack"). The encoded file
+    /// is deleted either way. A file the pack already has (live, or deleted and still in undo
+    /// history) isn't appended at all.
     pub async fn add_file_to_import(
         &self,
         encoded_file: EncodedFile,
@@ -182,13 +179,15 @@ impl Adding {
 
     fn add(&self) -> Result<Option<(AddFileResult, String, u64)>> {
         let size = fs::metadata(&self.source)?.len();
+        let thumbnail_length = self.thumbnail.as_ref().map(|bytes| bytes.len() as u64);
+        let extent = size + thumbnail_length.unwrap_or(0);
         let mut file_name = self.file_name.clone();
         // Held from the append until the file's row is in: the tail only moves past a file the
         // working copy records.
         let mut appended: Option<(tokio::sync::OwnedMutexGuard<u64>, u64)> = None;
         let outcome = loop {
             let offset = appended.as_ref().map(|(_, offset)| *offset);
-            match self.record(&file_name, offset, size) {
+            match self.record(&file_name, offset, size, thumbnail_length) {
                 Ok(Some(result)) => break Ok(Some(result)),
                 Ok(None) => {
                     let tail = self.append(size)?;
@@ -204,7 +203,7 @@ impl Adding {
         };
         if let Some((mut tail, offset)) = appended {
             if matches!(outcome, Ok(Some(AddFileResult::Inserted(_)))) {
-                *tail = offset + size;
+                *tail = offset + extent;
             } else {
                 // Nothing records those bytes, and they're past the tail: cut them off.
                 let cut = fs::OpenOptions::new()
@@ -227,6 +226,7 @@ impl Adding {
         file_name: &str,
         offset: Option<u64>,
         size: u64,
+        thumbnail_length: Option<u64>,
     ) -> Result<Option<AddFileResult>> {
         let FileInfoParts {
             file_type,
@@ -272,9 +272,9 @@ impl Adding {
         };
         let id = tx.query_row(
             "INSERT INTO media (file_name, file_type, width, height, transparent, duration, audio,
-                                hash, thumbnail, source_url)
+                                hash, source_url)
              VALUES (:file_name, :file_type, :width, :height, :transparent, :duration, :audio,
-                     :hash, :thumbnail, :source_url) RETURNING id",
+                     :hash, :source_url) RETURNING id",
             named_params! {
                 ":file_name": file_name,
                 ":file_type": file_type.as_str(),
@@ -284,16 +284,15 @@ impl Adding {
                 ":duration": duration,
                 ":audio": audio,
                 ":hash": hash_bytes,
-                ":thumbnail": self.thumbnail,
                 ":source_url": self.source_url,
             },
             |row| row.get::<_, u64>("id"),
         )?;
         tx.execute(
-            "INSERT INTO pack_media(media_id, generation_id, \"offset\", length)
-             SELECT ?, COALESCE(archive_generation, ''), ?, ?
+            "INSERT INTO pack_media(media_id, generation_id, \"offset\", length, thumbnail_length)
+             SELECT ?, COALESCE(archive_generation, ''), ?, ?, ?
              FROM editor_state WHERE singleton = 1",
-            params![id, offset, size],
+            params![id, offset, size, thumbnail_length],
         )?;
         if let Some(history_id) = self.history_id {
             history::add_imported_media(&tx, history_id, id, size)?;
@@ -302,8 +301,9 @@ impl Adding {
         Ok(Some(AddFileResult::Inserted(id)))
     }
 
-    /// Appends the encoded file (`length` bytes) at the tail of the pack and syncs it. Returns
-    /// the append lock with the tail where it was, which is where the file went.
+    /// Appends the encoded file (`length` bytes) at the tail of the pack, then its thumbnail, and
+    /// syncs them. Returns the append lock with the tail where it was, which is where the file
+    /// went.
     fn append(&self, length: u64) -> Result<tokio::sync::OwnedMutexGuard<u64>> {
         use std::io::{Read, Seek, SeekFrom};
         // A compaction holds the append lock for as long as it copies.
@@ -320,6 +320,9 @@ impl Adding {
                 self.source.display()
             );
         }
+        if let Some(thumbnail) = &self.thumbnail {
+            io::Write::write_all(&mut output, thumbnail)?;
+        }
         output.sync_data()?;
         failpoints::hit(&self.pack, failpoints::Step::MediaAppended)?;
         log_save_phase("append_imported_media", started);
@@ -329,10 +332,15 @@ impl Adding {
 
 impl MediaPack {
     /// Appends `content` at the tail of the pack as the bytes of media `id`, which already has a
-    /// row but no place in the pack, the way an import does. For tests and the seeding examples,
-    /// which make media rows directly rather than encode files.
+    /// row but no place in the pack, and `thumbnail` after it, the way an import does. For tests
+    /// and the seeding examples, which make media rows directly rather than encode files.
     #[doc(hidden)]
-    pub async fn append_raw_media(&self, id: u64, content: Vec<u8>) -> Result<()> {
+    pub async fn append_raw_media(
+        &self,
+        id: u64,
+        content: Vec<u8>,
+        thumbnail: Option<Vec<u8>>,
+    ) -> Result<()> {
         self.note_appended();
         let (pool, pack, tail) = (self.db_pool.clone(), self.file.clone(), self.tail.clone());
         self.cancel_compaction();
@@ -343,17 +351,58 @@ impl MediaPack {
             let mut output = fs::OpenOptions::new().write(true).open(&pack)?;
             output.seek(SeekFrom::Start(offset))?;
             output.write_all(&content)?;
+            if let Some(thumbnail) = &thumbnail {
+                output.write_all(thumbnail)?;
+            }
             output.sync_data()?;
+            let thumbnail_length = thumbnail.as_ref().map(|bytes| bytes.len() as u64);
             pool.get()?.execute(
-                "INSERT INTO pack_media(media_id, generation_id, \"offset\", length)
-                 SELECT ?, COALESCE(archive_generation, ''), ?, ?
+                "INSERT INTO pack_media(media_id, generation_id, \"offset\", length, thumbnail_length)
+                 SELECT ?, COALESCE(archive_generation, ''), ?, ?, ?
                  FROM editor_state WHERE singleton = 1",
-                params![id, offset, content.len() as u64],
+                params![id, offset, content.len() as u64, thumbnail_length],
             )?;
-            *tail = offset + content.len() as u64;
+            *tail = offset + content.len() as u64 + thumbnail_length.unwrap_or(0);
             Ok(())
         })
         .await?
+    }
+
+    /// The thumbnails stored for `ids` (small WebPs made at import), read from the pack, where
+    /// each one follows its media's bytes. Files without one, and ids that don't exist, are left
+    /// out.
+    ///
+    /// Blocking, and not for a tokio worker: it takes the archive lock (as previews do) while it
+    /// looks up the ranges and opens the pack, so a compaction's rename can't come between the
+    /// two. The open handle then keeps reading the file the ranges are of.
+    pub fn thumbnails(&self, ids: &[u64]) -> Result<Vec<(u64, Vec<u8>)>> {
+        use std::io::{Read, Seek, SeekFrom};
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (mut ranges, mut file) = {
+            let _archive = self.archive_io.blocking_read();
+            let ranges = ops::library::thumbnail_ranges(&*self.db_pool.get()?, ids)?;
+            if ranges.is_empty() {
+                return Ok(Vec::new());
+            }
+            (ranges, fs::File::open(&self.file)?)
+        };
+        ranges.sort_unstable_by_key(|&(_, offset, _)| offset);
+        ranges
+            .into_iter()
+            .map(|(id, offset, length)| {
+                let mut bytes = vec![0; length as usize];
+                file.seek(SeekFrom::Start(offset))?;
+                file.read_exact(&mut bytes)?;
+                Ok((id, bytes))
+            })
+            .collect()
+    }
+
+    /// The thumbnail stored for `id`, if it has one. See [`thumbnails`](Self::thumbnails).
+    pub fn thumbnail(&self, id: u64) -> Result<Option<Vec<u8>>> {
+        Ok(self.thumbnails(&[id])?.pop().map(|(_, bytes)| bytes))
     }
 
     pub async fn remove_files(&self, ids: Vec<u64>) -> Result<()> {

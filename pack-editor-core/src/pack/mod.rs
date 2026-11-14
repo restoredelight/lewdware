@@ -1564,10 +1564,10 @@ fn draft_file(dir: &Path) -> PathBuf {
 }
 
 /// Where the next append goes: past the committed index, and past every range the working copy
-/// has media in (committed or not).
+/// has media (or a thumbnail) in, committed or not.
 fn working_tail(connection: &rusqlite::Connection, committed_end: u64) -> Result<u64> {
     let end: Option<u64> = connection.query_row(
-        "SELECT MAX(\"offset\" + length) FROM pack_media",
+        "SELECT MAX(\"offset\" + length + COALESCE(thumbnail_length, 0)) FROM pack_media",
         [],
         |row| row.get(0),
     )?;

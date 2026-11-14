@@ -327,7 +327,7 @@ async fn timing() {
     });
 }
 
-/// What a save costs on a 10,000-file pack whose index carries real-sized thumbnails, with the
+/// What a save costs on a 10,000-file pack with real-sized thumbnails (in the pack), with the
 /// phases logged (`design/pack-storage.md`, "Later: autosave"). Run with
 /// `TIMING_DIR=~/.cache cargo test -p pack-editor-core --release save_timing -- --ignored --nocapture`.
 #[tokio::test(flavor = "multi_thread")]
@@ -342,29 +342,30 @@ async fn save_timing() {
         None => tempfile::tempdir().unwrap(),
     };
     let pack = large_pack(dir.path()).await;
-    // Thumbnails of the size the Feetware pack's average (~1.7 KB), incompressible like WebP.
+    // Thumbnails of the size the Feetware pack's average (~1.7 KB), each after its file's byte,
+    // as an import lays them out. They're in the pack, not the index, so their content doesn't
+    // matter here: only that the index records them.
+    const THUMBNAIL: u64 = 1700;
     pack.db_execute(|mut conn| {
         let tx = conn.transaction()?;
-        let mut state = 0x9e3779b97f4a7c15u64;
-        for id in 1..=MEDIA {
-            let thumb: Vec<u8> = (0..1700)
-                .map(|_| {
-                    state ^= state << 13;
-                    state ^= state >> 7;
-                    state ^= state << 17;
-                    state as u8
-                })
-                .collect();
-            tx.execute(
-                "UPDATE media SET thumbnail = ? WHERE id = ?",
-                params![thumb, id],
-            )?;
-        }
+        tx.execute(
+            "UPDATE pack_media SET \"offset\" = 64 + (media_id - 1) * (1 + ?1),
+                                   thumbnail_length = ?1",
+            params![THUMBNAIL],
+        )?;
         tx.commit()?;
         Ok(())
     })
     .await
     .unwrap();
+    let end = 64 + MEDIA * (1 + THUMBNAIL);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(pack.path().unwrap())
+        .unwrap()
+        .set_len(end)
+        .unwrap();
+    *pack.tail.lock().await = end;
     pack.mark_unsaved_now().unwrap();
     let start = Instant::now();
     pack.save(|_, _| {}).await.unwrap();

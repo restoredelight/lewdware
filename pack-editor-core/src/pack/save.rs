@@ -315,7 +315,8 @@ impl MediaPack {
             let mut offset = HEADER_SIZE as u64;
             let embedded = {
                 let mut statement = conn.prepare(
-                    "SELECT m.id, p.\"offset\", p.length FROM media m
+                    "SELECT m.id, p.\"offset\", p.length + COALESCE(p.thumbnail_length, 0) AS length
+                     FROM media m
                      JOIN pack_media p ON p.media_id = m.id
                      WHERE m.deleted = FALSE ORDER BY p.\"offset\"",
                 )?;

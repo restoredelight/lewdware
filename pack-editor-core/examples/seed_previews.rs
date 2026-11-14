@@ -34,7 +34,7 @@ async fn main() -> Result<()> {
         let id: u64 = conn.query_row(
             "INSERT INTO media (file_name,file_type,width,height,transparent,duration,audio,hash) VALUES (?,?,?,?,?,?,?,?) RETURNING id",
             params![format!("{n:02} {name}"),p.file_type.as_str(),p.width,p.height,p.transparent,p.duration,p.audio,blake3::hash(&bytes).as_bytes()], |r| r.get(0))?;
-        pack.append_raw_media(id, bytes).await?;
+        pack.append_raw_media(id, bytes, None).await?;
     }
     drop(conn);
     if let Some(path) = destination {

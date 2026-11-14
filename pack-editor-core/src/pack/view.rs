@@ -68,16 +68,6 @@ impl MediaPackView {
         Ok((buf, file_type, transparent))
     }
 
-    pub async fn get_thumbnail(&self, id: u64) -> Result<Vec<u8>> {
-        self.db_execute(move |conn| {
-            conn.query_row("SELECT thumbnail FROM media WHERE id = ?", [id], |row| {
-                row.get("thumbnail")
-            })
-            .map_err(Into::into)
-        })
-        .await
-    }
-
     pub async fn get_preview(&self, id: u64) -> Result<Vec<u8>> {
         let _handle = self.archive_io.read().await;
         let (file_data, file_type, transparent) = self.get_raw_file(id).await?;
