@@ -97,9 +97,8 @@ pub fn popup_frame(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family(theme::FONT_MONO)
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(theme::TEXT))
                         .child(title.into()),
                 )
@@ -140,7 +139,11 @@ fn title_button(
         .text_color(c(theme::MUTED))
         .text_size(px(11.))
         .cursor_pointer()
-        .hover(|style| style.bg(c(theme::SURFACE)).text_color(c(theme::TEXT)))
+        .hover(|style| {
+            style
+                .bg(c(theme::SURFACE_HIGHLIGHT))
+                .text_color(c(theme::TEXT))
+        })
         .child(icon)
         // Not a drag of the titlebar it sits in.
         .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
@@ -219,8 +222,8 @@ impl ImportWindow {
             controls.push(
                 div()
                     .flex_none()
-                    .font_family(theme::FONT_MONO)
-                    .text_size(px(11.))
+                    .font_features(theme::tabular())
+                    .text_size(px(11.5))
                     .text_color(c(theme::MUTED))
                     .child(if running {
                         format!("{percent}%")
@@ -271,8 +274,8 @@ impl ImportWindow {
                             .gap_3()
                             .child(
                                 div()
-                                    .font_family(theme::FONT_MONO)
-                                    .text_size(px(11.))
+                                    .font_features(theme::tabular())
+                                    .text_size(px(11.5))
                                     .text_color(c(theme::MUTED))
                                     .child(status),
                             )
@@ -304,8 +307,7 @@ impl ImportWindow {
                                 .flex()
                                 .items_center()
                                 .gap(px(5.))
-                                .font_family(theme::FONT_MONO)
-                                .text_size(px(11.))
+                                .text_size(px(11.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(theme::DANGER))
                                 .cursor_pointer()
@@ -432,8 +434,7 @@ pub fn warnings_dialog(
                 .child(
                     div()
                         .mb(px(2.))
-                        .font_family(theme::FONT_MONO)
-                        .text_size(px(11.))
+                        .text_size(px(11.5))
                         .text_color(c(theme::MUTED))
                         .child(warning_kind_label(warning.kind)),
                 )

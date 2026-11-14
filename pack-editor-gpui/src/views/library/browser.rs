@@ -575,7 +575,7 @@ impl MediaBrowser {
                             .rounded(theme::RADIUS_SM)
                             .text_size(px(12.))
                             .cursor_pointer()
-                            .hover(|style| style.bg(c(theme::SURFACE)))
+                            .hover(|style| style.bg(c(theme::SURFACE_HIGHLIGHT)))
                             .child(ui::checkbox(checked))
                             .child(div().min_w_0().truncate().child(name.clone()))
                             .on_click(move |_, window, cx| {
@@ -697,10 +697,10 @@ impl MediaBrowser {
             .border_b_1()
             .border_color(c(theme::BORDER))
             .child(ui::search_field(&self.search, search_focused).w(px(220.)))
-            .child(div().w(px(130.)).child(kind_or_role))
+            .child(div().mx_2().flex_none().flex().child(kind_or_role))
             .child(self.filter_menu(Menu::Tags, window, cx))
             .child(self.filter_menu(Menu::Artists, window, cx))
-            .child(div().w(px(150.)).child(sort))
+            .child(div().ml_2().flex_none().flex().child(sort))
             .when(self.filter.is_active(), |this| {
                 this.child(
                     Button::new("clear-filters", "Clear filters")

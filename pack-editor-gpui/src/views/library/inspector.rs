@@ -691,7 +691,7 @@ impl Inspector {
                         .rounded(theme::RADIUS_SM)
                         .text_size(px(12.))
                         .cursor_pointer()
-                        .hover(|style| style.bg(c(theme::SURFACE)))
+                        .hover(|style| style.bg(c(theme::SURFACE_HIGHLIGHT)))
                         .child(name.clone())
                         // On press, and keeping focus in the field: the list goes when the field
                         // loses focus, which a click would otherwise do before it landed.
@@ -786,8 +786,8 @@ impl Inspector {
                 .child(div().text_color(c(theme::MUTED)).child(label))
                 .child(
                     div()
-                        .font_family(theme::FONT_MONO)
-                        .text_size(px(11.))
+                        .font_features(theme::tabular())
+                        .text_size(px(11.5))
                         .child(value),
                 )
         }))

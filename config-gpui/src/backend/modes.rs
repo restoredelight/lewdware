@@ -21,7 +21,7 @@ pub enum Source {
 impl Source {
     pub fn label(self) -> &'static str {
         match self {
-            Source::Pack => "Pack",
+            Source::Pack => "In this pack",
             Source::Uploaded => "Uploaded",
             Source::Builtin => "Built-in",
         }
@@ -33,6 +33,8 @@ pub struct ModeChoice {
     pub name: String,
     pub description: Option<String>,
     pub source: Source,
+    /// The pack's author recommends this built-in mode.
+    pub recommended: bool,
 }
 
 /// Whether two modes are the same choice. Sequence is one choice whichever pack its options are
@@ -41,14 +43,6 @@ pub fn same_mode(a: &Mode, b: &Mode) -> bool {
     match (a, b) {
         (Mode::Experience { .. }, Mode::Experience { .. }) => true,
         _ => a == b,
-    }
-}
-
-pub fn builtin_mode_label(name: &str, recommended: bool) -> String {
-    if recommended {
-        format!("{name} (recommended)")
-    } else {
-        name.to_string()
     }
 }
 
@@ -68,6 +62,7 @@ pub fn mode_choices(
                     name: m.metadata.name.clone(),
                     description: m.metadata.description.clone(),
                     source: Source::Pack,
+                    recommended: false,
                 })
                 .collect()
         })
@@ -80,6 +75,7 @@ pub fn mode_choices(
         name: u.metadata.name.clone(),
         description: u.metadata.description.clone(),
         source: Source::Uploaded,
+        recommended: false,
     }));
 
     // The pack's recommendation nudges, it doesn't restrict. A pack with a timeline may relabel
@@ -88,21 +84,17 @@ pub fn mode_choices(
     let timeline_label = pack.and_then(|p| p.timeline_label());
     choices.push(ModeChoice {
         mode: Mode::Sandbox,
-        name: builtin_mode_label(
-            &sandbox.name,
-            matches!(recommended, Some(RecommendedMode::Sandbox)),
-        ),
+        name: sandbox.name.clone(),
         description: sandbox.description.clone(),
         source: Source::Builtin,
+        recommended: matches!(recommended, Some(RecommendedMode::Sandbox)),
     });
     choices.push(ModeChoice {
         mode: Mode::Experience { pack: None },
-        name: builtin_mode_label(
-            timeline_label.unwrap_or(&experience.name),
-            matches!(recommended, Some(RecommendedMode::Experience)),
-        ),
+        name: timeline_label.unwrap_or(&experience.name).to_string(),
         description: experience.description.clone(),
         source: Source::Builtin,
+        recommended: matches!(recommended, Some(RecommendedMode::Experience)),
     });
     choices
 }

@@ -724,27 +724,30 @@ impl MonitorsPage {
             )
         };
 
-        let presets = PRESETS.iter().enumerate().map(|(index, (label, preset))| {
-            let current = *preset == region;
-            let monitor = monitor.clone();
-            let preset = *preset;
-            div()
-                .rounded(theme::RADIUS_MD)
-                // Selected: raised surface plus a carmine edge, never a fill.
-                .when(current, |this| {
-                    this.bg(c(theme::SURFACE_RAISED))
-                        .border_l_2()
-                        .border_color(c(theme::ACCENT_HOVER))
-                })
-                .child(
-                    Button::new(("preset", index), *label)
-                        .variant(Variant::Quiet)
-                        .size(Size::Compact)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.commit(&monitor, preset, window, cx)
-                        })),
-                )
-        });
+        // A custom area matches no preset, and then the select says so.
+        let current_preset = PRESETS.iter().position(|(_, preset)| *preset == region);
+        let preset_monitor = monitor.clone();
+        let page = cx.entity();
+        let presets = div().flex().child(
+            ui::Select::new(
+                "area-preset",
+                current_preset,
+                PRESETS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (label, _))| ui::SelectOption::new(Some(index), *label))
+                    .collect(),
+            )
+            .placeholder("Custom area")
+            .on_change(move |index, window, cx| {
+                if let Some(index) = index {
+                    let monitor = preset_monitor.clone();
+                    page.update(cx, |this, cx| {
+                        this.commit(&monitor, PRESETS[index].1, window, cx)
+                    });
+                }
+            }),
+        );
 
         let fields = self.fields.iter().map(|(_, label, state)| {
             div()
@@ -810,7 +813,7 @@ impl MonitorsPage {
                             ),
                     ),
             )
-            .child(div().flex().flex_wrap().gap(px(6.)).children(presets))
+            .child(presets)
             .child(div().flex().flex_wrap().gap_2().children(fields))
             .into_any_element()
     }
@@ -841,16 +844,15 @@ impl MonitorsPage {
                             store.set_monitor_enabled(id.clone(), !enabled, cx)
                         })
                     })
-                    .child(ui::checkbox(enabled))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_size(px(13.))
+                            .when(!enabled, |this| this.text_color(c(theme::MUTED)))
                             .child(monitor.name.clone()),
                     )
-                    .child(ui::readout(format!("{}×{}", monitor.width, monitor.height)))
                     .when(enabled && !region.is_full(), |this| {
                         this.child(ui::readout(format!(
                             "{}% × {}% area",
@@ -858,21 +860,13 @@ impl MonitorsPage {
                             percent(region.height)
                         )))
                     })
-                    .when(monitor.primary, |this| {
-                        this.child(
-                            div()
-                                .px_2()
-                                .py(px(2.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(c(theme::BORDER))
-                                .bg(c(theme::BG))
-                                .text_size(px(10.))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(c(theme::MUTED))
-                                .child("Primary"),
-                        )
-                    }),
+                    .child(ui::readout(if monitor.primary {
+                        format!("{}×{} · primary", monitor.width, monitor.height)
+                    } else {
+                        format!("{}×{}", monitor.width, monitor.height)
+                    }))
+                    // The row toggles too, so the switch itself just shows the state.
+                    .child(ui::Toggle::new(("monitor-on", index), enabled)),
             );
         }
         list.into_any_element()
@@ -913,7 +907,6 @@ fn screen_label(name: &str) -> impl IntoElement {
         .px(px(3.))
         .rounded(theme::RADIUS_SM)
         .bg(c(theme::BG))
-        .font_family(theme::FONT_MONO)
         .text_size(px(10.))
         .text_color(c(theme::MUTED))
         .truncate()

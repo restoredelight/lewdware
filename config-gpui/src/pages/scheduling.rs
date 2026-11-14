@@ -23,6 +23,7 @@ use crate::runtime;
 use crate::store::Store;
 use crate::theme::{self, c};
 use crate::ui::{self, Button, DialogAction, SelectOption, Size, Toggle, Variant};
+use shared_gpui::time_field::{TimeChanged, TimeField};
 
 const DAY_LABELS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -60,13 +61,6 @@ fn default_quiet_hours() -> QuietHours {
 
 fn time_text(time: TimeOfDay) -> String {
     format!("{:02}:{:02}", time.hour, time.minute)
-}
-
-/// `H:MM` or `HH:MM`, in range. Anything else is rejected rather than guessed at.
-fn parse_time(text: &str) -> Option<TimeOfDay> {
-    let (hour, minute) = text.trim().split_once(':')?;
-    let (hour, minute): (u32, u32) = (hour.parse().ok()?, minute.parse().ok()?);
-    (hour < 24 && minute < 60 && minute < 100).then(|| TimeOfDay::new(hour, minute))
 }
 
 fn format_instant(instant: DateTime<Utc>) -> String {
@@ -246,6 +240,8 @@ pub struct SchedulingPage {
     /// Text fields by key (`<rule id>:<field>`, `quiet<i>:<field>`, `cooldown`). Each commits on
     /// Enter or leaving the field.
     fields: HashMap<String, (Entity<InputState>, [Subscription; 3])>,
+    /// Time fields by the same keys. Each change applies at once.
+    time_fields: HashMap<String, (Entity<TimeField>, Subscription)>,
     /// The text field with focus, for its border.
     focused_input: Option<gpui_kit::EntityId>,
     /// Rules with their pack/mode overrides open. Closed by default: most rules want the defaults.
@@ -262,6 +258,7 @@ impl SchedulingPage {
         Self {
             store,
             fields: HashMap::new(),
+            time_fields: HashMap::new(),
             focused_input: None,
             expanded_overrides: HashSet::new(),
             help_open: None,
@@ -292,6 +289,7 @@ impl SchedulingPage {
     /// changed, a quiet period was removed) are dropped and rebuilt from the config.
     fn forget_fields(&mut self, prefix: &str) {
         self.fields.retain(|key, _| !key.starts_with(prefix));
+        self.time_fields.retain(|key, _| !key.starts_with(prefix));
     }
 
     /// A text field, created on first use with `initial`. `commit` turns the typed text into a
@@ -340,18 +338,26 @@ impl SchedulingPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let input = self.field(
-            key,
-            time_text(current),
-            Box::new(move |this, text, cx| {
-                let time = parse_time(text)?;
-                apply(this, time, cx);
-                Some(time_text(time))
-            }),
-            window,
-            cx,
-        );
-        self.field_box(&input, None).w(px(84.)).into_any_element()
+        let _ = window;
+        let field = match self.time_fields.get(&key) {
+            Some((field, _)) => {
+                let field = field.clone();
+                field.update(cx, |field, cx| {
+                    field.set_value(current.hour, current.minute, cx)
+                });
+                field
+            }
+            None => {
+                let field = cx.new(|cx| TimeField::new(current.hour, current.minute, cx));
+                let subscription =
+                    cx.subscribe(&field, move |this, _, changed: &TimeChanged, cx| {
+                        apply(this, TimeOfDay::new(changed.hour, changed.minute), cx)
+                    });
+                self.time_fields.insert(key, (field.clone(), subscription));
+                field
+            }
+        };
+        field.into_any_element()
     }
 
     // Each argument is a distinct property of the field; a builder would add more than it saves.
@@ -394,51 +400,23 @@ impl SchedulingPage {
         let on_pick = std::rc::Rc::new(on_pick);
         labelled(
             "Days",
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_1()
-                .children(DAY_LABELS.iter().enumerate().map(|(index, label)| {
-                    let on = days[index];
-                    let on_pick = on_pick.clone();
-                    // Each day is its own toggle. On: raised surface inside a carmine edge, so
-                    // the accent stays in the outline and never fills.
-                    div()
-                        .id(SharedString::from(format!("{id}-{index}")))
-                        .h(theme::CONTROL_COMPACT)
-                        .w(px(44.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(theme::RADIUS_SM)
-                        .border_1()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .cursor_pointer()
-                        .map(|this| {
-                            if on {
-                                this.bg(c(theme::SURFACE_RAISED))
-                                    .border_color(c(theme::ACCENT_HOVER))
-                                    .text_color(c(theme::TEXT))
-                            } else {
-                                this.bg(c(theme::BG))
-                                    .border_color(c(theme::BORDER))
-                                    .text_color(c(theme::MUTED))
-                                    .hover(|style| {
-                                        style
-                                            .border_color(c(theme::BORDER_STRONG))
-                                            .text_color(c(theme::TEXT))
-                                    })
-                            }
-                        })
-                        .child(*label)
-                        .on_click(cx.listener(move |this, _, _, cx| on_pick(this, index, cx)))
-                }))
-                .into_any_element(),
+            ui::segmented_toggles(
+                id,
+                DAY_LABELS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, label)| (SharedString::from(*label), days[index]))
+                    .collect(),
+                {
+                    let page = cx.entity();
+                    move |index, _, cx| page.update(cx, |this, cx| on_pick(this, index, cx))
+                },
+            )
+            .into_any_element(),
         )
     }
 
-    /// One of a few named options, as a dropdown. Sits at the start of a row so the fields it
+    /// One of a few named options, as a select. Sits at the start of a row so the fields it
     /// governs can follow it on the same line.
     fn choice<T: Copy + PartialEq + 'static>(
         &self,
@@ -450,7 +428,6 @@ impl SchedulingPage {
     ) -> AnyElement {
         let page = cx.entity();
         div()
-            .w(px(176.))
             .flex_none()
             .flex()
             .child(
@@ -682,7 +659,7 @@ impl SchedulingPage {
                     .w(px(96.));
                 let per_week = matches!(frequency, Frequency::PerWeek { .. });
                 let kind_store = cx.entity();
-                let kind = div().w(px(160.)).flex().child(
+                let kind = div().ml_2().flex().child(
                     ui::Select::new(
                         SharedString::from(format!("per-{id}")),
                         per_week,
@@ -1032,7 +1009,6 @@ impl SchedulingPage {
                         .child(labelled(
                             "Mode",
                             div()
-                                .w(px(240.))
                                 .flex()
                                 .child(
                                     ui::Select::new(
@@ -1353,8 +1329,7 @@ impl SchedulingPage {
                 Input::new(input)
                     .appearance(false)
                     .flex_1()
-                    .text_size(px(13.))
-                    .font_family(theme::FONT_MONO),
+                    .text_size(px(13.)),
             )
             .when_some(suffix, |this, suffix| this.child(ui::readout(suffix)))
     }

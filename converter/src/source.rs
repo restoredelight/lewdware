@@ -45,6 +45,18 @@ pub trait PackSource {
     /// is for a front end that needs to pull potentially-large media bytes out for encoding --
     /// `convert()` itself never calls it.
     fn extract_file(&self, path: &str, dest: &Path) -> io::Result<()>;
+    /// What the pack is called on disk (the zip's or folder's name, without an extension), for
+    /// naming a pack whose `info.json` doesn't.
+    fn source_name(&self) -> Option<String> {
+        None
+    }
+}
+
+/// A file or folder name as a pack name: no extension, underscores as spaces.
+fn name_from_path(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_string_lossy().replace('_', " ");
+    let name = stem.trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 pub struct DirSource {
@@ -58,6 +70,13 @@ impl DirSource {
 }
 
 impl PackSource for DirSource {
+    fn source_name(&self) -> Option<String> {
+        // A folder's name has no extension, so a dot in it is part of the name.
+        let name = self.root.file_name()?.to_string_lossy().replace('_', " ");
+        let name = name.trim();
+        (!name.is_empty()).then(|| name.to_string())
+    }
+
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
         fs::read(self.root.join(path)).ok()
     }
@@ -100,6 +119,7 @@ pub struct ZipSource {
     /// Explicit directory entries, normalized like `entries`. Needed to preserve an empty media
     /// directory, which Edgeware itself accepts as a pack marker.
     directories: BTreeSet<String>,
+    name: Option<String>,
 }
 
 impl ZipSource {
@@ -108,7 +128,9 @@ impl ZipSource {
         let archive = ZipArchive::new(BufReader::new(file))
             .with_context(|| format!("reading zip archive {}", path.display()))?;
 
-        Self::from_archive(archive)
+        let mut source = Self::from_archive(archive)?;
+        source.name = name_from_path(path);
+        Ok(source)
     }
 
     fn from_archive(archive: ZipArchive<BufReader<fs::File>>) -> anyhow::Result<Self> {
@@ -145,6 +167,7 @@ impl ZipSource {
             root_prefix,
             entries,
             directories,
+            name: None,
         })
     }
 
@@ -164,6 +187,10 @@ impl ZipSource {
 }
 
 impl PackSource for ZipSource {
+    fn source_name(&self) -> Option<String> {
+        self.name.clone()
+    }
+
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
         let full = self.full_path(path);
         let mut archive = self.archive.lock().ok()?;

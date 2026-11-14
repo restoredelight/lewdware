@@ -541,7 +541,7 @@ impl TimelineView {
             .items_center()
             .gap(px(10.))
             .child(
-                div().w(px(160.)).child(
+                div().flex_none().flex().mr_2().child(
                     Select::new(
                         SharedString::from(format!("{id}-event-{kind:?}-interval")),
                         interval_kind,

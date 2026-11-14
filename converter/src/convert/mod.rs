@@ -118,7 +118,7 @@ pub fn convert(source: &dyn PackSource) -> ConversionOutput {
     check_unsupported_files(source, &mut warnings);
     warn_unmapped_config_keys(&config, &mut warnings);
 
-    let metadata = build_metadata(info, has_timeline);
+    let metadata = build_metadata(info, source.source_name(), has_timeline);
 
     let icon = source
         .file_exists("icon.ico")
@@ -157,9 +157,14 @@ fn prioritize_referenced_media(references: &[(MediaSlot, String)], media: &mut [
     media.sort_by_key(|item| !referenced.contains(item.suggested_name.as_str()));
 }
 
-fn build_metadata(info: InfoJson, has_timeline: bool) -> Metadata {
+/// `source_name` is what the zip or folder is called, the name when `info.json` gives none.
+fn build_metadata(info: InfoJson, source_name: Option<String>, has_timeline: bool) -> Metadata {
     Metadata {
-        name: info.name.unwrap_or_else(|| "Unnamed Pack".to_string()),
+        name: info
+            .name
+            .filter(|name| !name.trim().is_empty())
+            .or(source_name)
+            .unwrap_or_else(|| "Unnamed Pack".to_string()),
         creator: info.creator,
         description: info.description,
         version: info.version,

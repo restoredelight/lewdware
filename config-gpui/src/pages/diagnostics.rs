@@ -389,7 +389,7 @@ impl DiagnosticsPage {
             .p_3()
             .border_b_1()
             .border_color(c(theme::BORDER))
-            .child(div().w(px(170.)).flex().child(
+            .child(div().flex_none().flex().child(
                 ui::Select::new("log-source", self.source.clone(), source_options).on_change({
                     let this = cx.entity();
                     move |source, _, cx| {
@@ -401,7 +401,7 @@ impl DiagnosticsPage {
                 }),
             ))
             .child(
-                div().w(px(140.)).flex().child(
+                div().ml_2().flex_none().flex().child(
                     ui::Select::new(
                         "log-level",
                         self.level,

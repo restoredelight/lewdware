@@ -188,7 +188,7 @@ impl ModesView {
                             )),
                     )
                     .child(
-                        div().w(px(240.)).flex_none().flex().child(
+                        div().max_w(px(280.)).flex_none().flex().justify_end().child(
                             Select::new("recommended-mode", current, options).on_change(
                                 move |value, _, cx| {
                                     view.update(cx, |this, cx| this.set_recommendation(value, cx))
@@ -256,19 +256,7 @@ impl ModesView {
                         ))),
                 )
                 .when(recommended == Some(mode.id), |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .px(px(7.))
-                            .py(px(3.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(c(theme::BORDER_STRONG))
-                            .bg(c(theme::SURFACE_RAISED))
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Recommended"),
-                    )
+                    this.child(ui::readout("Recommended").flex_none())
                 })
                 .child(
                     Button::new(("remove-mode", index), "Remove")

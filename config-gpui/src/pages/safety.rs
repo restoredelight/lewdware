@@ -427,10 +427,7 @@ impl SafetyPage {
                                 .border_2()
                                 .border_color(c(theme::BORDER))
                                 .bg(c(theme::BG))
-                                .text_size(px(13.))
-                                .font_family(theme::FONT_MONO)
-                                .font_weight(gpui_kit::FontWeight::BOLD)
-                                .child(trigger),
+                                .child(ui::keycaps(&trigger.to_string())),
                             )
                             .when(can_configure, |this| {
                                 this.child(
@@ -469,9 +466,7 @@ impl SafetyPage {
                                     this.border_color(c(theme::BORDER))
                                         .bg(c(theme::BG))
                                         .hover(|style| style.border_color(c(theme::BORDER_STRONG)))
-                                        .font_family(theme::FONT_MONO)
-                                        .font_weight(gpui_kit::FontWeight::BOLD)
-                                        .child(current)
+                                        .child(ui::keycaps(&current))
                                 }
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -554,7 +549,7 @@ impl SafetyPage {
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .child(ui::readout(path.display().to_string()).truncate())
+                                .child(ui::path_text(path.display().to_string()).truncate())
                                 .when(!readable, |this| {
                                     this.child(ui::hint(
                                         "This image can't be read any more. Choose another.",

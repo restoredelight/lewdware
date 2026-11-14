@@ -630,7 +630,7 @@ impl ContentView {
                             .text_size(px(12.))
                             .truncate()
                             .cursor_pointer()
-                            .hover(|style| style.bg(c(theme::SURFACE)))
+                            .hover(|style| style.bg(c(theme::SURFACE_HIGHLIGHT)))
                             .child(tag.clone())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.toggle_menu_open = false;

@@ -57,8 +57,7 @@ impl ContentView {
                     .justify_between()
                     .child(
                         div()
-                            .font_family(theme::FONT_MONO)
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(theme::MUTED))
                             .child(heading),

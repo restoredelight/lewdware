@@ -193,8 +193,7 @@ impl RenderOnce for Menu {
                             .child(label)
                             .children(hint.map(|hint| {
                                 div()
-                                    .font_family(theme::FONT_MONO)
-                                    .text_size(px(10.))
+                                    .text_size(px(11.))
                                     .text_color(c(theme::MUTED))
                                     .child(hint)
                             }))
@@ -205,7 +204,7 @@ impl RenderOnce for Menu {
                                         style.bg(c(if destructive {
                                             theme::DANGER_BG
                                         } else {
-                                            theme::SURFACE
+                                            theme::SURFACE_HIGHLIGHT
                                         }))
                                     })
                                     .on_click(move |_, window, cx| {

@@ -320,13 +320,68 @@ pub fn page_title(text: impl Into<SharedString>) -> impl IntoElement {
         .child(text.into())
 }
 
-/// `.ui-metadata`: the readout layer. Mono, small, muted.
+/// The readout layer: statuses, counts, sizes, timestamps. Small, muted Inter with tabular
+/// figures, so numbers keep their width as they change and line up when stacked.
 pub fn readout(text: impl Into<SharedString>) -> gpui_kit::Div {
+    div()
+        .font_features(theme::tabular())
+        .text_size(px(11.5))
+        .text_color(c(theme::MUTED))
+        .child(text.into())
+}
+
+/// A file path, the one readout that stays monospaced: it is literally machine text, and the
+/// mono keeps similar names apart.
+pub fn path_text(text: impl Into<SharedString>) -> gpui_kit::Div {
     div()
         .font_family(theme::FONT_MONO)
         .text_size(px(11.))
         .text_color(c(theme::MUTED))
         .child(text.into())
+}
+
+/// One key of a shortcut, drawn as a keycap.
+pub fn keycap(key: impl Into<SharedString>) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .min_w(px(20.))
+        .h(px(20.))
+        .px(px(5.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme::RADIUS_MD)
+        .border_1()
+        .border_b_2()
+        .border_color(c(theme::BORDER_STRONG))
+        .bg(c(theme::SURFACE_RAISED))
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c(theme::TEXT))
+        .child(key.into())
+}
+
+/// A shortcut written `Ctrl+Shift+Q` (or `Ctrl + Q`), as a row of keycaps.
+pub fn keycaps(shortcut: &str) -> gpui_kit::Div {
+    let keys: Vec<String> = if shortcut.trim() == "+" {
+        vec!["+".into()]
+    } else {
+        // A trailing "++" is the plus key itself.
+        let (body, plus) = match shortcut.strip_suffix("++") {
+            Some(body) => (body, true),
+            None => (shortcut, false),
+        };
+        body.split('+')
+            .map(|key| key.trim().to_string())
+            .filter(|key| !key.is_empty())
+            .chain(plus.then(|| "+".to_string()))
+            .collect()
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .children(keys.into_iter().map(keycap))
 }
 
 /// `.ui-section-title`: sans, 14px / 700, sentence case.
@@ -526,7 +581,30 @@ impl<T> RadioOption<T> {
     }
 }
 
-/// `shared-ui/RadioGroup.svelte`: a column of options, the dot filling with the accent.
+/// The circle in front of a radio option: a ring, filling with the accent and a check when
+/// chosen. Shared so every one-of-many list draws the same mark.
+pub fn radio_mark(checked: bool) -> gpui_kit::Div {
+    div()
+        .size(px(16.))
+        .flex_none()
+        .rounded_full()
+        .border_1()
+        .border_color(c(if checked {
+            theme::ACCENT
+        } else {
+            theme::BORDER_STRONG
+        }))
+        .bg(c(if checked { theme::ACCENT } else { theme::BG }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(c(theme::TEXT))
+        .when(checked, |this| {
+            this.child(icon(IconName::Check).size(px(10.)))
+        })
+}
+
+/// `shared-ui/RadioGroup.svelte`: a column of options, the mark filling with the accent.
 pub fn radio_group<T: PartialEq + Clone + 'static>(
     id: &'static str,
     selected: &T,
@@ -553,26 +631,7 @@ pub fn radio_group<T: PartialEq + Clone + 'static>(
                 .gap_3()
                 .rounded(theme::RADIUS_MD)
                 .when(checked, |this| this.bg(c(theme::SURFACE_RAISED)))
-                .child(
-                    div()
-                        .size(px(16.))
-                        .flex_none()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(c(if checked {
-                            theme::ACCENT
-                        } else {
-                            theme::BORDER_STRONG
-                        }))
-                        .bg(c(if checked { theme::ACCENT } else { theme::BG }))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(gpui_kit::white())
-                        .when(checked, |this| {
-                            this.child(icon(IconName::Check).size(px(10.)))
-                        }),
-                )
+                .child(radio_mark(checked))
                 .child(
                     div()
                         .flex_1()
@@ -636,6 +695,7 @@ pub struct Select<T: PartialEq + Clone + 'static> {
     id: ElementId,
     selected: T,
     options: Vec<SelectOption<T>>,
+    placeholder: SharedString,
     disabled: bool,
     on_change: Option<SelectHandler<T>>,
 }
@@ -648,9 +708,16 @@ impl<T: PartialEq + Clone + 'static> Select<T> {
             id: id.into(),
             selected,
             options,
+            placeholder: "Select...".into(),
             disabled: false,
             on_change: None,
         }
+    }
+
+    /// What the trigger says when the current value is none of the options.
+    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = placeholder.into();
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -668,134 +735,138 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let open_state = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
         let open = *open_state.read(cx) && !self.disabled;
+        // Opening the menu focuses the select, so Escape reaches it and can close the menu.
+        let focus = window.use_keyed_state(
+            SharedString::from(format!("{:?}-focus", self.id)),
+            cx,
+            |_, cx| cx.focus_handle(),
+        );
+        let focus = focus.read(cx).clone();
         let current = self
             .options
             .iter()
             .find(|option| option.value == self.selected)
             .map(|option| option.label.clone())
-            .unwrap_or_else(|| "Select...".into());
+            .unwrap_or_else(|| self.placeholder.clone());
 
+        // The value as text with a chevron: no box, so a form isn't a wall of identical fields.
+        // The hover fill is a backdrop reaching 6px past the text on each side, so the text lines
+        // up with whatever is above or beside it. (A negative margin would do the same, but it
+        // takes those 12px out of the width the trigger is laid out in, and truncates it.)
         let toggle_state = open_state.clone();
+        let trigger_group = SharedString::from(format!("select-{:?}", self.id));
         let trigger = div()
             .id("trigger")
-            .h(theme::CONTROL_NORMAL)
-            .px_3()
+            .group(trigger_group.clone())
+            .relative()
+            .h(px(28.))
             .flex()
             .items_center()
-            .gap_2()
-            .rounded(theme::RADIUS_MD)
-            .border_1()
-            .border_color(c(if open {
-                theme::FOCUS
-            } else {
-                theme::BORDER_STRONG
-            }))
-            .bg(c(theme::BG))
+            .gap(px(6.))
+            .max_w_full()
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(c(theme::TEXT))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .child(current),
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(-6.))
+                    .right(px(-6.))
+                    .rounded(theme::RADIUS_SM)
+                    .when(open, |this| this.bg(c(theme::SURFACE_RAISED)))
+                    .when(!self.disabled, |this| {
+                        this.group_hover(trigger_group, |style| style.bg(c(theme::SURFACE_RAISED)))
+                    }),
             )
+            .child(div().relative().min_w_0().truncate().child(current))
             .child(
-                div().flex_none().text_color(c(theme::MUTED)).child(
-                    icon(if open {
-                        IconName::ChevronUp
-                    } else {
-                        IconName::ChevronDown
-                    })
-                    .size(px(14.)),
-                ),
+                div()
+                    .relative()
+                    .flex_none()
+                    .text_color(c(theme::MUTED))
+                    .child(
+                        icon(if open {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(px(14.)),
+                    ),
             )
             .when(self.disabled, |this| this.opacity(0.45))
             .when(!self.disabled, |this| {
-                this.cursor_pointer()
-                    .hover(|style| style.border_color(c(theme::MUTED)))
-                    .on_click(move |_, _, cx| {
-                        toggle_state.update(cx, |open, cx| {
-                            *open = !*open;
-                            cx.notify();
-                        })
-                    })
+                let focus = focus.clone();
+                this.cursor_pointer().on_click(move |_, window, cx| {
+                    let opening = !*toggle_state.read(cx);
+                    toggle_state.update(cx, |open, cx| {
+                        *open = opening;
+                        cx.notify();
+                    });
+                    if opening {
+                        window.focus(&focus, cx);
+                    }
+                })
             });
 
         let menu = open.then(|| {
             let close_state = open_state.clone();
-            // Positioned and framed by an outer box, scrolled by an inner one: the scrollbar
-            // wrapper keeps the caller's size but not its position, so on a single element the
-            // menu would lose `absolute` and collapse into the trigger's flow.
             let list = div()
                 .id("menu-list")
+                .min_w(px(200.))
+                .max_w(px(360.))
                 .max_h(px(280.))
                 .p_1()
-                .overflow_y_scrollbar();
-            let menu = gpui_kit::deferred(
-                div()
-                    .id("menu")
-                    .occlude()
-                    .absolute()
-                    .top(theme::CONTROL_NORMAL + px(4.))
-                    .left_0()
-                    .right_0()
-                    .rounded(theme::RADIUS_MD)
-                    .border_1()
-                    .border_color(c(theme::BORDER_STRONG))
-                    .bg(c(theme::SURFACE_RAISED))
-                    .shadow(vec![gpui_kit::BoxShadow {
-                        color: theme::shadow_pop(),
-                        offset: gpui_kit::point(px(4.), px(4.)),
-                        blur_radius: px(0.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                    .child(list.children(self.options.into_iter().enumerate().map(
-                        |(index, option)| {
-                            let selected = option.value == self.selected;
-                            let on_change = self.on_change.clone();
-                            let open_state = open_state.clone();
-                            let value = option.value;
-                            div()
-                                .id(index)
-                                .px_2()
-                                .py(px(6.))
-                                .rounded(theme::RADIUS_SM)
-                                .text_size(px(13.))
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .border_l_2()
-                                .border_color(if selected {
-                                    c(theme::ACCENT_HOVER)
-                                } else {
-                                    gpui_kit::transparent_black()
+                .overflow_y_scrollbar()
+                .children(self.options.into_iter().enumerate().map(|(index, option)| {
+                    let selected = option.value == self.selected;
+                    let on_change = self.on_change.clone();
+                    let open_state = open_state.clone();
+                    let value = option.value;
+                    div()
+                        .id(index)
+                        .px_2()
+                        .py(px(6.))
+                        .rounded(theme::RADIUS_SM)
+                        .text_size(px(13.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        // The current choice is a raised row, as in the sidebar.
+                        .when(selected, |this| {
+                            this.bg(c(theme::SURFACE_HIGHLIGHT))
+                                .font_weight(FontWeight::MEDIUM)
+                        })
+                        // Only the description wraps; the label stays on one line, so a long
+                        // explanation grows the row down instead of squeezing the name it
+                        // belongs to.
+                        .child(div().min_w_0().truncate().child(option.label))
+                        .when_some(option.description, |this, description| {
+                            this.child(
+                                hint(description)
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::NORMAL),
+                            )
+                        })
+                        .when(option.disabled, |this| this.text_color(c(theme::MUTED)))
+                        .when(!option.disabled, |this| {
+                            this.cursor_pointer()
+                                .hover(|style| style.bg(c(theme::SURFACE_HIGHLIGHT)))
+                                .on_click(move |_, window, cx| {
+                                    open_state.update(cx, |open, cx| {
+                                        *open = false;
+                                        cx.notify();
+                                    });
+                                    if let Some(on_change) = &on_change {
+                                        on_change(value.clone(), window, cx);
+                                    }
                                 })
-                                // Only the description wraps; the label stays on one line, so
-                                // a long explanation grows the row down instead of squeezing
-                                // the name it belongs to.
-                                .child(div().min_w_0().truncate().child(option.label))
-                                .when_some(option.description, |this, description| {
-                                    this.child(hint(description).text_size(px(11.)))
-                                })
-                                .when(option.disabled, |this| this.text_color(c(theme::MUTED)))
-                                .when(!option.disabled, |this| {
-                                    this.cursor_pointer()
-                                        .hover(|style| style.bg(c(theme::SURFACE)))
-                                        .on_click(move |_, window, cx| {
-                                            open_state.update(cx, |open, cx| {
-                                                *open = false;
-                                                cx.notify();
-                                            });
-                                            if let Some(on_change) = &on_change {
-                                                on_change(value.clone(), window, cx);
-                                            }
-                                        })
-                                })
-                        },
-                    ))),
-            )
-            .with_priority(POPOVER_PRIORITY);
+                        })
+                }));
+            // Scrolled by an inner box, framed by an outer one: the scrollbar wrapper keeps the
+            // caller's size but not its other styles.
+            let menu = floating(px(28.), false, popover_surface().id("menu").child(list));
             let backdrop = dismiss_layer("select-backdrop", window, move |_, cx| {
                 close_state.update(cx, |open, cx| {
                     *open = false;
@@ -807,12 +878,105 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
 
         div()
             .id(self.id)
+            .track_focus(&focus)
+            .when(open, |this| {
+                let escape_state = open_state.clone();
+                this.on_key_down(move |event, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        // Only the menu closes, not a dialog the select sits in.
+                        cx.stop_propagation();
+                        escape_state.update(cx, |open, cx| {
+                            *open = false;
+                            cx.notify();
+                        });
+                    }
+                })
+            })
             .relative()
-            .flex_1()
+            .flex()
             .min_w_0()
+            .max_w_full()
             .child(trigger)
             .children(menu.into_iter().flatten())
     }
+}
+
+/// A row of joined buttons, each its own on/off switch (the days of a week): any number can be
+/// on, and a click flips one. An "on" segment is raised with a carmine underline. For picking
+/// one of several options use [`Select`], or [`radio_group`] when every option should show.
+pub fn segmented_toggles(
+    id: impl Into<SharedString>,
+    options: Vec<(SharedString, bool)>,
+    on_toggle: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> gpui_kit::Div {
+    let id: SharedString = id.into();
+    let on_toggle = std::rc::Rc::new(on_toggle);
+    let count = options.len();
+    segment_row().children(
+        options
+            .into_iter()
+            .enumerate()
+            .map(move |(index, (label, on))| {
+                let on_toggle = on_toggle.clone();
+                segment((id.clone(), index), index + 1 == count, label, on)
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| on_toggle(index, window, cx))
+            }),
+    )
+}
+
+fn segment_row() -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_none()
+        // As wide as its segments, even in a column that stretches its children.
+        .self_start()
+        .h(theme::CONTROL_NORMAL)
+        .rounded(theme::RADIUS_MD)
+        .border_1()
+        .border_color(c(theme::BORDER_STRONG))
+        .overflow_hidden()
+}
+
+fn segment(
+    id: impl Into<ElementId>,
+    last: bool,
+    label: SharedString,
+    on: bool,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .relative()
+        .px(px(12.))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.))
+        .when(!last, |this| {
+            this.border_r_1().border_color(c(theme::BORDER))
+        })
+        .map(|this| {
+            if on {
+                this.bg(c(theme::SURFACE_RAISED))
+                    .text_color(c(theme::TEXT))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(2.))
+                            .bg(c(theme::ACCENT_HOVER)),
+                    )
+            } else {
+                this.text_color(c(theme::MUTED))
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(c(theme::TEXT)))
+            }
+        })
+        .child(label)
 }
 
 /// Redraws the view when `input` gains or loses focus, so a field box around it can light its
@@ -1130,9 +1294,8 @@ pub fn dialog_window(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family(theme::FONT_MONO)
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(theme::TEXT))
                         .child(title.into()),
                 )
@@ -1147,7 +1310,11 @@ pub fn dialog_window(
                         .rounded(theme::RADIUS_SM)
                         .text_color(c(theme::MUTED))
                         .cursor_pointer()
-                        .hover(|style| style.bg(c(theme::SURFACE)).text_color(c(theme::TEXT)))
+                        .hover(|style| {
+                            style
+                                .bg(c(theme::SURFACE_HIGHLIGHT))
+                                .text_color(c(theme::TEXT))
+                        })
                         .child(gpui_kit::assets::IconName::Close)
                         .text_size(px(12.))
                         .on_click(move |_, window, cx| button_close(window, cx)),

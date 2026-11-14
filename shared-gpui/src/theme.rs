@@ -12,6 +12,9 @@ use gpui_kit::{px, rgb, rgba, App, Hsla, Pixels};
 pub const BG: u32 = 0x0a0809;
 pub const SURFACE: u32 = 0x141113;
 pub const SURFACE_RAISED: u32 = 0x1f191c;
+/// Hover and selection on something already raised (a menu row, a button in a titlebar): one
+/// step lighter, never darker, so a highlight always reads as coming forward.
+pub const SURFACE_HIGHLIGHT: u32 = 0x2b2428;
 pub const BORDER: u32 = 0x2c2529;
 pub const BORDER_STRONG: u32 = 0x463c41;
 pub const ACCENT: u32 = 0xc70036;
@@ -32,7 +35,15 @@ pub const CONTROL_COMPACT: Pixels = px(32.);
 pub const CONTROL_NORMAL: Pixels = px(36.);
 
 pub const FONT_SANS: &str = "Inter";
+/// For text that is literally machine text: file paths and log lines. Not for readouts, which
+/// are Inter with [`tabular`] figures.
 pub const FONT_MONO: &str = "JetBrains Mono";
+
+/// Inter's tabular figures, so numbers that change or stack (counts, sizes, times, percentages)
+/// keep their width and line up.
+pub fn tabular() -> gpui_kit::FontFeatures {
+    gpui_kit::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
 
 pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()

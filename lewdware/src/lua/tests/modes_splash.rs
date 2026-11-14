@@ -270,3 +270,32 @@ async fn splash_skips_silently_when_the_reference_does_not_resolve() {
         })
         .await;
 }
+
+/// Sequence (the timeline mode) shows the pack's own splash at the start, as Sandbox does, when
+/// the first stage doesn't ask for a splash of its own.
+#[tokio::test(start_paused = true)]
+async fn timeline_mode_shows_the_default_splash_at_start() {
+    LocalSet::new()
+        .run_until(async {
+            let content = Content {
+                splash: Some(FIXTURE_MEDIA),
+                ..Default::default()
+            };
+            let timeline = levels_to_timeline(vec![Level::default()]);
+            let mut harness = Harness::with_pack_and_timeline(
+                &real_experience_mode_sources(),
+                pack_fixture(true),
+                content,
+                timeline,
+                isolated_experience_process_config(),
+                all_capabilities(),
+                Volume::default(),
+            );
+            harness.run_entrypoint("main.lua").unwrap();
+            assert_eq!(
+                harness.recorded(),
+                vec![Recorded::SpawnImage { media_id: 1 }]
+            );
+        })
+        .await;
+}

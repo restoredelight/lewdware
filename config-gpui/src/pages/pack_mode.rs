@@ -22,7 +22,7 @@ use shared::mode::{
 };
 use shared::user_config::Mode;
 
-use crate::backend::modes::{same_mode, Source};
+use crate::backend::modes::same_mode;
 use crate::store::{Store, Tab};
 use crate::theme::{self, c};
 use crate::ui::{self, Button, DialogAction, SelectOption, Size, Toggle, Variant};
@@ -543,8 +543,9 @@ impl PackModePage {
                     })
                     .collect();
                 div()
-                    .w(px(240.))
+                    .max_w(px(280.))
                     .flex()
+                    .justify_end()
                     .child(
                         ui::Select::new(
                             SharedString::from(format!("enum-{key}")),
@@ -873,7 +874,7 @@ impl PackModePage {
                             )
                             .when_some(description, |this, d| this.child(ui::hint(d)))
                             .when(!byline.is_empty(), |this| this.child(ui::readout(byline)))
-                            .child(ui::readout(path.display().to_string()).truncate()),
+                            .child(ui::path_text(path.display().to_string()).truncate()),
                     )
                     .child(
                         div()
@@ -957,135 +958,110 @@ impl PackModePage {
         let choices = store.mode_choices();
         let uploader = self.store.clone();
 
-        let rows = choices.into_iter().enumerate().map(|(index, choice)| {
+        // Grouped by where each mode comes from, so no row needs a tag saying so. Choices arrive
+        // already in group order: the pack's own, then uploaded, then built-in.
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut group = None;
+        for (index, choice) in choices.into_iter().enumerate() {
+            if group != Some(choice.source) {
+                rows.push(
+                    div()
+                        .px_3()
+                        .pt(px(if group.is_none() { 4. } else { 12. }))
+                        .pb_1()
+                        .text_size(px(12.))
+                        .text_color(c(theme::MUTED))
+                        .child(choice.source.label())
+                        .into_any_element(),
+                );
+                group = Some(choice.source);
+            }
             let selected = current.as_ref().is_some_and(|m| same_mode(m, &choice.mode));
-            let (badge_border, badge_bg, badge_text) = match choice.source {
-                Source::Pack => (theme::BORDER_STRONG, theme::SURFACE_RAISED, theme::MUTED),
-                Source::Uploaded => (theme::WARNING_BORDER, theme::WARNING_BG, theme::WARNING),
-                Source::Builtin => (theme::BORDER, theme::BG, theme::MUTED),
-            };
             let entity = self.store.clone();
             let mode = choice.mode.clone();
             let removable = match &choice.mode {
                 Mode::File { path } => Some((path.clone(), choice.name.clone())),
                 _ => None,
             };
+            let description = match (choice.recommended, choice.description.clone()) {
+                (true, Some(d)) => Some(format!("Recommended for this pack. {d}")),
+                (true, None) => Some("Recommended for this pack.".to_string()),
+                (false, d) => d,
+            };
+            let group_name = SharedString::from(format!("mode-row-{index}"));
 
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .id(("mode", index))
-                        .flex_1()
-                        .min_w_0()
-                        .min_h(px(40.))
-                        .flex()
-                        .items_start()
-                        .gap_3()
-                        .px_3()
-                        .py_2()
-                        .rounded(theme::RADIUS_MD)
-                        .cursor_pointer()
-                        .map(|this| {
-                            // Selected: raised surface plus a carmine edge, text stays white.
-                            if selected {
-                                this.bg(c(theme::SURFACE_RAISED))
-                                    .border_l_2()
-                                    .border_color(c(theme::ACCENT_HOVER))
-                            } else {
-                                this.hover(|style| style.bg(c(theme::SURFACE_RAISED)))
-                            }
-                        })
-                        .when(!selected, |this| {
-                            this.on_click(move |_, _, cx| {
+            rows.push(
+                div()
+                    .id(("mode", index))
+                    .group(group_name.clone())
+                    .min_h(px(40.))
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded(theme::RADIUS_MD)
+                    // Selected: a raised, filled row, as in the sidebar.
+                    .when(selected, |this| this.bg(c(theme::SURFACE_RAISED)))
+                    .when(!selected, |this| {
+                        this.cursor_pointer()
+                            .hover(|style| style.bg(c(theme::SURFACE)))
+                            .on_click(move |_, _, cx| {
                                 entity.update(cx, |store, cx| store.set_mode(mode.clone(), cx))
                             })
-                        })
-                        .child(
+                    })
+                    .child(ui::radio_mark(selected).mt(px(1.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
+                                    .child(choice.name.clone()),
+                            )
+                            .when_some(description, |this, d| {
+                                this.child(ui::hint(d).line_clamp(2))
+                            }),
+                    )
+                    .when_some(removable, |this, (path, name)| {
+                        // Out of the way until the row is hovered; coral, as every destructive
+                        // action is.
+                        this.child(
                             div()
-                                .mt(px(2.))
-                                .size(px(16.))
-                                .flex_none()
-                                .rounded_full()
-                                .border_1()
-                                .border_color(c(if selected {
-                                    theme::ACCENT
-                                } else {
-                                    theme::BORDER_STRONG
-                                }))
-                                .bg(c(if selected {
-                                    theme::ACCENT
-                                } else {
-                                    theme::SURFACE
-                                }))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(10.))
-                                .text_color(c(theme::TEXT))
-                                .when(selected, |this| this.child(IconName::Check)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(13.))
-                                        .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
-                                        .child(choice.name.clone()),
-                                )
-                                .when_some(choice.description.clone(), |this, d| {
-                                    this.child(ui::hint(d).line_clamp(2))
-                                }),
-                        )
-                        .child(
-                            div()
+                                .id(("remove-mode", index))
+                                // It acts on the whole row, so it sits in the row's middle
+                                // whether or not there's a description under the name.
+                                .self_center()
                                 .flex_none()
                                 .px_2()
-                                .py(px(1.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(c(badge_border))
-                                .bg(c(badge_bg))
-                                .text_size(px(10.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(badge_text))
-                                .child(choice.source.label()),
-                        ),
-                )
-                .when_some(removable, |this, (path, name)| {
-                    this.child(
-                        div()
-                            .id(("remove-mode", index))
-                            .size(px(32.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme::RADIUS_MD)
-                            .text_size(px(14.))
-                            .text_color(c(theme::DANGER))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(c(theme::DANGER_BG)))
-                            .child(IconName::Close)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.pending_removal = Some(Removal::Mode {
-                                    path: path.clone(),
-                                    name: name.clone(),
-                                });
-                                window.focus(&this.dialog_focus, cx);
-                                cx.notify();
-                            })),
-                    )
-                })
-        });
+                                .py(px(2.))
+                                .rounded(theme::RADIUS_SM)
+                                .text_size(px(12.))
+                                .text_color(gpui_kit::transparent_black())
+                                .group_hover(group_name, |style| style.text_color(c(theme::MUTED)))
+                                .cursor_pointer()
+                                .hover(|style| style.text_color(c(theme::DANGER)))
+                                .child("Remove")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.pending_removal = Some(Removal::Mode {
+                                        path: path.clone(),
+                                        name: name.clone(),
+                                    });
+                                    window.focus(&this.dialog_focus, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
 
         div()
             .flex()
@@ -1126,7 +1102,7 @@ impl PackModePage {
                         .p_2()
                         .flex()
                         .flex_col()
-                        .gap_1()
+                        .gap(px(2.))
                         .children(rows),
                 ),
             )

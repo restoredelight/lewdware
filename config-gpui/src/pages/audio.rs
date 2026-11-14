@@ -211,54 +211,55 @@ impl AudioPage {
 
         let on_select = self.store.clone();
         let rescan = self.store.clone();
+        // The device and what it resolves to on the left, the actions on the right.
         ui::card()
-            .gap_3()
             .p_4()
+            .flex_row()
+            .items_center()
+            .gap_4()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1()
                     .child(
-                        ui::Select::new("output-device", selected, options)
-                            .disabled(loading)
-                            .on_change(move |value: Option<String>, _, cx| {
-                                on_select.update(cx, |store, cx| {
-                                    let name = store
-                                        .audio_devices
-                                        .iter()
-                                        .flatten()
-                                        .find(|d| Some(&d.id) == value.as_ref())
-                                        .map(|d| d.name.clone());
-                                    let choice = value.map(|id| AudioDeviceChoice {
-                                        name: name.unwrap_or_else(|| id.clone()),
-                                        id,
-                                    });
-                                    store.set_audio_device(choice, cx)
-                                })
-                            }),
+                        div().flex().child(
+                            ui::Select::new("output-device", selected, options)
+                                .disabled(loading)
+                                .on_change(move |value: Option<String>, _, cx| {
+                                    on_select.update(cx, |store, cx| {
+                                        let name = store
+                                            .audio_devices
+                                            .iter()
+                                            .flatten()
+                                            .find(|d| Some(&d.id) == value.as_ref())
+                                            .map(|d| d.name.clone());
+                                        let choice = value.map(|id| AudioDeviceChoice {
+                                            name: name.unwrap_or_else(|| id.clone()),
+                                            id,
+                                        });
+                                        store.set_audio_device(choice, cx)
+                                    })
+                                }),
+                        ),
                     )
-                    .child(
-                        Button::new("rescan-audio", "Rescan")
-                            .disabled(loading)
-                            .on_click(move |_, _, cx| {
-                                rescan.update(cx, |store, cx| store.load_audio_devices(cx))
-                            }),
-                    ),
+                    .child(status),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(status)
-                    .child(
-                        Button::new("test-audio", "Test sound")
-                            .size(Size::Compact)
-                            .loading(self.testing)
-                            .on_click(cx.listener(|this, _, _, cx| this.test_audio(cx))),
-                    ),
+                Button::new("rescan-audio", "Rescan")
+                    .size(Size::Compact)
+                    .disabled(loading)
+                    .on_click(move |_, _, cx| {
+                        rescan.update(cx, |store, cx| store.load_audio_devices(cx))
+                    }),
+            )
+            .child(
+                Button::new("test-audio", "Test sound")
+                    .size(Size::Compact)
+                    .loading(self.testing)
+                    .on_click(cx.listener(|this, _, _, cx| this.test_audio(cx))),
             )
             .into_any_element()
     }

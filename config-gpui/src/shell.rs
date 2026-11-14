@@ -128,8 +128,7 @@ impl Shell {
                 )
                 .child(
                     div()
-                        .font_family(theme::FONT_MONO)
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(c(theme::TEXT))
                         .truncate()
                         .child(value),
@@ -148,7 +147,7 @@ impl Shell {
                 .py(px(2.))
                 .rounded(theme::RADIUS_SM)
                 .cursor_pointer()
-                .hover(|style| style.bg(c(theme::SURFACE)))
+                .hover(|style| style.bg(c(theme::SURFACE_HIGHLIGHT)))
                 .on_click(move |_, _, cx| entity.update(cx, |store, cx| store.set_tab(tab, cx)))
         };
 
@@ -198,11 +197,11 @@ impl Shell {
                             }))
                             .when(busy, |this| this.opacity(0.5)),
                     )
-                    .child(ui::readout(if running { "running" } else { "stopped" })),
+                    .child(ui::readout(if running { "Running" } else { "Stopped" })),
             )
             .child(match pack_name {
                 None => link("summary", Tab::PackMode)
-                    .child(ui::readout("select a pack first"))
+                    .child(ui::readout("Select a pack first"))
                     .into_any_element(),
                 Some(pack) => link("summary", Tab::PackMode)
                     .child(field("Pack", pack))
@@ -213,7 +212,17 @@ impl Shell {
                     .into_any_element(),
             })
             .when_some(stop_key, |this, key| {
-                this.child(link("stop-key", Tab::Safety).child(field("Stop shortcut", key)))
+                this.child(
+                    link("stop-key", Tab::Safety)
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(c(theme::MUTED))
+                                .child("Stop shortcut"),
+                        )
+                        .child(ui::keycaps(&key)),
+                )
             })
             .child(action)
     }
@@ -403,8 +412,7 @@ impl Shell {
                     spread_radius: px(0.),
                     inset: false,
                 }])
-                .font_family(theme::FONT_MONO)
-                .text_size(px(11.5))
+                .text_size(px(12.))
                 .text_color(tone)
                 .child(div().truncate().child(feedback.message.clone()))
                 .when(queued > 0, |this| {

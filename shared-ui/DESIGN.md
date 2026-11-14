@@ -21,21 +21,28 @@ usability, while keeping the black / white / red identity. Four moves carry it:
 
 1. **Warm the blacks** so the red belongs to the neutrals (warm near-blacks, not
    blue-grey).
-2. **Add a monospace utility layer** for everything the app "reads out" — statuses,
-   counts, file sizes, shortcuts, timestamps.
+2. **Give what the app "reads out" its own quiet layer** — statuses, counts, file sizes,
+   timestamps — as small muted text with tabular figures, and shortcuts as keycaps.
 3. **Sharpen the chrome** into seamed panels: small radii (2–3px), visible borders,
    surfaces that tile rather than float.
 4. **Spend all the boldness in one place** — dialogs and overlays styled as
    _spawned popup windows_, which is literally what Lewdware does. Everything else
    stays quiet.
 
-Two hard rejections from the user, do not reintroduce them:
+Hard rejections from the user, do not reintroduce them:
 
-- **No all-caps / letterspaced text.** Sentence case everywhere, including mono
-  "readout" text. No `text-transform: uppercase` in this project.
+- **No all-caps / letterspaced text.** Sentence case everywhere, including
+  readouts. No `text-transform: uppercase` in this project.
 - **No glow.** No pink/blush text floating on dark grounds, no over-saturated warm
   haze. Keep the accent in edges and underlines; prefer crisp contrast and
   definition over tinted atmosphere.
+- **No pills.** No fully rounded tags or badges (`rounded_full` on a label). Say what a
+  tag would say as muted text, or better, structure the content so it needn't be said
+  (group a list under headings rather than tagging every row). Removable chips, such as
+  the tags on a file, use the normal 2px radius.
+- **No monospace readouts.** The mono "machine talking" layer read as vibe-coded and was
+  removed in November 2026. Mono survives only where text is literally machine text: file
+  paths and log lines.
 
 ---
 
@@ -105,21 +112,27 @@ Carmine is powerful only because it's rare. One red used to mean "primary,"
    "Choose pack..." in the no-pack empty state (Launch is disabled without a pack) and
    "Try again" on the load-error screen (the footer isn't rendered at all).
 
-2. **Selection = edge, not fill.** Active nav items, stages, grid selection use the
-   **raised surface + a 2px carmine edge**; text stays white — the edge carries the
-   accent (`theme::ACCENT_HOVER`).
+2. **Selection = raised fill, never a carmine fill.** A selected row in a list (the
+   sidebar navs, the mode picker, an open menu's current option) is a **raised, filled
+   row** with white text; unselected rows are plain and get a quieter fill on hover. No
+   carmine edge down the side: that treatment was retired in November 2026. `ui::NavItem`
+   implements it for navs; each sidebar tab carries a Lucide icon
+   (`shared-gpui/src/icons.rs`).
 
-   _Exception (November 2026, gpui port):_ the pack editor's vertical navs (the sidebar
-   and Content's sub-tabs) drop the edge. An active tab is a **raised, filled row** with
-   white text and icon; inactive tabs are muted and turn white on hover. Each sidebar
-   tab carries a Lucide icon (`shared-gpui/src/icons.rs`). `ui::NavItem` in
-   `shared-gpui` implements it, so config-gpui's nav follows suit.
+   A raised surface highlights one step _lighter_ (`theme::SURFACE_HIGHLIGHT`): menu rows,
+   buttons in a titlebar, links in the sidebar's status card. Never darker, so a
+   highlight always reads as coming forward.
+
+   Multi-select toggle strips (`ui::segmented_toggles`, the days of a week) keep the
+   accent in an edge: an "on" segment is raised with a **2px carmine underline**. Grid
+   selection (media tiles, the monitor preview) is an outline ring.
 3. **Coral = careful.** Destructive actions are always **coral** (`#ff6b6b`), as
    text/outline, **never a carmine fill**. This is what lets a red fill never mean
    two things. (`Button` `variant="destructive"`: transparent bg, coral border/text.)
-4. **Mono = the machine talking.** Statuses, counts, sizes, shortcuts, timestamps:
-   monospace, small, sentence case, in smoke or a semantic color. Values the app
-   reports — not the headings above them.
+4. **Readouts are quiet.** Statuses, counts, sizes, timestamps: `ui::readout` — Inter,
+   11.5px, muted, sentence case, with **tabular figures** (`theme::tabular()`) so numbers
+   keep their width and line up. Shortcuts are **keycaps** (`ui::keycaps`). Values the
+   app reports — not the headings above them.
 
 The hot-pink `--ui-focus` is for **focus rings** and the media-grid selection ring,
 distinct from carmine so keyboard focus never reads as "selected/primary."
@@ -128,10 +141,11 @@ distinct from carmine so keyboard focus never reads as "selected/primary."
 
 ## Typography
 
-- **Sans (bundled Inter, `--ui-font-sans`)** for all normal prose, labels, body copy,
-  headings.
-- **Mono (bundled JetBrains Mono, `--ui-font-mono`)** for the _readout_ layer only —
-  the machine talking.
+- **Sans (bundled Inter, `theme::FONT_SANS`)** for everything: prose, labels, headings,
+  readouts, dialog titles. Readouts add tabular figures (`theme::tabular()`).
+- **Mono (bundled JetBrains Mono, `theme::FONT_MONO`)** only for text that is literally
+  machine text: file paths (`ui::path_text`) and log lines. Not for statuses, sizes,
+  shortcuts or titles.
 
 Both are bundled in `shared-gpui/assets/fonts/` and registered by `theme::install`, so
 they render identically everywhere; never rely on a system font for either. Use
@@ -150,12 +164,12 @@ the engine already ships for pack text, so the editor and its output agree.
 Shared type helpers live in `shared-gpui/src/ui.rs`:
 
 - `ui::page_title` — 17px / weight 650, sans. The top-of-page heading.
-- `ui::section_title` — **sans**, 14px / weight 700, sentence case. Section headings
-  were briefly mono ("machine eyebrows"); that was reverted in July 2026. At heading
-  size and weight the mono read as decoration rather than as the machine talking, and
-  it diluted the readout layer by spending it on something that isn't a readout. The
-  mono is for values the app reports, not for the labels above them.
-- `ui::readout` — mono, 11.5px, muted. Statuses, counts, file info, shortcuts.
+- `ui::section_title` — sans, 14px / weight 700, sentence case. (Section headings were
+  briefly mono in July 2026; it read as decoration and was reverted, the first step
+  towards dropping the mono readout layer altogether.)
+- `ui::readout` — Inter with tabular figures, 11.5px, muted. Statuses, counts, file info.
+- `ui::path_text` — mono, 11px, muted. File paths only.
+- `ui::keycaps("Ctrl+Shift+Q")` — a shortcut as a row of keycaps.
 - `ui::label` / `ui::hint` — row headings (13px / 500) and the muted line under them.
 
 Keep the config app denser than a settings page: heading scale is deliberately one
@@ -172,7 +186,7 @@ This is the identity. Reuse it; don't invent a second hero treatment.
 window**:
 
 - A slim **titlebar** (`--ui-surface-raised`, 32px) with a carmine **dot**, a
-  **mono title** (11.5px / 700, sentence case, ellipsized), and a **✕ close**.
+  **title** (12px / 600, sentence case, ellipsized), and a **✕ close**.
 - **Sharp corners** (`--ui-radius-md`, 3px) and `--ui-border-strong`.
 - A **hard offset shadow** `--ui-shadow-pop` (`6px 6px 0 rgb(0 0 0 / .55)`) — flat,
   not a soft blur.
@@ -227,9 +241,27 @@ border-color`. Respect `prefers-reduced-motion`.
 Prefer these over hand-rolling. They already encode the rules above:
 
 `Button` · `IconButton` · `NavItem` · `Toggle` · `checkbox` · `radio_group` ·
-`Select` · `search_field` / `field_border` · `card` / `seam` · `page` / `page_body` ·
-`dialog` · `popover_surface` / `floating` · `resizable_sidebar`. Text inputs and
-sliders come from gpui-component, themed by `theme::install`.
+`radio_mark` · `Select` · `segmented_toggles` · `keycaps` · `search_field` /
+`field_border` · `card` / `seam` · `page` / `page_body` · `dialog` · `popover_surface` /
+`floating` · `resizable_sidebar`, and `time_field::TimeField` for times of day. Text
+inputs and sliders come from gpui-component, themed by `theme::install`.
+
+**Choosing one of several options:**
+
+- `Select` is the default: an **inline menu**, the current value as text with a
+  chevron, no box (a raised fill on hover), opening a popover. Use it everywhere a
+  choice can stay folded away, short fixed lists and data-driven ones alike, so every
+  choice in both apps looks the same. `.placeholder(...)` names a current value that
+  matches no option ("Custom area").
+- **Radio buttons** when every option should be visible at once: `radio_group`, or a
+  list of rows led by `radio_mark` (the mode picker, the theme cards).
+- `segmented_toggles` only for several independent on/off choices shown as a strip
+  (the days of a week).
+- No boxed dropdowns, no single-choice segmented controls.
+
+**Times of day** use `TimeField`: hour and minute segments that ↑/↓ or the wheel step
+(minutes in fives), that digits type into, and that can't hold an invalid time. Every
+change is emitted at once.
 
 `Button` variants: `Primary` (carmine fill — one per surface), `Secondary`
 (bordered), `Quiet` (transparent, muted → text on hover), `Destructive` (coral
@@ -253,12 +285,15 @@ showing anything, because a successful outcome is already visible in the UI.
       components.
 - [ ] Only **one** carmine-fill primary action per surface.
 - [ ] Destructive action is **coral, outline/text, never filled**.
-- [ ] Selected/active state is **raised surface + carmine edge**, white text — not a
-      fill.
-- [ ] Readout text (status/count/size/shortcut/timestamp) is **mono, small, sentence
-      case**. Section headings are sans.
-- [ ] No all-caps, no letterspacing, no glow, no soft drop shadows on ordinary
-      surfaces.
+- [ ] Selected/active state is a **raised, filled row**, white text — no carmine fill,
+      no side edge.
+- [ ] Readout text (status/count/size/timestamp) is `ui::readout` (Inter, tabular
+      figures); shortcuts are keycaps; mono only for paths and logs.
+- [ ] Choices use `Select`, or radio buttons when every option should show — no boxed
+      dropdowns, no single-choice segmented controls.
+- [ ] Hover/selection on a raised surface is lighter (`SURFACE_HIGHLIGHT`), never darker.
+- [ ] No all-caps, no letterspacing, no glow, no pills, no soft drop shadows on
+      ordinary surfaces.
 - [ ] Radii stay 2–4px.
 - [ ] Success path is silent; no green anywhere.
 - [ ] Overlays/dialogs/empty states reuse the spawned-window motif rather than a new

@@ -56,20 +56,22 @@ impl Render for WindowStylePage {
         };
 
         let appearance_entity = self.store.clone();
-        let appearance_select = ui::Select::new(
-            "appearance",
-            config.appearance,
-            APPEARANCES
-                .iter()
-                .filter_map(|info| {
-                    AppearanceChoice::from_name(info.name)
-                        .map(|choice| SelectOption::new(choice, info.label))
-                })
-                .collect(),
-        )
-        .on_change(move |choice, _, cx| {
-            appearance_entity.update(cx, |store, cx| store.set_appearance(choice, cx))
-        });
+        let appearance_select = div().flex_none().flex().child(
+            ui::Select::new(
+                "appearance",
+                config.appearance,
+                APPEARANCES
+                    .iter()
+                    .filter_map(|info| {
+                        AppearanceChoice::from_name(info.name)
+                            .map(|choice| SelectOption::new(choice, info.label))
+                    })
+                    .collect(),
+            )
+            .on_change(move |choice, _, cx| {
+                appearance_entity.update(cx, |store, cx| store.set_appearance(choice, cx))
+            }),
+        );
 
         let cards = store.themes.iter().enumerate().map(|(index, entry)| {
             let is_selected = entry.is_selected(current);
@@ -118,28 +120,7 @@ impl Render for WindowStylePage {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(
-                                    div()
-                                        .size(px(14.))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(c(if is_selected {
-                                            theme::ACCENT
-                                        } else {
-                                            theme::BORDER_STRONG
-                                        }))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .when(is_selected, |this| {
-                                            this.child(
-                                                div()
-                                                    .size(px(7.))
-                                                    .rounded_full()
-                                                    .bg(c(theme::ACCENT)),
-                                            )
-                                        }),
-                                )
+                                .child(ui::radio_mark(is_selected))
                                 .child(ui::label(entry.label)),
                         )
                         .when_some(tag, |this, tag| {
@@ -166,7 +147,7 @@ impl Render for WindowStylePage {
                     .justify_between()
                     .gap_4()
                     .child(ui::section_title("Theme"))
-                    .child(div().w(px(176.)).flex().child(appearance_select)),
+                    .child(appearance_select),
             )
             .child(
                 ui::card()

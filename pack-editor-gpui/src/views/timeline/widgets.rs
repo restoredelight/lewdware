@@ -265,7 +265,7 @@ impl TimelineView {
                         .text_size(px(12.))
                         .truncate()
                         .cursor_pointer()
-                        .hover(|style| style.bg(c(theme::SURFACE)))
+                        .hover(|style| style.bg(c(theme::SURFACE_HIGHLIGHT)))
                         .child(tag.clone())
                         // On mouse down, before the field loses focus and the suggestions go.
                         .on_mouse_down(

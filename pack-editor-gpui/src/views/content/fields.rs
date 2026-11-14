@@ -531,7 +531,7 @@ impl ContentView {
                 .flex()
                 .items_center()
                 .gap_1()
-                .rounded_full()
+                .rounded(theme::RADIUS_SM)
                 .border_1()
                 .border_color(c(theme::BORDER))
                 .bg(c(theme::SURFACE_RAISED))
@@ -619,15 +619,9 @@ impl ContentView {
                                         .gap_1()
                                         .rounded(theme::RADIUS_SM)
                                         .text_size(px(12.))
-                                        .border_l_2()
-                                        .border_color(if selected {
-                                            c(theme::ACCENT_HOVER)
-                                        } else {
-                                            gpui_kit::transparent_black()
-                                        })
-                                        .when(selected, |this| this.bg(c(theme::SURFACE)))
+                                        .when(selected, |this| this.bg(c(theme::SURFACE_HIGHLIGHT)))
                                         .cursor_pointer()
-                                        .hover(|style| style.bg(c(theme::SURFACE)))
+                                        .hover(|style| style.bg(c(theme::SURFACE_HIGHLIGHT)))
                                         .when(create, |this| {
                                             this.child(
                                                 div().text_color(c(theme::MUTED)).child("Create"),
@@ -744,8 +738,8 @@ const INPUT_PX: gpui_kit::Pixels = px(10.);
 fn ui_suffix(suffix: &'static str) -> impl IntoElement {
     div()
         .flex_none()
-        .font_family(theme::FONT_MONO)
-        .text_size(px(11.))
+        .font_features(theme::tabular())
+        .text_size(px(11.5))
         .text_color(c(theme::MUTED))
         .child(suffix)
 }

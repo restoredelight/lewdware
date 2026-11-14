@@ -1,0 +1,157 @@
+---
+source: converter/tests/golden.rs
+assertion_line: 46
+expression: output
+---
+metadata:
+  name: Corruption Fixture Pack
+  creator: Test Author
+  description: A small synthetic pack for converter golden tests (corruption.json + config.json -> experience).
+  version: "1.0"
+  recommended_mode: Experience
+behaviour:
+  content:
+    popups: {}
+    audio: {}
+    content_groups:
+      - id: vanilla
+        label: vanilla
+        tags:
+          - vanilla
+        enabled_by_default: true
+      - id: kinky
+        label: kinky
+        tags:
+          - kinky
+        enabled_by_default: true
+      - id: corrupted
+        label: corrupted
+        tags:
+          - corrupted
+        enabled_by_default: true
+    captions:
+      - id: 0
+        text: Default caption
+        tags: []
+      - id: 0
+        text: Vanilla caption
+        tags:
+          - vanilla
+      - id: 0
+        text: Kinky caption
+        tags:
+          - kinky
+      - id: 0
+        text: Corrupted caption
+        tags:
+          - corrupted
+    prompts: []
+    notifications: []
+    web_links: []
+  timeline:
+    label: Corruption
+    stages:
+      - id: stage-1
+        label: Stage 1
+        end:
+          duration_seconds: 120
+          event_count:
+            event: popup
+            count: 8
+            scope: session
+          strategy: any
+        content:
+          tags:
+            - corruption-moodless
+            - vanilla
+        events:
+          popup:
+            interval:
+              kind: fixed
+              seconds: 2
+      - id: stage-2
+        label: Stage 2
+        end:
+          duration_seconds: 120
+          event_count:
+            event: popup
+            count: 16
+            scope: session
+          strategy: any
+        content:
+          tags:
+            - corruption-moodless
+            - kinky
+            - vanilla
+        events:
+          popup:
+            interval:
+              kind: fixed
+              seconds: 2
+          prompt:
+            interval:
+              kind: fixed
+              seconds: 20
+      - id: stage-3
+        label: Stage 3
+        content:
+          tags:
+            - corrupted
+            - corruption-moodless
+            - kinky
+        events:
+          popup:
+            interval:
+              kind: fixed
+              seconds: 2
+          prompt:
+            interval:
+              kind: fixed
+              seconds: 20
+    transitions:
+      - id: transition-1
+        from_stage: stage-1
+        to_stage: stage-2
+        duration_seconds: 0
+        easing: linear
+        affected: []
+      - id: transition-2
+        from_stage: stage-2
+        to_stage: stage-3
+        duration_seconds: 0
+        easing: linear
+        affected: []
+media:
+  - source_path: wallpaper.png
+    suggested_name: wallpaper.png
+    tags:
+      - __lewdware-non-popup
+  - source_path: wallpaper2.png
+    suggested_name: wallpaper2.png
+    tags:
+      - __lewdware-non-popup
+  - source_path: img/kinky_a.png
+    suggested_name: kinky_a.png
+    tags:
+      - kinky
+  - source_path: img/untagged.png
+    suggested_name: untagged.png
+    tags:
+      - corruption-moodless
+  - source_path: img/vanilla_a.png
+    suggested_name: vanilla_a.png
+    tags:
+      - vanilla
+media_references:
+  - - kind: wallpaper
+    - wallpaper.png
+  - - kind: stage_wallpaper
+      stage: stage-1
+    - wallpaper.png
+  - - kind: stage_wallpaper
+      stage: stage-3
+    - wallpaper2.png
+icon: ~
+warnings:
+  - kind: ConfigNotConverted
+    message: "config.json's other setting(s) (capPopChance, corruptionMode) have no Lewdware equivalent and were dropped"
