@@ -316,3 +316,71 @@ async fn timing() {
             .unwrap();
     });
 }
+
+/// What a save costs on a 10,000-file pack whose index carries real-sized thumbnails, with the
+/// phases logged (`design/pack-storage.md`, "Later: autosave"). Run with
+/// `TIMING_DIR=~/.cache cargo test -p pack-editor-core --release save_timing -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn save_timing() {
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_test_writer()
+        .try_init();
+    let dir = match std::env::var_os("TIMING_DIR") {
+        Some(base) => tempfile::tempdir_in(base).unwrap(),
+        None => tempfile::tempdir().unwrap(),
+    };
+    let pack = large_pack(dir.path()).await;
+    // Thumbnails of the size the Feetware pack's average (~1.7 KB), incompressible like WebP.
+    pack.db_execute(|mut conn| {
+        let tx = conn.transaction()?;
+        let mut state = 0x9e3779b97f4a7c15u64;
+        for id in 1..=MEDIA {
+            let thumb: Vec<u8> = (0..1700)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    state as u8
+                })
+                .collect();
+            tx.execute("UPDATE media SET thumbnail = ? WHERE id = ?", params![thumb, id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    for name in 0..MEDIA {
+        std::fs::write(pack.dir.join("media").join(format!("file-{name}")), b"x").unwrap();
+    }
+    pack.mark_unsaved_now().unwrap();
+    let start = Instant::now();
+    pack.save(|_, _| {}).await.unwrap();
+    println!("first save {:.1?}", start.elapsed());
+
+    let mut times = Vec::new();
+    for i in 0..RUNS {
+        pack.db_execute(move |conn| {
+            conn.execute(
+                "UPDATE media SET source_url = ? WHERE id = 1",
+                params![format!("u{i}")],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        pack.mark_unsaved_now().unwrap();
+        let start = Instant::now();
+        pack.save(|_, _| {}).await.unwrap();
+        times.push(start.elapsed());
+    }
+    report("save after a one-row edit", times);
+    let header = pack.header.read().unwrap().clone();
+    println!(
+        "index {:.1} MB, pack {:.1} MB",
+        header.index_length as f64 / 1e6,
+        std::fs::metadata(pack.path.as_ref().unwrap()).unwrap().len() as f64 / 1e6
+    );
+}
