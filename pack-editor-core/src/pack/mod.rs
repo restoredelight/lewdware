@@ -378,6 +378,12 @@ pub struct MediaPack {
     saving: Arc<RwLock<()>>,
     archive_io: Arc<RwLock<()>>,
     save_serial: Arc<AsyncMutex<()>>,
+    /// Held (shared) while a save reads loose files, and exclusively by the collector that
+    /// deletes them, so a save never loses a file it's copying.
+    loose_files: Arc<RwLock<()>>,
+    /// Makes "saved" and "unsaved" (the flag, `revision` and the `UNSAVED` marker) change as
+    /// one, so a save marking the pack saved and an edit marking it unsaved can't interleave.
+    saved_state: std::sync::Mutex<()>,
     garbage_collection: GarbageCollector,
     header: StdRwLock<Header>,
     dir: PathBuf,
@@ -406,27 +412,6 @@ pub struct MediaPackView {
     archive_io: Arc<RwLock<()>>,
     dir: PathBuf,
     db_pool: Pool<SqliteConnectionManager>,
-}
-
-struct SaveSnapshot {
-    save_id: String,
-    revision: u64,
-    generation_id: String,
-    editor_state_id: String,
-    pending_history: bool,
-    runtime_path: PathBuf,
-    db_path: PathBuf,
-    db_pool: Pool<SqliteConnectionManager>,
-    _staging: tempfile::TempDir,
-}
-
-/// Where a save writes its media.
-#[derive(Debug, Clone)]
-enum Destination {
-    /// The live pack, from `start` (its committed end). Media already in it stays where it is.
-    Append { start: u64 },
-    /// A fresh file: every live file is written to it, contiguously from the header.
-    Rewrite(PathBuf),
 }
 
 #[derive(Clone)]
@@ -501,7 +486,11 @@ struct GarbageCollector {
 }
 
 impl GarbageCollector {
-    fn start(pool: Pool<SqliteConnectionManager>, media_dir: PathBuf) -> Self {
+    fn start(
+        pool: Pool<SqliteConnectionManager>,
+        media_dir: PathBuf,
+        loose_files: Arc<RwLock<()>>,
+    ) -> Self {
         let (sender, mut receiver) = mpsc::channel(1);
         // An idle task must not keep database handles (and the working-copy lock)
         // alive until the runtime gets around to processing its cancellation.
@@ -511,6 +500,11 @@ impl GarbageCollector {
             while let Some(command) = receiver.recv().await {
                 let Some(pool) = weak_pool.upgrade() else {
                     break;
+                };
+                // A save copying loose files into the pack holds this until it's done with them.
+                let _loose_files = match command {
+                    GarbageCollectorCommand::Shutdown(_) => None,
+                    _ => Some(loose_files.write().await),
                 };
                 match command {
                     GarbageCollectorCommand::Collect => {
@@ -762,6 +756,7 @@ impl MediaPack {
         let working_copy = Arc::new(WorkingCopy::new(dir.clone(), Some(lock)));
         let manager = sqlite_connection_manager(&db_path).with_working_copy(working_copy.clone());
         let db_pool = Pool::builder().build(manager)?;
+        let loose_files = Arc::new(RwLock::new(()));
         let pool = db_pool.clone();
         let metadata = spawn_blocking(move || -> Result<_> {
             let conn = pool.get()?;
@@ -778,7 +773,13 @@ impl MediaPack {
             saving: Arc::new(RwLock::new(())),
             archive_io: Arc::new(RwLock::new(())),
             save_serial: Arc::new(AsyncMutex::new(())),
-            garbage_collection: GarbageCollector::start(db_pool.clone(), dir.join("media")),
+            loose_files: loose_files.clone(),
+            saved_state: std::sync::Mutex::new(()),
+            garbage_collection: GarbageCollector::start(
+                db_pool.clone(),
+                dir.join("media"),
+                loose_files,
+            ),
             header: StdRwLock::new(header),
             dir,
             metadata: StdRwLock::new(metadata),
@@ -854,6 +855,7 @@ impl MediaPack {
         let working_copy = Arc::new(WorkingCopy::new(dir.clone(), lock));
         let manager = sqlite_connection_manager(&db_path).with_working_copy(working_copy.clone());
         let db_pool = Pool::builder().build(manager)?;
+        let loose_files = Arc::new(RwLock::new(()));
 
         let pool = db_pool.clone();
         let metadata_for_db = metadata.clone();
@@ -878,7 +880,13 @@ impl MediaPack {
             saving: Arc::new(RwLock::new(())),
             archive_io: Arc::new(RwLock::new(())),
             save_serial: Arc::new(AsyncMutex::new(())),
-            garbage_collection: GarbageCollector::start(db_pool.clone(), dir.join("media")),
+            loose_files: loose_files.clone(),
+            saved_state: std::sync::Mutex::new(()),
+            garbage_collection: GarbageCollector::start(
+                db_pool.clone(),
+                dir.join("media"),
+                loose_files,
+            ),
             header: StdRwLock::new(header),
             dir,
             metadata: StdRwLock::new(metadata),
@@ -1031,6 +1039,7 @@ impl MediaPack {
         // lock, which rusqlite's default 5s busy_timeout already handles).
         let pool_size = available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
         let db_pool = Pool::builder().max_size(pool_size).build(manager)?;
+        let loose_files = Arc::new(RwLock::new(()));
 
         let pool = db_pool.clone();
         let runtime = has_archive_db.then_some(runtime_path.clone());
@@ -1052,6 +1061,16 @@ impl MediaPack {
                 editor_db::import_runtime(&mut conn, runtime)?;
             } else {
                 editor_db::initialize(&conn)?;
+                // A save that stopped before its commit landed left offsets past the committed
+                // end. Its files still have their loose copies.
+                let record = working_copy::Record::read(&conn)?;
+                if record
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| *pending != on_disk)
+                {
+                    working_copy::drop_uncommitted_offsets(&conn, &record)?;
+                }
                 if let Some(runtime) = &runtime {
                     if let Err(error) = editor_db::reconcile_archive(&mut conn, runtime) {
                         if has_unsaved && editor_db::is_corrupt_database_error(&error) {
@@ -1059,13 +1078,10 @@ impl MediaPack {
                                 "saved pack index is corrupt after an interrupted in-place save; \
                                  recovering from the working database: {error}"
                             );
-                            conn.execute("DELETE FROM save_sessions", [])?;
                         } else {
                             return Err(error);
                         }
                     }
-                } else {
-                    conn.execute("DELETE FROM save_sessions", [])?;
                 }
                 editor_db::reset_session(&mut conn, has_unsaved)?;
             }
@@ -1081,7 +1097,13 @@ impl MediaPack {
             saving: Arc::new(RwLock::new(())),
             archive_io: Arc::new(RwLock::new(())),
             save_serial: Arc::new(AsyncMutex::new(())),
-            garbage_collection: GarbageCollector::start(db_pool.clone(), dir.join("media")),
+            loose_files: loose_files.clone(),
+            saved_state: std::sync::Mutex::new(()),
+            garbage_collection: GarbageCollector::start(
+                db_pool.clone(),
+                dir.join("media"),
+                loose_files,
+            ),
             header: StdRwLock::new(header),
             dir,
             metadata: StdRwLock::new(metadata),
@@ -1258,6 +1280,7 @@ impl MediaPack {
     }
 
     fn mark_unsaved_now(&self) -> Result<()> {
+        let _state = self.saved_state.lock().unwrap();
         self.revision.fetch_add(1, Ordering::SeqCst);
         if self.saved.load(Ordering::Relaxed) {
             fs::File::create(self.dir.join("UNSAVED"))?;
@@ -1272,6 +1295,22 @@ impl MediaPack {
 
     /// Removing one small marker file: quick enough to do inline, on any thread.
     fn mark_saved_now(&self) -> Result<()> {
+        let _state = self.saved_state.lock().unwrap();
+        self.mark_saved_locked()
+    }
+
+    /// Marks the pack saved if nothing has been edited since `revision`, and says whether it did.
+    /// For a save, which commits the working copy as of `revision` without stopping edits.
+    fn mark_saved_if_unchanged(&self, revision: u64) -> Result<bool> {
+        let _state = self.saved_state.lock().unwrap();
+        if self.revision.load(Ordering::SeqCst) != revision {
+            return Ok(false);
+        }
+        self.mark_saved_locked()?;
+        Ok(true)
+    }
+
+    fn mark_saved_locked(&self) -> Result<()> {
         if !self.saved.load(Ordering::Relaxed) {
             if let Err(err) = fs::remove_file(self.dir.join("UNSAVED")) {
                 if err.kind() != io::ErrorKind::NotFound {

@@ -182,47 +182,116 @@ async fn granular_metadata_edits_are_independent_undo_entries() {
     assert_eq!(pack.metadata().name, "Original");
 }
 
-#[tokio::test]
-async fn edits_during_snapshot_save_remain_dirty_and_are_not_written_into_that_snapshot() {
+/// Pauses `pack`'s next save just after it has exported its index, runs `edit` there (while the
+/// save, on a task of its own, waits), and finishes the save.
+async fn edit_after_export<F, Fut>(pack: &Arc<MediaPack>, path: &Path, edit: F)
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let (exported_tx, exported_rx) = std::sync::mpsc::channel::<()>();
+    let (edited_tx, edited_rx) = std::sync::mpsc::channel::<()>();
+    crate::pack::failpoints::observe(
+        path,
+        crate::pack::failpoints::Step::MediaWritten,
+        move || {
+            exported_tx.send(()).unwrap();
+            edited_rx.recv().unwrap();
+        },
+    );
+    let save = tokio::spawn({
+        let pack = pack.clone();
+        async move { pack.save(|_, _| {}).await }
+    });
+    tokio::task::spawn_blocking(move || exported_rx.recv().unwrap())
+        .await
+        .unwrap();
+    edit().await;
+    edited_tx.send(()).unwrap();
+    save.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_after_the_export_stays_out_of_that_commit_and_dirty() {
     let tmp = tempdir().unwrap();
     let data_dir = tempdir().unwrap();
     let pack_path = tmp.path().join("snapshot.lwpack");
-    let pack = new_test_pack(&pack_path, data_dir.path(), "Before snapshot").await;
+    let pack = Arc::new(new_test_pack(&pack_path, data_dir.path(), "Before snapshot").await);
     insert_staged_audio(&pack, &vec![7; 2 * 1024 * 1024]).await;
 
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-    let started_tx = Arc::new(Mutex::new(Some(started_tx)));
-    let save = pack.save({
-        let started_tx = started_tx.clone();
-        move |_, _| {
-            if let Some(tx) = started_tx.lock().unwrap().take() {
-                let _ = tx.send(());
-            }
-        }
-    });
-    let edit = async {
-        started_rx.await.unwrap();
+    edit_after_export(&pack, &pack_path, || async {
+        // Never refused: a save holds nothing an edit needs.
+        drop(
+            pack.try_edit_guard()
+                .expect("an edit during a save is refused"),
+        );
         pack.set_metadata(&Metadata {
             name: "Edited while saving".into(),
             ..Default::default()
         })
         .await
         .unwrap();
-    };
-    let (save_result, ()) = tokio::join!(save, edit);
-    save_result.unwrap();
+    })
+    .await;
 
     assert!(
         !pack.is_saved().await,
-        "a post-snapshot edit must remain dirty"
+        "an edit after the export must remain dirty"
     );
     assert_eq!(pack.name(), "Edited while saving");
-
     let (_, db_buf) = read_index(fs::File::open(&pack_path).unwrap()).unwrap();
     let db_file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(db_file.path(), db_buf).unwrap();
     let connection = rusqlite::Connection::open(db_file.path()).unwrap();
     assert_eq!(Metadata::read(&connection).unwrap().name, "Before snapshot");
+
+    // The next save commits it.
+    pack.save(|_, _| {}).await.unwrap();
+    assert!(pack.is_saved().await);
+    assert_eq!(engine_view(&pack_path).unwrap().1.len(), 1);
+    let (_, db_buf) = read_index(fs::File::open(&pack_path).unwrap()).unwrap();
+    std::fs::write(db_file.path(), db_buf).unwrap();
+    let connection = rusqlite::Connection::open(db_file.path()).unwrap();
+    assert_eq!(
+        Metadata::read(&connection).unwrap().name,
+        "Edited while saving"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_staged_after_the_export_waits_for_the_next_save() {
+    let tmp = tempdir().unwrap();
+    let data_dir = tempdir().unwrap();
+    let pack_path = tmp.path().join("staged.lwpack");
+    let pack = Arc::new(new_test_pack(&pack_path, data_dir.path(), "Staged").await);
+    let first = insert_staged_audio(&pack, &[1; 5000]).await;
+    let mut late = None;
+    edit_after_export(&pack, &pack_path, || async {
+        late = Some(insert_staged_audio(&pack, &[2; 7000]).await);
+        pack.mark_unsaved().await.unwrap();
+    })
+    .await;
+    let late = late.unwrap();
+
+    // Committed without it, and the working copy still has it loose.
+    assert!(!pack.is_saved().await);
+    let committed = engine_view(&pack_path).unwrap().1;
+    assert_eq!(committed.keys().copied().collect::<Vec<_>>(), vec![first]);
+    let view = pack.get_view().unwrap();
+    assert_eq!(view.get_file_data(late).await.unwrap().0, vec![2; 7000]);
+
+    pack.save(|_, _| {}).await.unwrap();
+    assert!(pack.is_saved().await);
+    let committed = engine_view(&pack_path).unwrap().1;
+    assert_eq!(committed[&first], vec![1; 5000]);
+    assert_eq!(committed[&late], vec![2; 7000]);
+    assert!(
+        fs::read_dir(pack.dir().join("media"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "loose copies go once their files are committed"
+    );
 }
 
 #[tokio::test]
@@ -254,18 +323,6 @@ async fn discard_waits_for_an_in_flight_generation_save() {
     save_result.unwrap();
 
     assert!(pack.is_saved().await);
-    assert_eq!(
-        pack.db_execute(move |connection| {
-            connection
-                .query_row("SELECT COUNT(*) FROM save_sessions", [], |row| {
-                    row.get::<_, u64>(0)
-                })
-                .map_err(Into::into)
-        })
-        .await
-        .unwrap(),
-        0
-    );
     for file in pack.get_files().await.unwrap() {
         pack.get_view()
             .unwrap()

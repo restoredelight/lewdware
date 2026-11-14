@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_1,
     include_str!("migrations/0002_lookup_indexes.sql"),
     include_str!("migrations/0003_working_copy_base.sql"),
+    include_str!("migrations/0004_drop_save_snapshots.sql"),
 ];
 
 /// The behaviour document's structural half (see `shared::behaviour::Behaviour`), in an order that
@@ -71,6 +72,16 @@ const MEDIA_KEYED_BEHAVIOUR_TABLES: &[(&str, &[&str])] = &[
 ///
 /// `behaviour_content` is a singleton the migration seeds, so it is replaced rather than inserted.
 fn copy_behaviour_tables(tx: &rusqlite::Transaction<'_>, source: &str) -> Result<()> {
+    copy_behaviour_tables_into(tx, source, "main")
+}
+
+/// Copies the behaviour tables from `source` into `dest`, keeping rows keyed by media only where
+/// `dest.media` has that media.
+fn copy_behaviour_tables_into(
+    tx: &rusqlite::Transaction<'_>,
+    source: &str,
+    dest: &str,
+) -> Result<()> {
     for table in BEHAVIOUR_TABLES {
         let media_keys = MEDIA_KEYED_BEHAVIOUR_TABLES
             .iter()
@@ -81,13 +92,15 @@ fn copy_behaviour_tables(tx: &rusqlite::Transaction<'_>, source: &str) -> Result
             Some(columns) => {
                 let conditions: Vec<String> = columns
                     .iter()
-                    .map(|column| format!("t.{column} IN (SELECT id FROM main.media)"))
+                    .map(|column| format!("t.{column} IN (SELECT id FROM {dest}.media)"))
                     .collect();
                 format!(" WHERE {}", conditions.join(" AND "))
             }
         };
         tx.execute(
-            &format!("INSERT OR REPLACE INTO {table} SELECT t.* FROM {source}.{table} t{filter}"),
+            &format!(
+                "INSERT OR REPLACE INTO {dest}.{table} SELECT t.* FROM {source}.{table} t{filter}"
+            ),
             [],
         )?;
     }
@@ -283,8 +296,7 @@ pub fn replace_from_runtime(pooled: &mut Connection, runtime_path: &Path) -> Res
     let result = (|| -> Result<()> {
         let tx = connection.transaction()?;
         tx.execute_batch(
-            "DELETE FROM save_sessions;
-             DELETE FROM history_entries;
+            "DELETE FROM history_entries;
              DELETE FROM media;
              DELETE FROM tags;
              DELETE FROM artists;
@@ -335,6 +347,8 @@ pub fn replace_from_runtime(pooled: &mut Connection, runtime_path: &Path) -> Res
     Ok(generation)
 }
 
+/// Writes the editor database's content as a runtime index (the database a pack embeds) at
+/// `runtime_path`, for "Save as": every live file must already have a `pack_media` row.
 pub fn export_runtime(editor: &Connection, runtime_path: &Path) -> Result<()> {
     let _ = std::fs::remove_file(runtime_path);
     let mut runtime = Connection::open(runtime_path)?;
@@ -343,64 +357,100 @@ pub fn export_runtime(editor: &Connection, runtime_path: &Path) -> Result<()> {
     runtime.execute("ATTACH DATABASE ? AS editor", [editor.path().unwrap()])?;
     let result = (|| -> Result<()> {
         let tx = runtime.transaction()?;
-        tx.execute(
-            "INSERT INTO pack_metadata SELECT * FROM editor.pack_metadata",
+        let generation: Option<String> = tx.query_row(
+            "SELECT archive_generation FROM editor.editor_state WHERE singleton = 1",
             [],
+            |row| row.get(0),
         )?;
-        tx.execute(
-            "INSERT INTO media
+        let generation =
+            generation.ok_or_else(|| anyhow::anyhow!("snapshot has no archive generation"))?;
+        copy_to_runtime(&tx, "editor", "main", &generation)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    detach_result(result, runtime.execute("DETACH DATABASE editor", []))?;
+    Ok(())
+}
+
+/// Fills the empty runtime index in schema `dst` from the editor database in schema `src`, on
+/// one connection with both attached.
+///
+/// A file goes in if it's live and has a place in the pack (`src.pack_media`). Everything that
+/// refers to a file (tags, artists, behaviour) goes in only for files that did. The index
+/// records `generation` and the editor's current state.
+///
+/// No `VACUUM` after: on a fresh database it saved nothing (22.4 vs 22.6 MB on 10,000 files)
+/// and cost ~250 ms.
+pub fn copy_to_runtime(
+    tx: &rusqlite::Transaction<'_>,
+    src: &str,
+    dst: &str,
+    generation: &str,
+) -> Result<()> {
+    tx.execute(
+        &format!("INSERT INTO {dst}.pack_metadata SELECT * FROM {src}.pack_metadata"),
+        [],
+    )?;
+    tx.execute(
+        &format!(
+            "INSERT INTO {dst}.media
              (id, file_name, file_type, \"offset\", length, width, height,
               transparent, duration, audio, hash, thumbnail, source_url)
              SELECT m.id, m.file_name, m.file_type, p.\"offset\", p.length,
                     m.width, m.height, m.transparent, m.duration, m.audio, m.hash,
                     m.thumbnail, m.source_url
-             FROM editor.media m
-             JOIN editor.pack_media p ON p.media_id = m.id
-             WHERE m.deleted = FALSE",
-            [],
-        )?;
-        tx.execute("INSERT INTO tags SELECT * FROM editor.tags", [])?;
-        tx.execute(
-            "INSERT INTO media_tags
-             SELECT mt.* FROM editor.media_tags mt
-             JOIN editor.media m ON m.id = mt.media_id WHERE m.deleted = FALSE",
-            [],
-        )?;
-        tx.execute("INSERT INTO artists SELECT * FROM editor.artists", [])?;
-        tx.execute(
-            "INSERT INTO media_artists
-             SELECT ma.* FROM editor.media_artists ma
-             JOIN editor.media m ON m.id = ma.media_id WHERE m.deleted = FALSE",
-            [],
-        )?;
-        tx.execute("INSERT INTO modes SELECT * FROM editor.modes", [])?;
-        tx.execute(
-            "INSERT INTO pack_data SELECT * FROM editor.pack_data
-             WHERE name NOT IN (?, ?)",
-            params![ARCHIVE_GENERATION_KEY, ARCHIVE_STATE_KEY],
-        )?;
-        copy_behaviour_tables(&tx, "editor")?;
-        let (generation, state): (Option<String>, String) = tx.query_row(
-            "SELECT archive_generation, current_state_id FROM editor.editor_state
-             WHERE singleton = 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let generation =
-            generation.ok_or_else(|| anyhow::anyhow!("snapshot has no archive generation"))?;
-        tx.execute(
-            "INSERT INTO pack_data(name, blob) VALUES (?, ?)",
-            params![ARCHIVE_GENERATION_KEY, generation.as_bytes()],
-        )?;
-        tx.execute(
-            "INSERT INTO pack_data(name, blob) VALUES (?, ?)",
-            params![ARCHIVE_STATE_KEY, state.as_bytes()],
-        )?;
-        tx.commit()?;
-        Ok(())
-    })();
-    detach_result(result, runtime.execute("DETACH DATABASE editor", []))?;
-    runtime.execute_batch("VACUUM")?;
+             FROM {src}.media m
+             JOIN {src}.pack_media p ON p.media_id = m.id
+             WHERE m.deleted = FALSE"
+        ),
+        [],
+    )?;
+    tx.execute(
+        &format!("INSERT INTO {dst}.tags SELECT * FROM {src}.tags"),
+        [],
+    )?;
+    tx.execute(
+        &format!(
+            "INSERT INTO {dst}.media_tags SELECT mt.* FROM {src}.media_tags mt
+             WHERE mt.media_id IN (SELECT id FROM {dst}.media)"
+        ),
+        [],
+    )?;
+    tx.execute(
+        &format!("INSERT INTO {dst}.artists SELECT * FROM {src}.artists"),
+        [],
+    )?;
+    tx.execute(
+        &format!(
+            "INSERT INTO {dst}.media_artists SELECT ma.* FROM {src}.media_artists ma
+             WHERE ma.media_id IN (SELECT id FROM {dst}.media)"
+        ),
+        [],
+    )?;
+    tx.execute(
+        &format!("INSERT INTO {dst}.modes SELECT * FROM {src}.modes"),
+        [],
+    )?;
+    tx.execute(
+        &format!(
+            "INSERT INTO {dst}.pack_data SELECT * FROM {src}.pack_data WHERE name NOT IN (?, ?)"
+        ),
+        params![ARCHIVE_GENERATION_KEY, ARCHIVE_STATE_KEY],
+    )?;
+    copy_behaviour_tables_into(tx, src, dst)?;
+    let state: String = tx.query_row(
+        &format!("SELECT current_state_id FROM {src}.editor_state WHERE singleton = 1"),
+        [],
+        |row| row.get(0),
+    )?;
+    tx.execute(
+        &format!("INSERT INTO {dst}.pack_data(name, blob) VALUES (?, ?)"),
+        params![ARCHIVE_GENERATION_KEY, generation.as_bytes()],
+    )?;
+    tx.execute(
+        &format!("INSERT INTO {dst}.pack_data(name, blob) VALUES (?, ?)"),
+        params![ARCHIVE_STATE_KEY, state.as_bytes()],
+    )?;
     Ok(())
 }
 
@@ -434,9 +484,6 @@ pub fn reconcile_archive(connection: &mut Connection, runtime_path: &Path) -> Re
              saved_state_id = COALESCE(?, saved_state_id) WHERE singleton = 1",
             params![generation, archived_state],
         )?;
-        // Save sessions cannot survive a process exit. Cascading this delete releases all
-        // abandoned snapshot reachability before the normal loose-file sweep runs.
-        tx.execute("DELETE FROM save_sessions", [])?;
         tx.commit()?;
         Ok(())
     })();
@@ -463,7 +510,6 @@ pub fn drop_history(tx: &rusqlite::Transaction<'_>) -> Result<()> {
 
 pub fn reset_session(connection: &mut Connection, dirty: bool) -> Result<()> {
     let tx = connection.transaction()?;
-    tx.execute("DELETE FROM save_sessions", [])?;
     drop_history(&tx)?;
     if dirty {
         tx.execute(

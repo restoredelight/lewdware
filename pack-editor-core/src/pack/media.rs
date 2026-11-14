@@ -295,14 +295,12 @@ impl MediaPack {
                 "INSERT OR IGNORE INTO pending_file_deletions(path)
                  SELECT l.path FROM loose_media l JOIN media m ON m.id = l.media_id
                  WHERE m.deleted = TRUE AND m.id IN (SELECT value FROM rarray(?))
-                   AND NOT EXISTS (SELECT 1 FROM snapshot_media s WHERE s.media_id = m.id)
                    AND NOT EXISTS (SELECT 1 FROM history_media_refs h WHERE h.media_id = m.id)",
                 params![&selected],
             )?;
             tx.execute(
                 "DELETE FROM media WHERE deleted = TRUE
                  AND id IN (SELECT value FROM rarray(?))
-                 AND NOT EXISTS (SELECT 1 FROM snapshot_media s WHERE s.media_id = media.id)
                  AND NOT EXISTS (SELECT 1 FROM history_media_refs h WHERE h.media_id = media.id)",
                 params![&selected],
             )?;

@@ -284,3 +284,20 @@ pub(super) fn find_moved(
     }
     None
 }
+
+/// Drops the `pack_media` rows a save recorded for a commit (`record.pending`) that didn't land:
+/// they point past the committed end, where the next save writes. The files keep their loose
+/// copies until a commit lands, so nothing is lost.
+pub(super) fn drop_uncommitted_offsets(
+    connection: &rusqlite::Connection,
+    record: &Record,
+) -> Result<()> {
+    if let Some(generation) = record.pending.as_ref().and_then(|p| p.generation.as_ref()) {
+        connection.execute(
+            "DELETE FROM pack_media WHERE generation_id = ?
+             AND media_id IN (SELECT media_id FROM loose_media)",
+            [generation],
+        )?;
+    }
+    Ok(())
+}

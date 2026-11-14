@@ -55,7 +55,9 @@ async fn a_draft_of_a_version_that_was_replaced_is_discarded() {
     leave_draft(&path, data.path(), "Draft").await;
 
     // Another editor (its own data folder) commits a newer version.
-    let other = MediaPack::open(path.clone(), elsewhere.path()).await.unwrap();
+    let other = MediaPack::open(path.clone(), elsewhere.path())
+        .await
+        .unwrap();
     other
         .set_metadata_name("Elsewhere".into(), "Rename".into())
         .await
@@ -94,7 +96,9 @@ async fn the_same_seq_from_a_different_history_is_still_stale() {
     pack.close().await;
     drop(pack);
     leave_draft(&path, data.path(), "Draft").await;
-    let other = MediaPack::open(fork.clone(), elsewhere.path()).await.unwrap();
+    let other = MediaPack::open(fork.clone(), elsewhere.path())
+        .await
+        .unwrap();
     other
         .set_metadata_name("Theirs".into(), "Rename".into())
         .await
@@ -164,16 +168,33 @@ async fn save_as_over_a_pack_with_a_draft_starts_clean() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_untitled_drafts_first_save_leaves_no_draft_behind() {
     let (tmp, data) = (tempdir().unwrap(), tempdir().unwrap());
-    let draft = MediaPack::new_unsaved(data.path(), "Untitled").await.unwrap();
+    let draft = MediaPack::new_unsaved(data.path(), "Untitled")
+        .await
+        .unwrap();
     let media = insert_staged_audio(&draft, &[3; 500]).await;
     let draft_dir = draft.dir().to_path_buf();
     let path = tmp.path().join("first.lwpack");
     let saved = draft.save_as(&path, |_, _| {}).await.unwrap().unwrap();
     draft.close().await;
     drop(draft);
-    assert!(!draft_dir.exists(), "the untitled draft's working copy is gone");
-    assert_eq!(saved.dir(), crate::pack::working_copy::saved_dir(data.path(), &path));
+    assert!(
+        !draft_dir.exists(),
+        "the untitled draft's working copy is gone"
+    );
+    assert_eq!(
+        saved.dir(),
+        crate::pack::working_copy::saved_dir(data.path(), &path)
+    );
     assert!(saved.is_saved().await);
-    assert_eq!(saved.get_view().unwrap().get_file_data(media).await.unwrap().0, vec![3; 500]);
+    assert_eq!(
+        saved
+            .get_view()
+            .unwrap()
+            .get_file_data(media)
+            .await
+            .unwrap()
+            .0,
+        vec![3; 500]
+    );
     saved.close().await;
 }

@@ -289,9 +289,13 @@ impl Root {
                  pack has been changed elsewhere since. They were made to a version that no \
                  longer exists, so they've been discarded and the pack is shown as it is now."
             ),
-            vec![DialogAction::new("OK", Variant::Primary, move |_, window, cx| {
-                ok.update(cx, |this, cx| this.dismiss_stale_draft_notice(window, cx))
-            })],
+            vec![DialogAction::new(
+                "OK",
+                Variant::Primary,
+                move |_, window, cx| {
+                    ok.update(cx, |this, cx| this.dismiss_stale_draft_notice(window, cx))
+                },
+            )],
             move |window, cx| {
                 close.update(cx, |this, cx| this.dismiss_stale_draft_notice(window, cx))
             },

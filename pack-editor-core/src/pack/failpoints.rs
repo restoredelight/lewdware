@@ -10,6 +10,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
     /// The media an append adds (or all of a compaction's media) is written, but no index yet.
+    /// For an append, its index has been exported (not yet written).
     MediaWritten,
     /// The new index and its trailer are written, not yet synced.
     IndexWritten,
@@ -24,7 +25,7 @@ pub(crate) enum Step {
 }
 
 #[cfg(test)]
-pub(crate) use armed::{arm, arm_failing_with, hit, is_armed};
+pub(crate) use armed::{arm, arm_failing_with, hit, is_armed, observe};
 #[cfg(not(test))]
 pub(crate) use disarmed::{hit, is_armed};
 
@@ -54,8 +55,8 @@ mod armed {
 
     use super::Step;
 
-    /// Runs when the step is hit, and returns the error the save then fails with.
-    type Hook = Box<dyn FnOnce() -> std::io::Error + Send>;
+    /// Runs when the step is hit, and returns the error the save then fails with, if any.
+    type Hook = Box<dyn FnOnce() -> Option<std::io::Error> + Send>;
 
     static ARMED: Mutex<Vec<(PathBuf, Step, Hook)>> = Mutex::new(Vec::new());
 
@@ -77,7 +78,20 @@ mod armed {
         ARMED
             .lock()
             .unwrap()
-            .push((pack.to_path_buf(), step, Box::new(hook)));
+            .push((pack.to_path_buf(), step, Box::new(move || Some(hook()))));
+    }
+
+    /// Runs `hook` when a save reaches `step` on `pack`, and lets the save carry on: to do
+    /// something at that exact point (an edit, say) and see how the save copes.
+    pub(crate) fn observe(pack: &Path, step: Step, hook: impl FnOnce() + Send + 'static) {
+        ARMED.lock().unwrap().push((
+            pack.to_path_buf(),
+            step,
+            Box::new(move || {
+                hook();
+                None
+            }),
+        ));
     }
 
     pub(crate) fn is_armed(pack: &Path, step: Step) -> bool {
@@ -99,8 +113,8 @@ mod armed {
     /// Runs the hook armed for `step` on `pack`, if any, and then fails the save. `pack` is the pack
     /// the save is for, not the file being written: a compaction's temporary file reports its pack.
     pub(crate) fn hit(pack: &Path, step: Step) -> std::io::Result<()> {
-        match take(pack, step) {
-            Some(hook) => Err(hook()),
+        match take(pack, step).and_then(|hook| hook()) {
+            Some(error) => Err(error),
             None => Ok(()),
         }
     }
