@@ -3,7 +3,7 @@
 //! Ported from `config/src-tauri/src/modes.rs` and `state.rs`. The Tauri copy goes away when this
 //! crate replaces it, so the two are deliberately not shared in the meantime.
 
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::{Cursor, Write};
 use std::path::PathBuf;
 
 use r2d2::Pool;
@@ -12,7 +12,7 @@ use shared::{
     behaviour::Behaviour,
     db::migrate,
     mode::{self, Metadata},
-    pack::{Header, Metadata as PackMetadata, RecommendedMode, HEADER_SIZE},
+    pack::{read_index, Metadata as PackMetadata, RecommendedMode},
 };
 use tempfile::NamedTempFile;
 use uuid::Uuid;
@@ -51,15 +51,10 @@ impl LoadedPack {
 }
 
 pub fn load_pack(path: PathBuf) -> anyhow::Result<LoadedPack> {
-    let mut file = std::fs::File::open(&path)?;
-    let mut header_bytes = [0; HEADER_SIZE];
-    file.read_exact(&mut header_bytes)?;
-    let header = Header::from_buf(header_bytes)?;
+    let (header, index) = read_index(std::fs::File::open(&path)?)?;
 
     let mut db_file = NamedTempFile::new()?;
-    file.seek(SeekFrom::Start(header.index_offset))?;
-    let mut db_data = (&mut file).take(header.index_length);
-    std::io::copy(&mut db_data, db_file.as_file_mut())?;
+    db_file.as_file_mut().write_all(&index)?;
 
     let manager = SqliteConnectionManager::file(db_file.path());
     let pool = Pool::builder().build(manager)?;

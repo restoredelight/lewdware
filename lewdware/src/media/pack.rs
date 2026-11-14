@@ -1,28 +1,26 @@
 use std::{
     collections::HashMap,
     fs,
-    io::{Read, Seek, SeekFrom, Write},
-    path::PathBuf,
+    io::{Cursor, Write},
+    path::Path,
     rc::Rc,
+    sync::Arc,
 };
 
 use image::{ImageFormat, ImageReader};
 use rusqlite::{Connection, MAIN_DB, Row, named_params, params, types::Value, vtab::array::Array};
 use shared::{
     db::migrate,
-    pack::{HEADER_SIZE, Header, Metadata},
+    pack::{Header, Metadata, read_index},
 };
 use tempfile::NamedTempFile;
-use tokio::{
-    fs::File,
-    io::{AsyncReadExt, AsyncSeekExt},
-    sync::oneshot,
-};
+use tokio::sync::oneshot;
 
 use crate::{
     lua::{Media, MediaData},
     media::{
         VideoData,
+        bounded_input::read_exact_at,
         manager::{MediaError, MediaTypes, Result, TagFilter},
         types::{ExtractedFile, ImageData, MediaSource},
     },
@@ -31,8 +29,12 @@ use crate::{
 /// A pack consisting of a header, raw media, and an SQLite database at the end. The database stores
 /// the pack metadata plus the offset and length of each image/video/audio file, which can be used
 /// to read it from the pack file.
+///
+/// The pack is opened once and every media read goes through that one handle with positional
+/// reads, never by reopening the path: the offsets are only valid for the file the index came
+/// from, and an editor save can rename a new file over the path while a session runs.
 pub struct MediaPack {
-    path: PathBuf,
+    file: Arc<fs::File>,
     db: Connection,
     header: Header,
     metadata: Metadata,
@@ -75,20 +77,15 @@ fn array_param(ids: impl IntoIterator<Item = u64>) -> Array {
 }
 
 impl MediaPack {
-    pub fn open(path: impl Into<PathBuf>) -> anyhow::Result<Self> {
-        let path = path.into();
-        let mut file = fs::File::open(&path)?;
-
-        let mut header_bytes = [0; HEADER_SIZE];
-        file.read_exact(&mut header_bytes)?;
-        let header = Header::from_buf(header_bytes)?;
+    pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let file = fs::File::open(path.as_ref())?;
+        // Seeks the handle, which is fine: nothing else uses it yet, and every read after this
+        // one is positional.
+        let (header, db_data) = read_index(&file)?;
 
         // Load the SQLite database straight into memory (no temp file: `deserialize_read_exact`
         // hands the bytes we just read directly to SQLite's own in-memory representation via
         // `sqlite3_deserialize`).
-        file.seek(SeekFrom::Start(header.index_offset))?;
-        let mut db_data = vec![0u8; header.index_length as usize];
-        file.read_exact(&mut db_data)?;
 
         let mut connection = Connection::open_in_memory()?;
         connection.deserialize_read_exact(MAIN_DB, db_data.as_slice(), db_data.len(), false)?;
@@ -109,7 +106,7 @@ impl MediaPack {
         }
 
         Ok(MediaPack {
-            path,
+            file: Arc::new(file),
             db: connection,
             header,
             metadata,
@@ -341,7 +338,7 @@ impl MediaPack {
 
     fn media_source(&self, offset: u64, length: u64) -> MediaSource {
         MediaSource {
-            path: self.path.clone(),
+            file: self.file.clone(),
             offset,
             length,
         }
@@ -391,11 +388,8 @@ impl MediaPack {
         width: u32,
         height: u32,
     ) -> Result<ImageData> {
-        let mut file = std::fs::File::open(&self.path)?;
-        file.seek(SeekFrom::Start(offset))?;
-        let file = file.take(length);
-
-        let mut reader = ImageReader::new(std::io::BufReader::new(file));
+        let bytes = self.read_range(offset, length)?;
+        let mut reader = ImageReader::new(Cursor::new(bytes));
 
         reader.set_format(ImageFormat::Avif);
 
@@ -437,17 +431,16 @@ impl MediaPack {
         suffix: &str,
     ) -> Result<NamedTempFile> {
         let mut tempfile = NamedTempFile::with_suffix_in(suffix, crate::utils::temp_dir())?;
-        let mut buffer = vec![0u8; length as usize];
-
-        let mut file = File::open(&self.path).await?;
-
-        file.seek(SeekFrom::Start(offset)).await?;
-
-        file.read_exact(&mut buffer).await?;
-
-        tempfile.write_all(&buffer)?;
+        tempfile.write_all(&self.read_range(offset, length)?)?;
 
         Ok(tempfile)
+    }
+
+    /// One media file's bytes, read positionally from the pack's open handle.
+    fn read_range(&self, offset: u64, length: u64) -> Result<Vec<u8>> {
+        let mut buffer = vec![0u8; length as usize];
+        read_exact_at(&self.file, &mut buffer, offset)?;
+        Ok(buffer)
     }
 
     pub fn metadata(&self) -> &Metadata {

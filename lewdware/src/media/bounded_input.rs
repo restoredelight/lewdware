@@ -15,8 +15,8 @@ use std::{
     io, mem,
     ops::{Deref, DerefMut},
     os::raw::c_int,
-    path::Path,
     ptr,
+    sync::Arc,
 };
 
 use ffmpeg_next::{self as ffmpeg, Error as FfmpegError, ffi};
@@ -73,16 +73,33 @@ impl Drop for BoundedInput {
     }
 }
 
-/// Per-open state backing the read/seek callbacks. One instance per `BoundedInput`; each opens
-/// its own `File` handle, so no locking/sharing is needed even when several bounded inputs read
-/// the same pack file concurrently (e.g. a video's own stream plus its separately-decoded audio
-/// track).
+/// Per-open state backing the read/seek callbacks. One instance per `BoundedInput`. They all
+/// share the pack's one `File` handle: reads are positional (`pread`), so the handle's own file
+/// position is never used and no locking is needed even when several bounded inputs read the
+/// same pack concurrently (e.g. a video's own stream plus its separately-decoded audio track).
 struct BoundedFile {
-    file: File,
+    file: Arc<File>,
     offset: u64,
     length: u64,
     /// Current position, relative to `offset`, in `[0, length]`.
     pos: u64,
+}
+
+/// Fills `buf` from `offset` with positional reads, looping over short reads. Errors with
+/// `UnexpectedEof` if the file ends first.
+pub(crate) fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+    while !buf.is_empty() {
+        match pread(file, buf, offset) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -156,10 +173,11 @@ unsafe extern "C" fn seek(opaque: *mut c_void, offset: i64, whence: c_int) -> i6
     new_pos
 }
 
-/// Opens `path`, exposing only the bytes in `[offset, offset + length)` to ffmpeg as if it were
-/// the whole file.
-pub fn open_bounded(path: &Path, offset: u64, length: u64) -> anyhow::Result<BoundedInput> {
-    let file = File::open(path)?;
+/// Exposes only the bytes of `file` in `[offset, offset + length)` to ffmpeg as if they were the
+/// whole file. Takes the already-open handle rather than a path, so a pack that gets replaced on
+/// disk (an editor rewrite renames a new file over it) keeps reading from the file whose index
+/// the offsets came from.
+pub fn open_bounded(file: Arc<File>, offset: u64, length: u64) -> anyhow::Result<BoundedInput> {
     let opaque = Box::into_raw(Box::new(BoundedFile {
         file,
         offset,
@@ -278,7 +296,7 @@ mod tests {
         ffmpeg::init().unwrap();
 
         let (padded, offset, length) = write_padded_clip();
-        let bounded = open_bounded(padded.path(), offset, length).unwrap();
+        let bounded = open_bounded(Arc::new(padded.reopen().unwrap()), offset, length).unwrap();
 
         let mut direct_file = tempfile::NamedTempFile::new().unwrap();
         direct_file.write_all(TEST_CLIP).unwrap();
@@ -302,7 +320,7 @@ mod tests {
         ffmpeg::init().unwrap();
 
         let (padded, offset, length) = write_padded_clip();
-        let mut bounded = open_bounded(padded.path(), offset, length).unwrap();
+        let mut bounded = open_bounded(Arc::new(padded.reopen().unwrap()), offset, length).unwrap();
 
         let video_stream_index = bounded
             .streams()
@@ -358,7 +376,7 @@ mod tests {
         file.flush().unwrap();
 
         let opaque = Box::into_raw(Box::new(BoundedFile {
-            file: file.reopen().unwrap(),
+            file: Arc::new(file.reopen().unwrap()),
             offset: 0,
             length: 11,
             pos: 5,

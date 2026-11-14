@@ -755,11 +755,7 @@ mod sidecar {
     }
 
     fn frames(path: &Path, loop_audio: bool) -> AudioFrames {
-        let source = MediaSource {
-            path: path.to_path_buf(),
-            offset: 0,
-            length: std::fs::metadata(path).expect("fixture exists").len(),
-        };
+        let source = MediaSource::from_path(path).expect("fixture exists");
 
         AudioFrames::open(source, Arc::new(AtomicBool::new(loop_audio)))
             .expect("open fixture")

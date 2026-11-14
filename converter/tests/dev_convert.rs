@@ -9,15 +9,10 @@
 //! the dev-only driver's whole premise, so CI environments without them just don't get this
 //! coverage rather than failing.
 
-use std::{
-    fs,
-    io::{Read, Seek, SeekFrom},
-    path::Path,
-    process::Command,
-};
+use std::{fs, path::Path, process::Command};
 
 use rusqlite::Connection;
-use shared::pack::{HEADER_SIZE, Header, Metadata};
+use shared::pack::{Metadata, read_index};
 
 fn tool_available(name: &str) -> bool {
     Command::new(name)
@@ -85,13 +80,8 @@ fn dev_convert_produces_a_loadable_pack() {
         .unwrap();
     assert!(status.success());
 
-    let mut file = fs::File::open(&output_path).unwrap();
-    let mut header_bytes = [0; HEADER_SIZE];
-    file.read_exact(&mut header_bytes).unwrap();
-    let header = Header::from_buf(header_bytes).unwrap();
-    file.seek(SeekFrom::Start(header.index_offset)).unwrap();
-    let mut db_bytes = vec![0; header.index_length as usize];
-    file.read_exact(&mut db_bytes).unwrap();
+    let (header, db_bytes) = read_index(fs::File::open(&output_path).unwrap()).unwrap();
+    assert_eq!(header.seq, 1);
     let mut connection = Connection::open_in_memory().unwrap();
     connection
         .deserialize_read_exact(rusqlite::MAIN_DB, db_bytes.as_slice(), db_bytes.len(), true)
@@ -100,9 +90,6 @@ fn dev_convert_produces_a_loadable_pack() {
     assert_eq!(metadata.name, "Dev Convert Test Pack");
     assert_eq!(metadata.creator.as_deref(), Some("Test"));
 
-    file.seek(SeekFrom::Start(header.index_offset)).unwrap();
-    let mut db_bytes = vec![0u8; header.index_length as usize];
-    file.read_exact(&mut db_bytes).unwrap();
     let db_path = out_dir.path().join("index.db");
     fs::write(&db_path, &db_bytes).unwrap();
     let db = Connection::open(&db_path).unwrap();

@@ -1,6 +1,7 @@
 mod behaviour;
 mod cleanup;
 mod content;
+mod format;
 mod labels;
 mod library;
 mod lifecycle;

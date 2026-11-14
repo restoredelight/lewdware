@@ -28,7 +28,7 @@ use rusqlite::{
     vtab::array::Array,
     OpenFlags, TransactionBehavior,
 };
-use shared::pack::{Header, Metadata, HEADER_SIZE};
+use shared::pack::{check_index, Header, Metadata, Trailer, HEADER_SIZE, TRAILER_SIZE};
 use tokio::{
     fs::{File, OpenOptions},
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
@@ -266,25 +266,11 @@ impl MediaPack {
         log_save_phase("export_runtime_database", export_started);
 
         let tail_started = Instant::now();
+        let index = tokio::fs::read(&snapshot.runtime_path).await?;
         let mut file = OpenOptions::new().write(true).open(archive_path).await?;
-        file.seek(SeekFrom::Start(offset)).await?;
-        let index_length = {
-            let mut dbf = File::open(&snapshot.runtime_path).await?;
-            tokio::io::copy(&mut dbf, &mut file).await?
-        };
-        file.set_len(offset + index_length).await?;
-
-        let header = Header {
-            id: self.header.read().unwrap().id,
-            index_offset: offset,
-            index_length,
-        };
-        file.seek(SeekFrom::Start(0)).await?;
-        file.write_all(&header.to_buf()?).await?;
-        log_save_phase("write_database_metadata_and_header", tail_started);
-        let sync_started = Instant::now();
-        file.sync_data().await?;
-        log_save_phase("sync_generation_data", sync_started);
+        let previous = self.header.read().unwrap().clone();
+        let header = commit_index(&mut file, &previous, offset, &index).await?;
+        log_save_phase("commit_index_and_header", tail_started);
         Ok(header)
     }
 
@@ -968,9 +954,30 @@ impl MediaPack {
 
         let first_save = self.path.is_none();
         if self.saved.load(Ordering::Relaxed) && !first_save {
+            // Nothing to save, so the copy is the pack as committed, given a new `id`. That's in
+            // the trailer too (it's what a torn header is rebuilt from), so both are rewritten.
             tokio::fs::copy(self.path.as_ref().unwrap(), path).await?;
             let header = self.header.read().unwrap().make_clone();
-            file.write_all(&header.to_buf()?).await?;
+            let trailer_at = header.index_offset + header.index_length;
+            file.set_len(header.index_end()).await?;
+            file.seek(SeekFrom::Start(trailer_at)).await?;
+            let mut trailer = [0u8; TRAILER_SIZE];
+            let mut copy = File::open(path).await?;
+            copy.seek(SeekFrom::Start(trailer_at)).await?;
+            copy.read_exact(&mut trailer).await?;
+            let trailer = Trailer::from_buf(&trailer)
+                .ok_or_else(|| anyhow!("the pack's index trailer is damaged"))?;
+            file.write_all(
+                &Trailer {
+                    id: header.id,
+                    ..trailer
+                }
+                .to_buf(),
+            )
+            .await?;
+            file.sync_data().await?;
+            file.seek(SeekFrom::Start(0)).await?;
+            file.write_all(&header.to_buf()).await?;
             file.sync_data().await?;
         } else {
             let on_progress = Arc::new(on_progress);
@@ -990,27 +997,16 @@ impl MediaPack {
             })
             .await??;
 
-            file.seek(SeekFrom::Start(offset)).await?;
-            let index_length = {
-                let mut dbf = File::open(&runtime_path).await?;
-                tokio::io::copy(&mut dbf, &mut file).await?
-            };
-
-            file.set_len(offset + index_length).await?;
-
-            let header = Header {
-                id: if first_save {
-                    self.header.read().unwrap().id
+            let index = tokio::fs::read(&runtime_path).await?;
+            let previous = {
+                let current = self.header.read().unwrap();
+                if first_save {
+                    current.clone()
                 } else {
-                    Uuid::new_v4()
-                },
-                index_offset: offset,
-                index_length,
+                    current.make_clone()
+                }
             };
-
-            file.seek(SeekFrom::Start(0)).await?;
-            file.write_all(&header.to_buf()?).await?;
-            file.sync_data().await?;
+            commit_index(&mut file, &previous, offset, &index).await?;
             self.mark_saved().await?;
         }
 
@@ -1041,8 +1037,11 @@ impl MediaPack {
             bail!("cannot discard a pack that has never been saved");
         }
         file.seek(SeekFrom::Start(index_offset)).await?;
-        let mut db_data = vec![0u8; index_length as usize];
+        let mut db_data = vec![0u8; index_length as usize + TRAILER_SIZE];
         file.read_exact(&mut db_data).await?;
+        let header = self.header.read().unwrap().clone();
+        check_index(&header, &db_data)?;
+        db_data.truncate(index_length as usize);
 
         // Restore through SQLite rather than overwriting index.db underneath the
         // live pool. In WAL mode the latter can leave existing connections tied to
@@ -1068,6 +1067,31 @@ impl MediaPack {
         self.mark_saved().await?;
         Ok(final_meta)
     }
+}
+
+/// Commits `index` at `offset`, one `seq` after `previous`, and returns the new header: writes the
+/// index and its trailer, cuts the file off after them, syncs, then writes the header and syncs
+/// again. Until that header write lands, the file still commits whatever it did before, and the
+/// trailer is what lets a writer repair the header if the write tears
+/// (`design/pack-storage.md`, "The model").
+pub(super) async fn commit_index(
+    file: &mut File,
+    previous: &Header,
+    offset: u64,
+    index: &[u8],
+) -> Result<Header> {
+    let header = previous.next(offset, index.len() as u64);
+    file.seek(SeekFrom::Start(header.index_offset)).await?;
+    file.write_all(index).await?;
+    file.write_all(&header.trailer(index).to_buf()).await?;
+    file.flush().await?;
+    file.set_len(header.index_end()).await?;
+    file.sync_data().await?;
+    file.seek(SeekFrom::Start(0)).await?;
+    file.write_all(&header.to_buf()).await?;
+    file.flush().await?;
+    file.sync_data().await?;
+    Ok(header)
 }
 
 pub(super) async fn process_pending_file_deletions(

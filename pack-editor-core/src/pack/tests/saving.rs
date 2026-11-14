@@ -3,14 +3,14 @@
 use std::sync::{Condvar, Mutex};
 
 use rusqlite::params;
-use shared::pack::Metadata;
+use shared::pack::{read_index, Metadata, HEADER_SIZE};
 use tempfile::tempdir;
 
 use super::*;
 use rusqlite::TransactionBehavior;
 use shared::encode::EncodedFile;
 use std::{
-    io::{Seek, Write},
+    io::{Seek, SeekFrom, Write},
     time::Duration,
 };
 
@@ -215,15 +215,7 @@ async fn edits_during_snapshot_save_remain_dirty_and_are_not_written_into_that_s
     );
     assert_eq!(pack.name(), "Edited while saving");
 
-    let mut file = File::open(&pack_path).await.unwrap();
-    let mut header_buf = [0; HEADER_SIZE];
-    file.read_exact(&mut header_buf).await.unwrap();
-    let header = Header::from_buf(header_buf).unwrap();
-    file.seek(SeekFrom::Start(header.index_offset))
-        .await
-        .unwrap();
-    let mut db_buf = vec![0; header.index_length as usize];
-    file.read_exact(&mut db_buf).await.unwrap();
+    let (_, db_buf) = read_index(fs::File::open(&pack_path).unwrap()).unwrap();
     let db_file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(db_file.path(), db_buf).unwrap();
     let connection = rusqlite::Connection::open(db_file.path()).unwrap();

@@ -19,7 +19,7 @@ use view::resolve_range;
 
 use std::{
     fs::{self, create_dir_all},
-    io::{self, SeekFrom},
+    io,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -35,7 +35,7 @@ use rusqlite::{params, vtab::array};
 use serde::{Deserialize, Serialize};
 use shared::{
     encode::FileInfo,
-    pack::{Header, Metadata, HEADER_SIZE},
+    pack::{Header, Metadata, ReadError},
     tags,
 };
 use tokio::{
@@ -786,7 +786,7 @@ impl MediaPack {
         let lock = Lock::new(lock_path)?;
         let header = Header::new();
 
-        file.write_all(&header.to_buf()?).await?;
+        file.write_all(&header.to_buf()).await?;
 
         let metadata = Metadata {
             name: name.to_string(),
@@ -863,7 +863,7 @@ impl MediaPack {
         sweep_orphans: bool,
         reuse_working_db: bool,
     ) -> Result<Self> {
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
             .write(true)
             .open(&path)
@@ -872,9 +872,16 @@ impl MediaPack {
         let lock_path = path.with_added_extension("lock");
         let lock = Lock::new(lock_path)?;
 
-        let mut buf = [0u8; HEADER_SIZE];
-        file.read_exact(&mut buf).await?;
-        let header = Header::from_buf(buf)?;
+        // Under the lock, so this is the one writer: `open_for_writing` may repair a torn header.
+        let mut file = file.into_std().await;
+        let opened = spawn_blocking(move || shared::pack::open_for_writing(&mut file)).await??;
+        if opened.repaired {
+            tracing::warn!(
+                "{}: the header was damaged and has been rebuilt from the index trailer",
+                path.display()
+            );
+        }
+        let header = opened.header;
 
         let dir = data_dir
             .join("Lewdware Pack Editor")
@@ -888,30 +895,19 @@ impl MediaPack {
         let has_working_db = has_unsaved || (reuse_working_db && fs::exists(&db_path)?);
 
         let runtime_path = dir.join("saved-index.db");
-        let has_archive = !header.is_default() && header.index_length > 0;
-        let db_data = if has_archive {
-            let archive_db = async {
-                file.seek(SeekFrom::Start(header.index_offset)).await?;
-                let mut db_data = vec![0u8; header.index_length as usize];
-                file.read_exact(&mut db_data).await?;
-                Ok::<_, io::Error>(db_data)
+        let db_data = match opened.index {
+            Ok(index) => Some(index),
+            Err(ReadError::NeverSaved) => None,
+            Err(ReadError::DamagedIndex) if has_unsaved => {
+                // An interrupted in-place save can truncate or overwrite the old embedded index
+                // after its recoverable media-offset batches were committed to the working
+                // database. The UNSAVED database is authoritative in this case.
+                tracing::warn!(
+                    "could not read the saved pack index; recovering from the working database"
+                );
+                None
             }
-            .await;
-            match archive_db {
-                Ok(db_data) => Some(db_data),
-                Err(error) if has_unsaved && error.kind() == io::ErrorKind::UnexpectedEof => {
-                    // An interrupted in-place save can truncate the old embedded index after its
-                    // recoverable media-offset batches were committed to the working database.
-                    // The UNSAVED database is authoritative in this case.
-                    tracing::warn!(
-                        "could not read the saved pack index; recovering from the working database: {error}"
-                    );
-                    None
-                }
-                Err(error) => return Err(error.into()),
-            }
-        } else {
-            None
+            Err(error) => return Err(error.into()),
         };
         let has_archive_db = db_data.is_some();
 

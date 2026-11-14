@@ -6,7 +6,7 @@
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io::{self, Seek, SeekFrom, Write},
+    io::{self, Seek, Write},
     path::Path,
 };
 
@@ -16,7 +16,7 @@ use rusqlite::{Connection, params};
 use shared::{
     db::migrate,
     encode::{HardwareEncoder, encode_file, hash_file},
-    pack::Header,
+    pack::{Header, write_header, write_index},
 };
 use uuid::Uuid;
 
@@ -33,7 +33,7 @@ pub fn write_pack(
 ) -> Result<usize> {
     let mut out =
         File::create(output_path).with_context(|| format!("creating {}", output_path.display()))?;
-    out.write_all(&Header::new().to_buf()?)?;
+    out.write_all(&Header::new().to_buf())?;
 
     let work_dir = tempfile::tempdir()?;
     let db_path = work_dir.path().join("index.db");
@@ -145,16 +145,15 @@ pub fn write_pack(
 
     let index_offset = out.stream_position()?;
     let db_bytes = fs::read(&db_path).with_context(|| format!("reading {}", db_path.display()))?;
-    out.write_all(&db_bytes)?;
-    let index_length = db_bytes.len() as u64;
-
     let header = Header {
+        seq: 1,
         id: Uuid::new_v4(),
         index_offset,
-        index_length,
+        index_length: db_bytes.len() as u64,
     };
-    out.seek(SeekFrom::Start(0))?;
-    out.write_all(&header.to_buf()?)?;
+    write_index(&mut out, &header, &db_bytes)?;
+    out.sync_data()?;
+    write_header(&mut out, &header)?;
 
     Ok(written)
 }

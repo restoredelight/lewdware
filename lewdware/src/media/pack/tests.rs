@@ -1,5 +1,5 @@
 use ffmpeg_next as ffmpeg;
-use shared::pack::HEADER_SIZE;
+use shared::pack::{HEADER_SIZE, build_pack};
 
 use super::*;
 
@@ -38,6 +38,17 @@ fn deserializes_a_vacuumed_on_disk_file_copy_like_pack_editor_produces() {
     assert_eq!(name, "from-disk");
 }
 
+/// Writes `db` out as a pack file (through `build_pack`, as every fixture should) holding
+/// `media` at offset `HEADER_SIZE`.
+fn write_pack(db: &Connection, media: &[u8]) -> NamedTempFile {
+    let index = db.serialize(MAIN_DB).unwrap();
+    let mut file = NamedTempFile::new().unwrap();
+    file.write_all(&build_pack(uuid::Uuid::new_v4(), media, &index))
+        .unwrap();
+    file.flush().unwrap();
+    file
+}
+
 /// A pack file holding one image, whose bytes really sit at the row's `offset`/`length` --
 /// so `get_image_file` has something to extract. The `NamedTempFile` is returned because it
 /// owns the pack file the `MediaPack` reads from.
@@ -56,29 +67,13 @@ fn pack_with_image_bytes(image: &[u8]) -> (NamedTempFile, MediaPack) {
         ..Default::default()
     };
     metadata.insert(&db).unwrap();
-    let mut header = Header::new();
-    header.index_offset = HEADER_SIZE as u64;
-
-    // The index has to be sized before the image offset is known, and writing that offset
-    // back changes nothing about the index's size.
-    let db_bytes = db.serialize(MAIN_DB).unwrap();
-    header.index_length = db_bytes.len() as u64;
     db.execute(
         "UPDATE media SET offset = ?, length = ?",
-        params![
-            header.index_offset + header.index_length,
-            image.len() as u64
-        ],
+        params![HEADER_SIZE as u64, image.len() as u64],
     )
     .unwrap();
-    let db_bytes = db.serialize(MAIN_DB).unwrap();
 
-    let mut file = NamedTempFile::new().unwrap();
-    file.write_all(&header.to_buf().unwrap()).unwrap();
-    file.write_all(&db_bytes).unwrap();
-    file.write_all(image).unwrap();
-    file.flush().unwrap();
-
+    let file = write_pack(&db, image);
     let pack = MediaPack::open(file.path()).unwrap();
     (file, pack)
 }
@@ -109,6 +104,27 @@ async fn an_extracted_image_file_only_exists_while_its_handle_does() {
         "dropping the handle must take the file with it -- callers that pass the path on \
          have to outlive that drop"
     );
+}
+
+/// An editor save can rename a new file over the pack while a session is running. The open
+/// `MediaPack` must keep reading the file its index describes, not whatever is at the path
+/// now: the new file's offsets are different, so reading by path returns the wrong bytes.
+///
+/// The replacement goes through `NamedTempFile::persist`, the same rename the editor's save
+/// uses, so on Windows this also checks that renaming over a pack the engine holds open works.
+#[tokio::test]
+async fn reads_survive_the_pack_being_replaced_on_disk() {
+    let bytes = b"the original image bytes";
+    let (file, pack) = pack_with_image_bytes(bytes);
+    let path = file.path().to_path_buf();
+    let _kept = file.into_temp_path();
+
+    let mut replacement = NamedTempFile::new_in(path.parent().unwrap()).unwrap();
+    replacement.write_all(&[0xAB; 4096]).unwrap();
+    replacement.persist(&path).unwrap();
+
+    let extracted = pack.get_image_file(1).await.unwrap();
+    assert_eq!(std::fs::read(extracted.path()).unwrap(), bytes);
 }
 
 /// Builds a pack file on disk with a real (migrated) SQLite index, to check that
@@ -149,16 +165,7 @@ fn open_reads_deserialized_index() {
     };
     metadata.insert(&db).unwrap();
 
-    let mut header = Header::new();
-    header.index_offset = HEADER_SIZE as u64;
-    let db_bytes = db.serialize(MAIN_DB).unwrap();
-    header.index_length = db_bytes.len() as u64;
-
-    let mut file = NamedTempFile::new().unwrap();
-    file.write_all(&header.to_buf().unwrap()).unwrap();
-    file.write_all(&db_bytes).unwrap();
-    file.flush().unwrap();
-
+    let file = write_pack(&db, &[]);
     let pack = MediaPack::open(file.path()).unwrap();
 
     assert_eq!(pack.metadata().name, "test-pack");
@@ -290,17 +297,8 @@ fn a_real_pack_file_yields_its_behaviour_and_the_recommended_mode_hint() {
         ..Default::default()
     };
     metadata.insert(&db).unwrap();
-    let db_bytes = db.serialize(MAIN_DB).unwrap();
 
-    let mut header = Header::new();
-    header.index_offset = HEADER_SIZE as u64;
-    header.index_length = db_bytes.len() as u64;
-
-    let mut file = NamedTempFile::new().unwrap();
-    file.write_all(&header.to_buf().unwrap()).unwrap();
-    file.write_all(&db_bytes).unwrap();
-    file.flush().unwrap();
-
+    let file = write_pack(&db, &[]);
     let pack = MediaPack::open(file.path()).unwrap();
 
     assert_eq!(
@@ -339,28 +337,14 @@ fn get_video_data_opens_embedded_clip() {
     };
     metadata.insert(&db).unwrap();
 
-    let mut header = Header::new();
-    header.index_offset = HEADER_SIZE as u64;
-    let db_bytes = db.serialize(MAIN_DB).unwrap();
-    header.index_length = db_bytes.len() as u64;
-    let video_offset = header.index_offset + header.index_length;
-
-    // The row's `offset`/`length` columns are set after building the header above, so we
-    // need a second pass over the DB to update them before serializing -- keep it simple and
-    // just build the DB again, now that `video_offset` is known.
+    let video_offset = HEADER_SIZE as u64;
     db.execute(
         "UPDATE media SET offset = ?, length = ? WHERE file_name = 'clip.mp4'",
         params![video_offset, TEST_CLIP.len() as u64],
     )
     .unwrap();
-    let db_bytes = db.serialize(MAIN_DB).unwrap();
 
-    let mut file = NamedTempFile::new().unwrap();
-    file.write_all(&header.to_buf().unwrap()).unwrap();
-    file.write_all(&db_bytes).unwrap();
-    file.write_all(TEST_CLIP).unwrap();
-    file.flush().unwrap();
-
+    let file = write_pack(&db, TEST_CLIP);
     let pack = MediaPack::open(file.path()).unwrap();
     let media = pack
         .list_media(MediaTypes::VIDEO, None)
@@ -375,4 +359,32 @@ fn get_video_data_opens_embedded_clip() {
     let ictx = data.source.open().unwrap();
     assert!(ictx.streams().best(ffmpeg::media::Type::Video).is_some());
     assert!(ictx.streams().best(ffmpeg::media::Type::Audio).is_some());
+}
+
+/// Deleted media is cleared to zeros once nothing needs it (design/pack-storage.md, "Zeroing"),
+/// and a running session's index can still point at it. That has to fail where the engine
+/// resolves the media, so the one popup, video or sound is skipped (`pending_item_failed`
+/// logs it and drops the item) rather than surfacing anywhere that could end the session.
+#[tokio::test]
+async fn cleared_media_fails_at_resolve() {
+    ffmpeg::init().unwrap();
+    let zeros = vec![0u8; 64 * 1024];
+
+    let (_file, pack) = pack_with_image_bytes(&zeros);
+    assert!(pack.get_image_data(1, 8, 8).await.is_err());
+
+    // Video and sound both open the source synchronously in their constructors.
+    let source = pack.media_source(pack.get_offset_length(1).unwrap().0, zeros.len() as u64);
+    assert!(source.open().is_err());
+    assert!(
+        crate::video::VideoDecoder::new(
+            source,
+            false,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            1.0,
+            false,
+            None,
+        )
+        .is_err()
+    );
 }

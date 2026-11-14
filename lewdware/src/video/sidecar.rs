@@ -85,11 +85,7 @@ fn fixture(dir: &Path) -> (PathBuf, usize, Duration) {
 }
 
 fn source(path: &Path) -> MediaSource {
-    MediaSource {
-        path: path.to_path_buf(),
-        offset: 0,
-        length: std::fs::metadata(path).expect("fixture exists").len(),
-    }
+    MediaSource::from_path(path).expect("fixture exists")
 }
 
 /// Read straight from the decode thread rather than through `VideoDecoder`, so the frames

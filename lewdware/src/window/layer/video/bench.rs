@@ -30,11 +30,7 @@ use crate::window::target::RenderTarget;
 const PASSES: usize = 3;
 
 fn source(path: &Path) -> MediaSource {
-    MediaSource {
-        path: path.to_path_buf(),
-        offset: 0,
-        length: std::fs::metadata(path).expect("clip exists").len(),
-    }
+    MediaSource::from_path(path).expect("clip exists")
 }
 
 fn per_frame(total: Duration, frames: usize) -> f64 {

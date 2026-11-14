@@ -4,7 +4,9 @@ A library crate of code and types shared across the workspace.
 
 Notable modules:
 
-- `read_pack` / `db` — reading `.lwpack` files and their embedded SQLite database.
+- `pack` / `db` — the `.lwpack` file format (header, index trailers, reading an index and
+  committing a new one) and its embedded SQLite database. The layout and the reasons for it are
+  in [`design/pack-storage.md`](../design/pack-storage.md).
 - `behaviour` — the `behaviour.json` format that describes a pack/mode's content
   and experience (what plays, how often, transitions).
 - `mode` — the mode file format (shared with `lw`).

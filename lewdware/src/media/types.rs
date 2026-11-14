@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::{fs::File, path::Path, sync::Arc};
 
 use tempfile::NamedTempFile;
 
@@ -12,20 +12,32 @@ pub struct VideoData {
     pub source: MediaSource,
 }
 
-/// Points at a video/audio clip stored inside a pack file, as a byte range rather than a
-/// standalone file. `open()` hands this straight to ffmpeg via a custom `AVIOContext` bound to
+/// Points at a video/audio clip stored inside a pack file, as a byte range of the pack's open
+/// handle rather than a standalone file. `open()` hands this straight to ffmpeg via a custom `AVIOContext` bound to
 /// that range (see [`crate::media::bounded_input`]), so playing a clip never requires copying it
 /// out to a temp file first.
 #[derive(Debug, Clone)]
 pub struct MediaSource {
-    pub path: PathBuf,
+    pub file: Arc<File>,
     pub offset: u64,
     pub length: u64,
 }
 
 impl MediaSource {
+    /// The whole of a standalone file, for test fixtures and benchmarks.
+    #[cfg(test)]
+    pub fn from_path(path: &Path) -> std::io::Result<Self> {
+        let file = File::open(path)?;
+        let length = file.metadata()?.len();
+        Ok(Self {
+            file: Arc::new(file),
+            offset: 0,
+            length,
+        })
+    }
+
     pub fn open(&self) -> anyhow::Result<BoundedInput> {
-        open_bounded(&self.path, self.offset, self.length)
+        open_bounded(self.file.clone(), self.offset, self.length)
     }
 }
 

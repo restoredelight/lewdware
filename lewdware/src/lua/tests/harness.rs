@@ -27,18 +27,17 @@ impl EventPoster for EmptyPoster {
     }
 }
 
-/// Build a minimal but valid, media-less-by-default `.lwpack` fixture on disk, purely so
-/// `MediaManager::open` has something real to read — mirrors the on-disk layout built (and
-/// already exercised) in `media/pack.rs`'s `open_reads_deserialized_index` test. With
-/// `with_image`, `pic.avif`'s row also gets a real `offset`/`length` pointing at dummy bytes
-/// appended to the file (content doesn't matter — `get_image_file` is a raw byte copy, never
-/// decoded here), so `get_image_file`/`wallpaper.set` have real data to read rather than
-/// erroring on a null offset.
 /// The id of the single media row every fixture inserts first (`pic.avif`, `clip.webm`, or
 /// the first entry handed to `pack_fixture_with_data`). Behaviour media slots address media by
 /// id, so a fixture that wants a slot filled names this.
 pub(super) const FIXTURE_MEDIA: u64 = 1;
 
+/// Build a minimal but valid, media-less-by-default `.lwpack` fixture on disk (through
+/// `shared::pack::build_pack`), purely so `MediaManager::open` has something real to read. With
+/// `with_image`, `pic.avif`'s row also gets a real `offset`/`length` pointing at dummy bytes
+/// in the file (content doesn't matter — `get_image_file` is a raw byte copy, never
+/// decoded here), so `get_image_file`/`wallpaper.set` have real data to read rather than
+/// erroring on a null offset.
 pub(super) fn pack_fixture(with_image: bool) -> NamedTempFile {
     const IMAGE_BYTES: &[u8] = b"not a real avif, just needs to be some bytes";
 
@@ -67,31 +66,31 @@ pub(super) fn pack_fixture(with_image: bool) -> NamedTempFile {
     };
     metadata.insert(&db).unwrap();
 
-    let mut header = shared::pack::Header::new();
-    header.index_offset = shared::pack::HEADER_SIZE as u64;
-
-    // Two-pass, like `media/pack.rs`'s `get_video_data_opens_embedded_clip`: the row's
-    // offset needs the db's own serialized length to compute, so serialize once to size it,
-    // patch the row, then serialize again.
-    let db_bytes = db.serialize(rusqlite::MAIN_DB).unwrap();
-    header.index_length = db_bytes.len() as u64;
-    let image_offset = header.index_offset + header.index_length;
-
     if with_image {
         db.execute(
             "UPDATE media SET offset = ?, length = ? WHERE file_name = 'pic.avif'",
-            rusqlite::params![image_offset, IMAGE_BYTES.len() as u64],
+            rusqlite::params![MEDIA_OFFSET, IMAGE_BYTES.len() as u64],
         )
         .unwrap();
+        write_pack(&db, IMAGE_BYTES)
+    } else {
+        write_pack(&db, &[])
     }
-    let db_bytes = db.serialize(rusqlite::MAIN_DB).unwrap();
+}
 
+/// Where a fixture's media starts: `build_pack` puts it straight after the header.
+const MEDIA_OFFSET: u64 = shared::pack::HEADER_SIZE as u64;
+
+/// Writes `db` out as a pack file holding `media` at [`MEDIA_OFFSET`].
+fn write_pack(db: &rusqlite::Connection, media: &[u8]) -> NamedTempFile {
+    let index = db.serialize(rusqlite::MAIN_DB).unwrap();
     let mut file = NamedTempFile::new().unwrap();
-    file.write_all(&header.to_buf().unwrap()).unwrap();
-    file.write_all(&db_bytes).unwrap();
-    if with_image {
-        file.write_all(IMAGE_BYTES).unwrap();
-    }
+    file.write_all(&shared::pack::build_pack(
+        uuid::Uuid::new_v4(),
+        media,
+        &index,
+    ))
+    .unwrap();
     file.flush().unwrap();
     file
 }
@@ -130,26 +129,12 @@ pub(super) fn pack_fixture_with_tagged_video(tags: &[&str]) -> NamedTempFile {
     };
     metadata.insert(&db).unwrap();
 
-    let mut header = shared::pack::Header::new();
-    header.index_offset = shared::pack::HEADER_SIZE as u64;
-
-    let db_bytes = db.serialize(rusqlite::MAIN_DB).unwrap();
-    header.index_length = db_bytes.len() as u64;
-    let video_offset = header.index_offset + header.index_length;
-
     db.execute(
         "UPDATE media SET offset = ?, length = ? WHERE file_name = 'clip.webm'",
-        rusqlite::params![video_offset, VIDEO_BYTES.len() as u64],
+        rusqlite::params![MEDIA_OFFSET, VIDEO_BYTES.len() as u64],
     )
     .unwrap();
-    let db_bytes = db.serialize(rusqlite::MAIN_DB).unwrap();
-
-    let mut file = NamedTempFile::new().unwrap();
-    file.write_all(&header.to_buf().unwrap()).unwrap();
-    file.write_all(&db_bytes).unwrap();
-    file.write_all(VIDEO_BYTES).unwrap();
-    file.flush().unwrap();
-    file
+    write_pack(&db, VIDEO_BYTES)
 }
 
 /// Build a `.lwpack` fixture with the given tagged image rows (name, tags) and, if `Some`, a
@@ -207,17 +192,7 @@ pub(super) fn pack_fixture_with_data(
     };
     metadata.insert(&db).unwrap();
 
-    let mut header = shared::pack::Header::new();
-    header.index_offset = shared::pack::HEADER_SIZE as u64;
-
-    let db_bytes = db.serialize(rusqlite::MAIN_DB).unwrap();
-    header.index_length = db_bytes.len() as u64;
-
-    let mut file = NamedTempFile::new().unwrap();
-    file.write_all(&header.to_buf().unwrap()).unwrap();
-    file.write_all(&db_bytes).unwrap();
-    file.flush().unwrap();
-    file
+    write_pack(&db, &[])
 }
 
 /// Build a `Mode` from in-memory Lua source, without needing a real `.lwmode` file.

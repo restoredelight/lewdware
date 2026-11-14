@@ -11,6 +11,7 @@ from pathlib import Path
 import sqlite3
 import struct
 import uuid
+import zlib
 
 
 def main():
@@ -46,15 +47,20 @@ def main():
     if legacy:
         header = struct.pack("<6sBBQQQQ16s8x", b"LWPACK", 0, 0, 64,
                              len(index), 64 + len(index), len(metadata), uuid.uuid4().bytes)
+        tail = metadata
     else:
-        header = struct.pack(
-            "<6sBBQQ16s24x", b"LWPACK", 1, 0, 64, len(index), uuid.uuid4().bytes
-        )
+        # Format 2 (shared/src/pack.rs): one commit, seq 1, with the index straight after the
+        # header and its trailer after that. Both carry a CRC-32 (zlib's) of what precedes it.
+        pack_id = uuid.uuid4().bytes
+        header = struct.pack("<6sBBQQQ16s", b"LWPACK", 2, 0, 1, 64, len(index), pack_id)
+        header += struct.pack("<I12x", zlib.crc32(header))
+        trailer = struct.pack("<8sQQ16sI", b"LWINDEX\0", 1, len(index), pack_id, zlib.crc32(index))
+        tail = trailer + struct.pack("<I", zlib.crc32(trailer))
     # Avoid accidentally replacing an existing pack.
     with args.output.open("xb") as pack:
         pack.write(header)
         pack.write(index)
-        pack.write(metadata)
+        pack.write(tail)
     print(args.output)
 
 
