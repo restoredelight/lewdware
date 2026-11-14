@@ -310,8 +310,8 @@ async fn bulk_remove_and_restore_exceeds_sqlite_variable_limit() {
         {
             let mut insert = tx.prepare(
                 "INSERT INTO media
-                 (id, file_name, file_type, duration, hash)
-                 VALUES (?, ?, 'audio', 1.0, ?)",
+                 (id, file_name, file_type, duration, hash, \"offset\", length)
+                 VALUES (?, ?, 'audio', 1.0, ?, 0, 0)",
             )?;
             for id in 1..=COUNT {
                 insert.execute(params![
@@ -380,7 +380,7 @@ async fn removed_media_can_be_restored_with_its_row_tags_and_bytes_after_save() 
 
     pack.remove_files(vec![id]).await.unwrap();
     assert!(pack.get_files().await.unwrap().is_empty());
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
 
     let history_tables_in_pack_index: u64 = pack.db_execute(|conn| {
         conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('history_media', 'history_media_tags')", [], |row| row.get(0)).map_err(Into::into)
@@ -412,7 +412,7 @@ async fn purging_evicted_media_history_removes_only_its_rows_and_clears_its_byte
     let (offset, length): (u64, u64) = pack
         .db_execute(move |conn| {
             conn.query_row(
-                "SELECT \"offset\", length FROM pack_media WHERE media_id = ?",
+                "SELECT \"offset\", length FROM media WHERE id = ?",
                 params![staged],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -429,7 +429,7 @@ async fn purging_evicted_media_history_removes_only_its_rows_and_clears_its_byte
     .unwrap();
     pack.purge_history_files(vec![staged]).await.unwrap();
     // Its bytes are garbage now, cleared once a commit says what's committed.
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     let file = fs::read(pack.path().unwrap()).unwrap();
     let range = offset as usize..(offset + length) as usize;
     assert!(file[range].iter().all(|&byte| byte == 0));
@@ -465,7 +465,7 @@ async fn closing_a_saved_pack_removes_its_working_copy() {
     .await;
     let id = insert_staged_audio(&pack, b"temporary").await;
     pack.remove_files(vec![id]).await.unwrap();
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     let working_dir = pack.dir().to_path_buf();
     assert!(working_dir.exists());
     pack.close().await;

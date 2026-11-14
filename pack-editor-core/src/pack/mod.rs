@@ -15,7 +15,7 @@ use working_copy::{Commit, WorkingCopy};
 pub use behaviour::{behaviour_edit_on, membership_tag_actions};
 pub use compact::{CompactWhen, Compacted};
 pub use labels::MediaUsage;
-pub use media::read_files;
+pub use media::{read_files, RawMedia};
 
 #[cfg(test)]
 use view::resolve_range;
@@ -378,25 +378,29 @@ pub struct MediaPack {
     /// untitled draft, a pack of its own in the draft's folder ([`draft_file`]).
     file: PathBuf,
     data_dir: PathBuf,
-    saving: Arc<RwLock<()>>,
+    /// Taken (shared) by a preview to look up a file's offset and open the pack, and
+    /// (exclusively) by a compaction to rename its file over the pack and move the working
+    /// copy's offsets, so a preview sees both old or both new.
     archive_io: Arc<RwLock<()>>,
+    /// Serialises what commits to the pack or rewrites it: saves, Save As, clearing garbage and
+    /// compaction. Taken before `tail`.
     save_serial: Arc<AsyncMutex<()>>,
     /// The append lock, guarding the end of the last append (`design/pack-storage.md`,
     /// "Concurrency"). Imports hold it while they append media, a commit while it writes its
     /// index and header there, and a compaction for as long as it copies. Nothing past it is
-    /// needed, so a failed commit cuts the file off here. Taken after `saving` and
-    /// `save_serial`, never before.
+    /// needed, so a failed commit cuts the file off here. Taken after `save_serial`, never
+    /// before.
     tail: Arc<AsyncMutex<u64>>,
-    /// Makes "saved" and "unsaved" (the flag, `revision` and the `UNSAVED` marker) change as
-    /// one, so a save marking the pack saved and an edit marking it unsaved can't interleave.
-    saved_state: std::sync::Mutex<()>,
     header: StdRwLock<Header>,
     dir: PathBuf,
     metadata: StdRwLock<Metadata>,
     db_pool: Pool<SqliteConnectionManager>,
     db_path: PathBuf,
-    saved: AtomicBool,
+    /// Bumped by every edit.
     revision: AtomicU64,
+    /// The latest `revision` the pack file has: the pack is saved while it's `revision`. Only
+    /// ever moves forward, so a save that finishes late can't mark newer edits saved.
+    saved_revision: AtomicU64,
     closing: AtomicBool,
     /// Bumped to cancel a running compaction: by a save (which shouldn't wait for one), and by
     /// [`cancel_compaction`](Self::cancel_compaction). A compaction stops once it sees this move.
@@ -483,21 +487,6 @@ fn log_save_phase(phase: &'static str, started: Instant) {
         elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
         "save phase completed"
     );
-}
-
-#[derive(Debug)]
-pub struct MediaData {
-    pub id: i64,
-    pub offset: u64,
-    pub length: u64,
-}
-
-#[derive(Debug)]
-struct CopyRun {
-    source_offset: u64,
-    dest_offset: u64,
-    length: u64,
-    media_ids: Vec<i64>,
 }
 
 /// A byte range of one media file, opened and positioned but not yet read -- the body of a
@@ -621,14 +610,11 @@ impl MediaPack {
 
     pub async fn recover_unsaved(data_dir: &Path, id: Uuid) -> Result<Self> {
         let dir = data_dir.join("Lewdware Pack Editor").join(id.to_string());
-        if !dir.join("UNSAVED").is_file() {
+        let db_path = dir.join("index.db");
+        if !db_path.is_file() {
             bail!("draft no longer exists");
         }
         let lock = Lock::new(draft_lock_path(data_dir, id))?;
-        let db_path = dir.join("index.db");
-        if !db_path.is_file() {
-            bail!("draft database is missing");
-        }
         let file = draft_file(&dir);
         let header = {
             let file = file.clone();
@@ -754,8 +740,6 @@ impl MediaPack {
         })
         .await??;
 
-        File::create(dir.join("UNSAVED")).await?;
-
         let pack = Self::assemble(Assembled {
             path,
             file,
@@ -780,18 +764,16 @@ impl MediaPack {
             path: parts.path,
             file: parts.file,
             data_dir: parts.data_dir,
-            saving: Arc::new(RwLock::new(())),
             archive_io: Arc::new(RwLock::new(())),
             save_serial: Arc::new(AsyncMutex::new(())),
             tail: Arc::new(AsyncMutex::new(parts.tail)),
-            saved_state: std::sync::Mutex::new(()),
             header: StdRwLock::new(parts.header),
             dir: parts.dir,
             metadata: StdRwLock::new(parts.metadata),
             db_pool: parts.db_pool,
             db_path: parts.db_path,
-            saved: AtomicBool::new(parts.saved),
-            revision: AtomicU64::new(0),
+            revision: AtomicU64::new(1),
+            saved_revision: AtomicU64::new(if parts.saved { 1 } else { 0 }),
             closing: AtomicBool::new(false),
             compaction_epoch: Arc::new(AtomicU64::new(0)),
             stale_offsets: AtomicBool::new(false),
@@ -870,9 +852,10 @@ impl MediaPack {
         };
 
         let dir = working_copy::saved_dir(data_dir, &path);
+        let db_path = dir.join("index.db");
         if fresh {
             remove_dir_if_exists(&dir)?;
-        } else if !dir.join("UNSAVED").is_file() {
+        } else if !db_path.is_file() {
             if let Some((moved, _old_lock)) =
                 working_copy::find_moved(data_dir, header.id, &on_disk, &dir)
             {
@@ -884,47 +867,49 @@ impl MediaPack {
                 fs::rename(&moved, &dir)?;
             }
         }
+        // A working copy left from an earlier session: a draft with work the pack doesn't have
+        // (a crash, or a close whose commit failed), or one that was saved but not cleaned up.
+        // It's kept only while it's a draft of the pack on disk; one from before the schema
+        // squash isn't a draft this build can read.
         let mut discarded_stale_draft = false;
-        if dir.join("UNSAVED").is_file() && dir.join("index.db").is_file() {
-            let current = working_copy::Record::read_dir(&dir)
-                .is_some_and(|record| record.is_draft_of(header.id, &on_disk));
-            if !current {
-                // Made against a version of the pack that no longer exists: applying it would
-                // apply old edits over someone else's newer ones.
-                tracing::warn!(
-                    "{}: discarding unsaved changes made to an earlier version of the pack",
-                    path.display()
-                );
-                remove_dir_if_exists(&dir)?;
-                discarded_stale_draft = true;
-            }
+        let has_working_db = db_path.is_file()
+            && match working_copy::Record::read_dir(&dir) {
+                Some(record) if record.is_draft_of(header.id, &on_disk) => true,
+                record => {
+                    if record.as_ref().is_some_and(|record| record.dirty) {
+                        // Made against a version of the pack that no longer exists: applying
+                        // it would apply old edits over someone else's newer ones.
+                        tracing::warn!(
+                            "{}: discarding unsaved changes made to an earlier version of the \
+                             pack",
+                            path.display()
+                        );
+                        discarded_stale_draft = true;
+                    }
+                    remove_dir_if_exists(&dir)?;
+                    false
+                }
+            };
+        create_dir_all(&dir)?;
+        if !has_working_db {
+            // Never put a fresh database beside WAL sidecars left from an earlier one: SQLite
+            // could replay their stale pages into it.
+            remove_sqlite_sidecars(&db_path)?;
+            let _ = fs::remove_file(&db_path);
         }
 
-        create_dir_all(&dir)?;
-
-        let db_path = dir.join("index.db");
-        let has_unsaved = fs::exists(dir.join("UNSAVED"))? && fs::exists(&db_path)?;
-        let has_working_db = has_unsaved;
-        if index_damaged && !has_unsaved {
+        if index_damaged && !has_working_db {
             return Err(ReadError::DamagedIndex.into());
         }
         if index_damaged {
-            // Saves never write over a committed index, so this is damage from outside the
-            // editor. With a draft pending, the UNSAVED database still says what the pack holds
-            // and where, so recover from it rather than refuse the pack.
+            // Commits never write over a committed index, so this is damage from outside the
+            // editor. The working copy still says what the pack holds and where, so recover from
+            // it rather than refuse the pack.
             tracing::warn!(
                 "could not read the saved pack index; recovering from the working database"
             );
         }
         let has_archive_db = db_data.is_some();
-
-        if !has_working_db {
-            // The working database uses WAL. Never place a freshly extracted main
-            // database beside sidecars belonging to the previous working copy:
-            // SQLite could otherwise replay stale pages into the extracted index.
-            remove_sqlite_sidecars(&db_path)?;
-            let _ = fs::remove_file(&db_path);
-        }
 
         let working_copy = Arc::new(WorkingCopy::new(dir.clone(), Some(lock)));
         let db_pool = pool_for(&db_path, working_copy.clone())?;
@@ -933,7 +918,7 @@ impl MediaPack {
         let runtime = has_archive_db.then_some(runtime_path.clone());
         let (id, pack_path) = (header.id, path.clone());
         let committed_end = save::committed_end(&header);
-        let (metadata, committed, tail) = spawn_blocking(move || -> Result<_> {
+        let (metadata, committed, tail, saved) = spawn_blocking(move || -> Result<_> {
             // What the committed index references, for clearing garbage. Unknown when the index
             // was damaged, which keeps clearing off until the next commit.
             let committed = match &runtime {
@@ -954,23 +939,15 @@ impl MediaPack {
                 // takes it in now (a compaction's new offsets with it).
                 let record = working_copy::Record::read(&conn)?;
                 working_copy::settle_pending(&mut conn, &record, &on_disk)?;
-                if let Some(runtime) = &runtime {
-                    if let Err(error) = editor_db::reconcile_archive(&mut conn, runtime) {
-                        if has_unsaved && editor_db::is_corrupt_database_error(&error) {
-                            tracing::warn!(
-                                "saved pack index is corrupt after an interrupted in-place save; \
-                                 recovering from the working database: {error}"
-                            );
-                        } else {
-                            return Err(error);
-                        }
-                    }
-                }
-                editor_db::reset_session(&mut conn, has_unsaved)?;
+                // History doesn't outlive the session.
+                let tx = conn.transaction()?;
+                editor_db::drop_history(&tx)?;
+                tx.commit()?;
             }
             working_copy::record_base(&conn, id, Some(&pack_path), &on_disk)?;
             let tail = working_tail(&conn, committed_end)?;
-            Ok((Metadata::read(&conn)?, committed, tail))
+            let saved = !working_copy::Record::read(&conn)?.dirty;
+            Ok((Metadata::read(&conn)?, committed, tail, saved))
         })
         .await??;
         drop(staging);
@@ -984,7 +961,7 @@ impl MediaPack {
             metadata,
             db_pool,
             db_path,
-            saved: !has_unsaved,
+            saved,
             tail,
             committed,
             working_copy,
@@ -1026,54 +1003,32 @@ impl MediaPack {
         self.discarded_stale_draft
     }
 
-    /// Removes what an earlier session left in the working copy: the staging folders of imports
-    /// and saves, and the loose-media folder of builds before imports went straight into the
-    /// pack.
+    /// Removes the staging folders (`pack-editor-*`: encodes, imports, saves, compactions) an
+    /// earlier session left in the working copy.
     async fn sweep_staging(&self) -> Result<()> {
         let dir = self.dir.clone();
         spawn_blocking(move || -> Result<()> {
-            remove_dir_if_exists(&dir.join("media"))?;
             for entry in fs::read_dir(&dir)? {
                 let entry = entry?;
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
                 if entry.file_type()?.is_dir()
-                    && (name.starts_with("pack-editor-upload-")
-                        || name.starts_with("pack-editor-import-")
-                        || name.starts_with("pack-editor-save-")
-                        || name.starts_with("pack-editor-save-as-")
-                        || name.starts_with("pack-editor-compact-")
-                        || name.starts_with("pack-editor-restore-"))
+                    && entry.file_name().to_string_lossy().starts_with("pack-editor-")
                 {
                     fs::remove_dir_all(entry.path())?;
                 }
             }
             Ok(())
         })
-        .await??;
-        if let Some(path) = &self.path {
-            let parent = path.parent().unwrap_or_else(|| Path::new("."));
-            let prefix = format!(".pack-editor-generation-{}-", self.id());
-            for entry in fs::read_dir(parent)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file()
-                    && entry.file_name().to_string_lossy().starts_with(&prefix)
-                {
-                    let _ = fs::remove_file(entry.path());
-                }
-            }
-        }
-        Ok(())
+        .await?
     }
 
     pub fn is_untitled(&self) -> bool {
         self.path.is_none()
     }
 
-    /// Whether the working copy matches the pack file, without waiting for a save in progress.
-    /// For rendering: a save that's running reports the state from before it.
-    pub fn is_saved_now(&self) -> bool {
-        self.saved.load(Ordering::Relaxed)
+    /// Whether the pack file has everything the working copy does. A save that's running
+    /// reports the state from before it.
+    pub fn is_saved(&self) -> bool {
+        self.saved_revision.load(Ordering::SeqCst) == self.revision.load(Ordering::SeqCst)
     }
 
     /// Bumped by every edit. Autosave waits for it to stop changing before it commits.
@@ -1081,19 +1036,14 @@ impl MediaPack {
         self.revision.load(Ordering::SeqCst)
     }
 
-    pub async fn is_saved(&self) -> bool {
-        let _handle = self.saving.write().await;
-        self.saved.load(Ordering::Relaxed)
-    }
-
     /// Stops editing the pack: cancels an idle compaction, waits for a save in progress, drops
     /// history and clears the garbage that leaves. A [`compact`](Self::compact) with
-    /// [`CompactWhen::Closing`] can follow.
+    /// [`CompactWhen::Closing`] can follow. The caller makes sure nothing is still editing: an
+    /// edit that lands after this is kept, but only until the next open drops history.
     pub async fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
         self.cancel_compaction();
         let _save = self.save_serial.lock().await;
-        let _mutations = self.saving.write().await;
         // History goes with the editor (it's reset on the next open anyway), and so does the
         // deleted media only it kept: what that media held in the pack is garbage now.
         let pool = self.db_pool.clone();
@@ -1121,55 +1071,25 @@ impl MediaPack {
         self.close().await;
         self.working_copy.delete.store(true, Ordering::SeqCst);
         if self.path.is_some() {
-            self.discard_uncommitted_media(true).await;
+            self.discard_uncommitted_media().await;
         }
     }
 
-    pub async fn mark_unsaved(&self) -> Result<()> {
-        self.mark_unsaved_now()
-    }
-
-    fn mark_unsaved_now(&self) -> Result<()> {
-        let _state = self.saved_state.lock().unwrap();
+    /// After an edit: the working copy has work the pack doesn't.
+    fn mark_unsaved(&self) {
         self.revision.fetch_add(1, Ordering::SeqCst);
-        if self.saved.load(Ordering::Relaxed) {
-            fs::File::create(self.dir.join("UNSAVED"))?;
-            self.saved.store(false, Ordering::Relaxed);
-        }
-        Ok(())
     }
 
-    async fn mark_saved(&self) -> Result<()> {
-        self.mark_saved_now()
+    /// The pack has the working copy as of `revision` (a save's, which doesn't stop edits).
+    /// Edits since then leave it unsaved.
+    fn mark_saved_at(&self, revision: u64) {
+        self.saved_revision.fetch_max(revision, Ordering::SeqCst);
     }
 
-    /// Removing one small marker file: quick enough to do inline, on any thread.
-    fn mark_saved_now(&self) -> Result<()> {
-        let _state = self.saved_state.lock().unwrap();
-        self.mark_saved_locked()
-    }
-
-    /// Marks the pack saved if nothing has been edited since `revision`, and says whether it did.
-    /// For a save, which commits the working copy as of `revision` without stopping edits.
-    fn mark_saved_if_unchanged(&self, revision: u64) -> Result<bool> {
-        let _state = self.saved_state.lock().unwrap();
-        if self.revision.load(Ordering::SeqCst) != revision {
-            return Ok(false);
-        }
-        self.mark_saved_locked()?;
-        Ok(true)
-    }
-
-    fn mark_saved_locked(&self) -> Result<()> {
-        if !self.saved.load(Ordering::Relaxed) {
-            if let Err(err) = fs::remove_file(self.dir.join("UNSAVED")) {
-                if err.kind() != io::ErrorKind::NotFound {
-                    return Err(err.into());
-                }
-            }
-            self.saved.store(true, Ordering::Relaxed);
-        }
-        Ok(())
+    /// The pack has the working copy as it is now.
+    fn mark_saved(&self) {
+        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
+        self.mark_saved_at(revision);
     }
 
     // ── For `crate::session::Session`, which writes synchronously on a connection it holds ──
@@ -1179,18 +1099,9 @@ impl MediaPack {
         Ok(self.db_pool.get()?)
     }
 
-    /// Permission to write, held for the length of one edit. Fails rather than waits while a save
-    /// is running: a synchronous caller is on the UI thread, which must not block on a save.
-    pub fn try_edit_guard(&self) -> Result<tokio::sync::OwnedRwLockReadGuard<()>> {
-        self.saving
-            .clone()
-            .try_read_owned()
-            .map_err(|_| anyhow!("The pack is being saved. Try again in a moment."))
-    }
-
     /// After a recorded edit that changed something: the pack has unsaved work.
-    pub fn note_edited(&self) -> Result<()> {
-        self.mark_unsaved_now()
+    pub fn note_edited(&self) {
+        self.mark_unsaved()
     }
 
     /// After an undo or redo: metadata may have moved with it, and the pack is saved exactly when
@@ -1202,10 +1113,11 @@ impl MediaPack {
     ) -> Result<()> {
         *self.metadata.write().unwrap() = Metadata::read(connection)?;
         if status.at_saved_state {
-            self.mark_saved_now()
+            self.mark_saved();
         } else {
-            self.note_edited()
+            self.mark_unsaved();
         }
+        Ok(())
     }
 
     async fn db_execute<T, F>(&self, mut f: F) -> Result<T>
@@ -1221,16 +1133,11 @@ impl MediaPack {
         .await?
     }
 
-    async fn open_read(&self) -> io::Result<File> {
-        OpenOptions::new().read(true).open(&self.file).await
-    }
-
     pub fn metadata(&self) -> Metadata {
         self.metadata.read().unwrap().clone()
     }
 
     pub async fn set_metadata(&self, metadata: &Metadata) -> Result<()> {
-        let _handle = self.saving.read().await;
         let metadata_for_db = metadata.clone();
         self.db_execute(move |connection| {
             history::record(&connection, "Edit pack metadata", 0, &[], |tx| {
@@ -1240,11 +1147,11 @@ impl MediaPack {
         })
         .await?;
         *self.metadata.write().unwrap() = metadata.clone();
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     async fn edit_metadata(&self, edit: MetadataEdit, label: String) -> Result<()> {
-        let _handle = self.saving.read().await;
         let db_edit = edit.clone();
         let changed = self
             .db_execute(move |connection| {
@@ -1253,10 +1160,9 @@ impl MediaPack {
             .await?;
         edit.update_cached(&mut self.metadata.write().unwrap());
         if changed {
-            self.mark_unsaved().await
-        } else {
-            Ok(())
+            self.mark_unsaved();
         }
+        Ok(())
     }
 
     pub async fn set_metadata_name(&self, value: String, label: String) -> Result<()> {
@@ -1294,9 +1200,10 @@ impl MediaPack {
 
 impl Drop for MediaPack {
     fn drop(&mut self) {
-        // The pool, background collector, views and checked-out connections can outlive
-        // this value. WorkingCopy removes the directory after their SQLite handles close.
-        if self.saved.load(Ordering::Relaxed) && !self.dir.join("UNSAVED").is_file() {
+        // A working copy the pack has everything of isn't needed again. The pool, views and
+        // checked-out connections can outlive this value, so WorkingCopy removes the directory
+        // once their SQLite handles close.
+        if self.is_saved() {
             self.working_copy.delete.store(true, Ordering::SeqCst);
         }
     }
@@ -1364,8 +1271,8 @@ fn rewrite_prefix(pack: &Path) -> String {
 }
 
 /// The temporary file a rewrite writes the new pack into, beside `pack` so the final rename stays
-/// on one filesystem.
-fn rewrite_file(pack: &Path) -> Result<tempfile::NamedTempFile> {
+/// on one filesystem, with the permissions `like` has.
+fn rewrite_file(pack: &Path, like: &Path) -> Result<tempfile::NamedTempFile> {
     let parent = pack
         .parent()
         .ok_or_else(|| anyhow!("pack destination has no parent directory"))?;
@@ -1373,7 +1280,7 @@ fn rewrite_file(pack: &Path) -> Result<tempfile::NamedTempFile> {
         .prefix(&rewrite_prefix(pack))
         .tempfile_in(parent)?;
     file.as_file()
-        .set_permissions(fs::metadata(pack)?.permissions())?;
+        .set_permissions(fs::metadata(like)?.permissions())?;
     Ok(file)
 }
 
@@ -1572,7 +1479,7 @@ fn draft_file(dir: &Path) -> PathBuf {
 /// has media (or a thumbnail) in, committed or not.
 fn working_tail(connection: &rusqlite::Connection, committed_end: u64) -> Result<u64> {
     let end: Option<u64> = connection.query_row(
-        "SELECT MAX(\"offset\" + length + COALESCE(thumbnail_length, 0)) FROM pack_media",
+        "SELECT MAX(\"offset\" + length + COALESCE(thumbnail_length, 0)) FROM media",
         [],
         |row| row.get(0),
     )?;

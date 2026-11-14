@@ -99,8 +99,8 @@ proptest! {
                         // `add_staged_file` stages outside the undo history, so the history alone
                         // can say a pack with new files is saved (undoing a deletion back to the
                         // saved state, say). Real imports are history entries.
-                        pack.mark_unsaved().await.unwrap();
-                        pack.save(|_, _| {}).await.unwrap();
+                        pack.mark_unsaved();
+                        pack.save().await.unwrap();
                         check(&pack, &pack_path, &model).await?;
                         if then_compact {
                             // A compaction moves media but changes nothing a reader sees.
@@ -113,8 +113,8 @@ proptest! {
 
             // The sequence doesn't necessarily end with a save, so finish with a save and a
             // compaction.
-            pack.mark_unsaved().await.unwrap();
-            pack.save(|_, _| {}).await.unwrap();
+            pack.mark_unsaved();
+            pack.save().await.unwrap();
             check(&pack, &pack_path, &model).await?;
             pack.compact(CompactWhen::Always, |_, _| {}).await.unwrap();
             check(&pack, &pack_path, &model).await?;

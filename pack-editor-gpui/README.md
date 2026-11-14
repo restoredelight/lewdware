@@ -17,7 +17,7 @@ Never enable zbus's `tokio` feature anywhere in the workspace; see `config-gpui/
 | Path | What it is |
 | --- | --- |
 | `src/main.rs` | Logging, sidecar binary paths, shortcuts, the window. |
-| `src/app.rs` | The root view: start screen (new, open, recent packs) and the lifecycle -- open, save, save as, close, the unsaved-changes dialog. Actions `Undo`, `Redo`, `Save`, `SaveAs`, `ClosePack`. |
+| `src/app.rs` | The root view: start screen (new, open, recent packs) and the lifecycle -- open, autosave, a draft's first save, save as, close (committing first, or asking what to do with a draft). Actions `Undo`, `Redo`, `Save`, `SaveAs`, `ClosePack`. |
 | `src/editor.rs` | `Editor`: one open pack's `Session` as a gpui entity. Emits `EditorEvent::Changed(Changes)`. |
 | `src/shell.rs` | The open pack's window: toolbar, sidebar, and switching between views. |
 | `src/views/` | The views, one module per track (below). |
@@ -77,7 +77,8 @@ Every view is ported. Each track's report (what works, how it was checked, what'
 [content](notes/content.md), [timeline](notes/timeline.md).
 
 - **Shell and lifecycle:** start screen, recent packs, new/open/recover a draft, the Edgeware
-  importer, save, save as, discard changes, close with the unsaved-changes dialog, undo/redo,
+  importer, autosave (Ctrl+S commits at once), save as, close (a draft asks to save, keep or
+  delete it), undo/redo,
   importing files and folders (menu, Ctrl+I, drag and drop) with progress and Stop, the window
   title, and the Metadata and Modes views.
 - **Media library:** a virtualised thumbnail grid (smooth at 10,000 files, bounded thumbnail

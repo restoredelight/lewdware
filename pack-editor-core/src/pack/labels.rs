@@ -268,10 +268,10 @@ impl MediaPack {
     pub async fn rename_tag(&self, from: String, to: String) -> Result<()> {
         reject_managed_tag(&from)?;
         reject_managed_tag(&to)?;
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| ops::rename_tag(&conn, &from, &to))
             .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     /// Folds one tag into another, everywhere it appears -- on media and throughout the behaviour
@@ -283,10 +283,10 @@ impl MediaPack {
     pub async fn merge_tag(&self, from: String, to: String) -> Result<()> {
         reject_managed_tag(&from)?;
         reject_managed_tag(&to)?;
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| ops::merge_tag(&conn, &from, &to))
             .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     /// Deletes a tag from the pack entirely.
@@ -295,14 +295,13 @@ impl MediaPack {
     /// media associations and every mention in the behaviour document go with the row. This used
     /// to be three statements and a document rewrite.
     pub async fn delete_tag(&self, tag: String) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| ops::delete_tag(&conn, &tag))
             .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn get_tags(&self, id: u64) -> Result<Vec<String>> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT tags.name FROM media_tags LEFT JOIN tags ON media_tags.tag_id = tags.id WHERE media_tags.media_id = ?",
@@ -315,7 +314,6 @@ impl MediaPack {
 
     pub async fn add_tag(&self, id: u64, tag: String) -> Result<()> {
         reject_managed_tag(&tag)?;
-        let _handle = self.saving.read().await;
         self.db_execute(move |connection| {
             history::record(&connection, "Add media tag", 0, &[id], |tx| {
                 let tag_id: u64 =
@@ -330,12 +328,12 @@ impl MediaPack {
             })
         })
         .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn create_and_add_tag(&self, id: u64, tag: String) -> Result<()> {
         reject_managed_tag(&tag)?;
-        let _handle = self.saving.read().await;
         self.db_execute(move |connection| {
             history::record(&connection, "Create and add media tag", 0, &[id], |tx| {
                 let tag_id: u64 = tx.query_row(
@@ -351,7 +349,8 @@ impl MediaPack {
             })
         })
         .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     /// Bulk get-or-create + associate, for a caller (the Edgeware importer) that already knows a
@@ -361,7 +360,6 @@ impl MediaPack {
         if tags.is_empty() {
             return Ok(());
         }
-        let _handle = self.saving.read().await;
         self.db_execute(move |mut conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for tag in &tags {
@@ -379,7 +377,8 @@ impl MediaPack {
             Ok(())
         })
         .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     /// Bulk get-or-create + associate, for a caller (media import, and the Edgeware importer's
@@ -390,7 +389,6 @@ impl MediaPack {
         if artists.is_empty() {
             return Ok(());
         }
-        let _handle = self.saving.read().await;
         self.db_execute(move |mut conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for artist in &artists {
@@ -412,11 +410,11 @@ impl MediaPack {
             Ok(())
         })
         .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn remove_tag(&self, id: u64, tag: String) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |connection| {
             history::record(&connection, "Remove media tag", 0, &[id], |tx| {
                 tx.execute(
@@ -427,7 +425,8 @@ impl MediaPack {
             })
         })
         .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn add_tag_to_files(&self, ids: Vec<u64>, tag: String) -> Result<()> {
@@ -435,24 +434,23 @@ impl MediaPack {
         if ids.is_empty() {
             return Ok(());
         }
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| ops::add_tag_to_files(&conn, &ids, &tag))
             .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn remove_tag_from_files(&self, ids: Vec<u64>, tag: String) -> Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| ops::remove_tag_from_files(&conn, &ids, &tag))
             .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn get_artists(&self, id: u64) -> Result<Vec<String>> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT artists.name FROM media_artists LEFT JOIN artists ON media_artists.artist_id = artists.id WHERE media_artists.media_id = ?",
@@ -464,7 +462,6 @@ impl MediaPack {
     }
 
     pub async fn add_artist(&self, id: u64, artist: String) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |connection| {
             history::record(&connection, "Add media artist", 0, &[id], |tx| {
                 let artist_id: u64 = tx.query_row(
@@ -480,11 +477,11 @@ impl MediaPack {
             })
         })
         .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn create_and_add_artist(&self, id: u64, artist: String) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |connection| {
             history::record(&connection, "Create and add media artist", 0, &[id], |tx| {
                 let artist_id: u64 = tx.query_row(
@@ -500,11 +497,11 @@ impl MediaPack {
             })
         })
         .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn remove_artist(&self, id: u64, artist: String) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |connection| {
             history::record(&connection, "Remove media artist", 0, &[id], |tx| {
                 tx.execute(
@@ -515,11 +512,11 @@ impl MediaPack {
             })
         })
         .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn get_all_artists(&self) -> Result<Vec<String>> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| {
             let mut stmt = conn.prepare("SELECT name FROM artists")?;
             let rows = stmt.query_map([], |row| row.get::<_, String>("name"))?;
@@ -548,44 +545,44 @@ impl MediaPack {
     }
 
     pub async fn rename_artist(&self, from: String, to: String) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| ops::rename_artist(&conn, &from, &to))
             .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn merge_artist(&self, from: String, to: String) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| ops::merge_artist(&conn, &from, &to))
             .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn delete_artist(&self, artist: String) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| ops::delete_artist(&conn, &artist))
             .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn add_artist_to_files(&self, ids: Vec<u64>, artist: String) -> Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| ops::add_artist_to_files(&conn, &ids, &artist))
             .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn remove_artist_from_files(&self, ids: Vec<u64>, artist: String) -> Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| ops::remove_artist_from_files(&conn, &ids, &artist))
             .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 }
 

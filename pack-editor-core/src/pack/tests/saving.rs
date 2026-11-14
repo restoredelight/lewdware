@@ -27,11 +27,11 @@ async fn draft_lock_blocks_concurrent_recovery_and_normal_close_preserves_the_dr
 
     assert!(MediaPack::recover_unsaved(data.path(), id).await.is_err());
     assert!(MediaPack::remove_recoverable_draft(data.path(), id).is_err());
-    assert!(dir.join("UNSAVED").is_file());
+    assert!(dir.join("index.db").is_file());
 
     pack.close().await;
     drop(pack);
-    assert!(dir.join("UNSAVED").is_file());
+    assert!(dir.join("index.db").is_file());
     assert!(!lock_path.exists());
 
     let recovered = MediaPack::recover_unsaved(data.path(), id).await.unwrap();
@@ -65,65 +65,6 @@ async fn destinationless_pack_uses_its_generated_id_on_first_save() {
 }
 
 #[tokio::test]
-async fn reopening_reconciles_a_generation_committed_before_the_working_db() {
-    let output = tempdir().unwrap();
-    let data = tempdir().unwrap();
-    let path = output.path().join("generation-recovery.lwpack");
-    let pack = new_test_pack(&path, data.path(), "Generation recovery").await;
-    let bytes = b"generation recovery bytes";
-    let id = insert_staged_audio(&pack, bytes).await;
-    pack.save(|_, _| {}).await.unwrap();
-    pack.set_metadata(&Metadata {
-        name: "Unsaved metadata".into(),
-        ..Default::default()
-    })
-    .await
-    .unwrap();
-    pack.db_execute(move |conn| {
-        conn.execute(
-            "UPDATE pack_media SET generation_id = 'stale', \"offset\" = 999999 WHERE media_id = ?",
-            [id],
-        )?;
-        conn.execute(
-            "UPDATE editor_state SET archive_generation = 'stale' WHERE singleton = 1",
-            [],
-        )?;
-        Ok(())
-    })
-    .await
-    .unwrap();
-    pack.close().await;
-    drop(pack);
-
-    let reopened = MediaPack::open(path, data.path()).await.unwrap();
-    assert_eq!(reopened.name(), "Unsaved metadata");
-    assert_eq!(
-        reopened
-            .get_view()
-            .unwrap()
-            .get_file_data(id)
-            .await
-            .unwrap()
-            .0,
-        bytes
-    );
-    let generation: (String, String) = reopened
-        .db_execute(move |conn| {
-            conn.query_row(
-                "SELECT p.generation_id, e.archive_generation FROM pack_media p
-                 CROSS JOIN editor_state e WHERE p.media_id = ? AND e.singleton = 1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(Into::into)
-        })
-        .await
-        .unwrap();
-    assert_eq!(generation.0, generation.1);
-    assert_ne!(generation.0, "stale");
-}
-
-#[tokio::test]
 async fn destinationless_pack_can_be_recovered_from_its_working_directory() {
     let data = tempdir().unwrap();
     let pack = MediaPack::new_unsaved(data.path(), "Crash draft")
@@ -137,7 +78,7 @@ async fn destinationless_pack_can_be_recovered_from_its_working_directory() {
     assert_eq!(recovered.name(), "Crash draft");
     assert_eq!(recovered.id(), id);
     assert!(recovered.path().is_none());
-    assert!(!recovered.is_saved().await);
+    assert!(!recovered.is_saved());
 }
 
 #[tokio::test]
@@ -147,13 +88,13 @@ async fn save_and_reopen_preserves_metadata() {
     let pack_path = tmp.path().join("test.lwpack");
 
     let pack = new_test_pack(&pack_path, data_dir.path(), "My Pack").await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     pack.close().await;
     drop(pack);
 
     let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
     assert_eq!(pack2.name(), "My Pack");
-    assert!(pack2.is_saved().await);
+    assert!(pack2.is_saved());
 }
 
 #[tokio::test]
@@ -201,7 +142,7 @@ async fn save_paused_after_export(
     );
     let save = tokio::spawn({
         let pack = pack.clone();
-        async move { pack.save(|_, _| {}).await }
+        async move { pack.save().await }
     });
     tokio::task::spawn_blocking(move || exported_rx.recv().unwrap())
         .await
@@ -231,11 +172,7 @@ async fn an_edit_after_the_export_stays_out_of_that_commit_and_dirty() {
     insert_staged_audio(&pack, &vec![7; 2 * 1024 * 1024]).await;
 
     edit_after_export(&pack, &pack_path, || async {
-        // Never refused: a save holds nothing an edit needs.
-        drop(
-            pack.try_edit_guard()
-                .expect("an edit during a save is refused"),
-        );
+        // Never refused or held up: a save holds nothing an edit needs.
         pack.set_metadata(&Metadata {
             name: "Edited while saving".into(),
             ..Default::default()
@@ -246,7 +183,7 @@ async fn an_edit_after_the_export_stays_out_of_that_commit_and_dirty() {
     .await;
 
     assert!(
-        !pack.is_saved().await,
+        !pack.is_saved(),
         "an edit after the export must remain dirty"
     );
     assert_eq!(pack.name(), "Edited while saving");
@@ -257,8 +194,8 @@ async fn an_edit_after_the_export_stays_out_of_that_commit_and_dirty() {
     assert_eq!(Metadata::read(&connection).unwrap().name, "Before snapshot");
 
     // The next save commits it.
-    pack.save(|_, _| {}).await.unwrap();
-    assert!(pack.is_saved().await);
+    pack.save().await.unwrap();
+    assert!(pack.is_saved());
     assert_eq!(engine_view(&pack_path).unwrap().1.len(), 1);
     let (_, db_buf) = read_index(fs::File::open(&pack_path).unwrap()).unwrap();
     std::fs::write(db_file.path(), db_buf).unwrap();
@@ -279,20 +216,20 @@ async fn a_file_imported_after_the_export_waits_for_the_next_save() {
     let mut late = None;
     edit_after_export(&pack, &pack_path, || async {
         late = Some(insert_staged_audio(&pack, &[2; 7000]).await);
-        pack.mark_unsaved().await.unwrap();
+        pack.mark_unsaved();
     })
     .await;
     let late = late.unwrap();
 
     // Committed without it. Its bytes went in before the index, and clearing the save's
     // garbage left them alone: the working copy still has them.
-    assert!(!pack.is_saved().await);
+    assert!(!pack.is_saved());
     let (header, committed) = engine_view(&pack_path).unwrap();
     assert_eq!(committed.keys().copied().collect::<Vec<_>>(), vec![first]);
     let offset: u64 = pack
         .db_execute(move |conn| {
             Ok(conn.query_row(
-                "SELECT \"offset\" FROM pack_media WHERE media_id = ?",
+                "SELECT \"offset\" FROM media WHERE id = ?",
                 [late],
                 |row| row.get(0),
             )?)
@@ -303,42 +240,11 @@ async fn a_file_imported_after_the_export_waits_for_the_next_save() {
     let view = pack.get_view().unwrap();
     assert_eq!(view.get_file_data(late).await.unwrap().0, vec![2; 7000]);
 
-    pack.save(|_, _| {}).await.unwrap();
-    assert!(pack.is_saved().await);
+    pack.save().await.unwrap();
+    assert!(pack.is_saved());
     let committed = engine_view(&pack_path).unwrap().1;
     assert_eq!(committed[&first], vec![1; 5000]);
     assert_eq!(committed[&late], vec![2; 7000]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn discard_waits_for_an_in_flight_generation_save() {
-    let tmp = tempdir().unwrap();
-    let data_dir = tempdir().unwrap();
-    let pack_path = tmp.path().join("discard-save-race.lwpack");
-    let pack = Arc::new(new_test_pack(&pack_path, data_dir.path(), "Discard race").await);
-    insert_staged_audio(&pack, b"initial").await;
-    pack.save(|_, _| {}).await.unwrap();
-    insert_staged_audio(&pack, &vec![3; 4 * 1024 * 1024]).await;
-    pack.mark_unsaved().await.unwrap();
-
-    let (save, release) = save_paused_after_export(&pack, &pack_path).await;
-    let discard = tokio::spawn({
-        let pack = pack.clone();
-        async move { pack.discard_changes().await.unwrap() }
-    });
-    tokio::task::yield_now().await;
-    release.send(()).unwrap();
-    save.await.unwrap().unwrap();
-    discard.await.unwrap();
-
-    assert!(pack.is_saved().await);
-    for file in pack.get_files().await.unwrap() {
-        pack.get_view()
-            .unwrap()
-            .get_file_data(file.id)
-            .await
-            .unwrap();
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -371,7 +277,7 @@ async fn removing_media_during_save_keeps_undo_bytes_alive() {
     })
     .await;
 
-    assert!(!pack.is_saved().await);
+    assert!(!pack.is_saved());
     pack.undo().await.unwrap();
     let (restored, _) = pack
         .get_view()
@@ -391,9 +297,9 @@ async fn a_compaction_does_not_block_archive_previews_while_copying() {
     let first = insert_staged_audio(&pack, &[1; 1024]).await;
     let second_bytes = vec![2; 2 * 1024 * 1024];
     let second = insert_staged_audio(&pack, &second_bytes).await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     pack.remove_files(vec![first]).await.unwrap();
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
 
     let view = pack.get_view().unwrap();
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
@@ -447,9 +353,9 @@ async fn a_compaction_writes_only_live_media_contiguously_in_order() {
     for content in &contents {
         ids.push(insert_staged_audio(&pack, content).await);
     }
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     pack.remove_files(vec![ids[1], ids[4]]).await.unwrap();
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     // Otherwise undo could bring the deleted files back, and the compaction would keep them.
     drop_history(&pack).await;
     compact(&pack).await;
@@ -496,7 +402,7 @@ async fn file_content_survives_save_and_reopen() {
 
     let pack = new_test_pack(&pack_path, data_dir.path(), "Test").await;
     let file_id = insert_staged_audio(&pack, content).await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     pack.close().await;
     drop(pack);
 
@@ -519,13 +425,13 @@ async fn unsaved_recovery_reads_metadata_from_the_working_database() {
     })
     .await
     .unwrap();
-    // Drop without calling save() — UNSAVED marker remains and dir is not cleaned up.
+    // Drop without calling save(): the working copy has work to commit, so it stays.
     pack.close().await;
     drop(pack);
 
     let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
     assert_eq!(pack2.name(), "Modified Name");
-    assert!(!pack2.is_saved().await);
+    assert!(!pack2.is_saved());
 }
 
 #[tokio::test]
@@ -536,7 +442,7 @@ async fn unsaved_recovery_tolerates_an_interrupted_in_place_archive_tail() {
     let pack = new_test_pack(&pack_path, data_dir.path(), "Interrupted in place").await;
     let bytes = b"media remains before the damaged database tail";
     let media_id = insert_staged_audio(&pack, bytes).await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     pack.set_pack_data("unsaved", vec![1]).await.unwrap();
 
     let index_offset = pack.header.read().unwrap().index_offset;
@@ -550,7 +456,7 @@ async fn unsaved_recovery_tolerates_an_interrupted_in_place_archive_tail() {
     drop(pack);
 
     let reopened = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
-    assert!(!reopened.is_saved().await);
+    assert!(!reopened.is_saved());
     assert_eq!(
         reopened
             .get_view()
@@ -571,7 +477,7 @@ async fn unsaved_recovery_tolerates_a_readable_but_corrupt_archive_index() {
     let pack = new_test_pack(&pack_path, data_dir.path(), "Corrupt in-place index").await;
     let bytes = b"media remains valid before the overwritten database";
     let media_id = insert_staged_audio(&pack, bytes).await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     pack.set_pack_data("unsaved", vec![1]).await.unwrap();
 
     let (index_offset, index_length) = {
@@ -588,7 +494,7 @@ async fn unsaved_recovery_tolerates_a_readable_but_corrupt_archive_index() {
     drop(pack);
 
     let reopened = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
-    assert!(!reopened.is_saved().await);
+    assert!(!reopened.is_saved());
     assert_eq!(
         reopened
             .get_view()
@@ -608,7 +514,7 @@ async fn metadata_needs_no_separate_recovery_file() {
     let pack_path = tmp.path().join("test.lwpack");
 
     let pack = new_test_pack(&pack_path, data_dir.path(), "Original Name").await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     pack.set_metadata(&Metadata {
         name: "Modified Name".to_string(),
         ..Default::default()
@@ -621,7 +527,7 @@ async fn metadata_needs_no_separate_recovery_file() {
 
     let recovered = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
     assert_eq!(recovered.name(), "Modified Name");
-    assert!(!recovered.is_saved().await);
+    assert!(!recovered.is_saved());
 }
 
 #[tokio::test]
@@ -658,7 +564,7 @@ async fn all_files_survive_multi_file_save_and_reopen() {
     for payload in payloads {
         ids.push(insert_staged_audio(&pack, payload).await);
     }
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     pack.close().await;
     drop(pack);
 
@@ -693,7 +599,7 @@ async fn deleting_files_then_resaving_preserves_surviving_content() {
     }
 
     // First save: embeds everything contiguously, no gaps yet.
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
 
     // Delete a scattered subset (near the start, middle, and end) so the
     // writer has to shift several contiguous runs by different amounts.
@@ -703,7 +609,7 @@ async fn deleting_files_then_resaving_preserves_surviving_content() {
 
     // The save appends; the compaction after it leaves no gaps (with history gone, so it has
     // no deleted media to keep for undo).
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     drop_history(&pack).await;
     compact(&pack).await;
     let expected_index_offset = HEADER_SIZE as u64
@@ -758,7 +664,7 @@ async fn many_new_files_survive_sequential_first_save() {
         ids.push(insert_staged_audio(&pack, content).await);
     }
 
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     pack.close().await;
     drop(pack);
 
@@ -790,7 +696,7 @@ async fn stress_large_pack_resave_does_not_hang() {
         ids.push(insert_staged_audio(&pack, &content).await);
     }
 
-    tokio::time::timeout(std::time::Duration::from_secs(30), pack.save(|_, _| {}))
+    tokio::time::timeout(std::time::Duration::from_secs(30), pack.save())
         .await
         .expect("first save timed out (hang)")
         .unwrap();
@@ -800,7 +706,7 @@ async fn stress_large_pack_resave_does_not_hang() {
     let deleted: Vec<u64> = (0..n).step_by(7).map(|i| ids[i]).collect();
     pack.remove_files(deleted).await.unwrap();
 
-    tokio::time::timeout(std::time::Duration::from_secs(30), pack.save(|_, _| {}))
+    tokio::time::timeout(std::time::Duration::from_secs(30), pack.save())
         .await
         .expect("second save timed out (hang)")
         .unwrap();
@@ -828,7 +734,7 @@ async fn stress_repeated_cycles_with_larger_files_does_not_hang() {
     }
 
     for cycle in 0..5 {
-        tokio::time::timeout(std::time::Duration::from_secs(60), pack.save(|_, _| {}))
+        tokio::time::timeout(std::time::Duration::from_secs(60), pack.save())
             .await
             .unwrap_or_else(|_| panic!("save timed out (hang) on cycle {cycle}"))
             .unwrap();
@@ -878,12 +784,7 @@ async fn an_imported_file_survives_pack_drop_and_leftovers_are_swept_on_reopen()
         "the encoded copy goes into the pack"
     );
 
-    // The loose-media folder of an earlier build, and an upload that stopped half-way.
-    let legacy_media = pack.dir.join("media");
-    tokio::fs::create_dir(&legacy_media).await.unwrap();
-    tokio::fs::write(legacy_media.join("orphan.opus"), b"orphan")
-        .await
-        .unwrap();
+    // An upload that stopped half-way.
     let abandoned_staging = pack.dir.join("pack-editor-upload-abandoned");
     tokio::fs::create_dir(&abandoned_staging).await.unwrap();
     tokio::fs::write(abandoned_staging.join("partial.opus"), b"partial")
@@ -893,7 +794,6 @@ async fn an_imported_file_survives_pack_drop_and_leftovers_are_swept_on_reopen()
     drop(pack);
 
     let reopened = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
-    assert!(!legacy_media.exists());
     assert!(!abandoned_staging.exists());
     assert_eq!(reopened.get_files().await.unwrap()[0].id, media.id);
     assert_eq!(
@@ -906,4 +806,35 @@ async fn an_imported_file_survives_pack_drop_and_leftovers_are_swept_on_reopen()
             .0,
         b"referenced"
     );
+}
+
+/// Save As writes the working copy as it is, unsaved edits and all, into a fresh pack with only
+/// its live media, back to back. The pack it was opened from stays at its last commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn save_as_writes_the_live_media_back_to_back_and_leaves_the_original() {
+    let tmp = tempdir().unwrap();
+    let data_dir = tempdir().unwrap();
+    let path = tmp.path().join("original.lwpack");
+    let copy = tmp.path().join("copy.lwpack");
+    let pack = new_test_pack(&path, data_dir.path(), "Original").await;
+    let a = insert_staged_audio(&pack, &[0xa; 3000]).await;
+    let b = insert_staged_audio(&pack, &[0xb; 5000]).await;
+    pack.save().await.unwrap();
+    let original = engine_view(&path).unwrap();
+    // Unsaved: B deleted (undo could still bring it back), C imported.
+    pack.remove_files(vec![b]).await.unwrap();
+    let c = insert_staged_audio(&pack, &[0xc; 2000]).await;
+
+    let saved_as = pack.save_as(&copy, |_, _| {}).await.unwrap().unwrap();
+    pack.close_and_discard().await;
+
+    let (header, media) = engine_view(&copy).unwrap();
+    assert_eq!(media.keys().copied().collect::<Vec<_>>(), vec![a, c]);
+    assert_eq!(media[&a], vec![0xa; 3000]);
+    assert_eq!(media[&c], vec![0xc; 2000]);
+    assert_eq!(header.index_offset, HEADER_SIZE as u64 + 3000 + 2000);
+    assert_eq!(fs::metadata(&copy).unwrap().len(), header.index_end());
+    assert_eq!(engine_view(&path).unwrap(), original);
+    assert!(saved_as.is_saved());
+    saved_as.close().await;
 }

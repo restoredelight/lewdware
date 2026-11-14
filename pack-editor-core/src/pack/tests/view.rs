@@ -32,11 +32,11 @@ async fn native_preview_range_pins_unsaved_and_saved_bytes_across_saves() {
     let mut read = vec![0; length as usize];
     unsaved.read_exact(&mut read).unwrap();
     assert_eq!(read, bytes);
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     let (mut archived, offset, length) = open().await;
     assert_eq!(offset, 64, "a save doesn't move it");
     insert_staged_audio(&pack, b"another file forces a new save generation").await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     archived.seek(SeekFrom::Start(offset)).unwrap();
     read.resize(length as usize, 0);
     archived.read_exact(&mut read).unwrap();

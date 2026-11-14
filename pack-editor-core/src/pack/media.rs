@@ -7,7 +7,7 @@ use super::*;
 
 use std::{io, path::Path};
 
-use crate::history;
+use crate::{editor_db, history};
 use anyhow::{anyhow, Result};
 use rusqlite::{named_params, params, OptionalExtension, TransactionBehavior};
 use shared::behaviour::editor as behaviour_editor;
@@ -45,7 +45,6 @@ impl MediaPack {
     }
 
     pub async fn begin_media_import(&self) -> Result<i64> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |connection| history::begin_media_import(&connection))
             .await
     }
@@ -55,7 +54,6 @@ impl MediaPack {
         history_id: i64,
         label: Option<String>,
     ) -> Result<history::Status> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |connection| {
             history::finish_media_import(&connection, history_id, label.as_deref())
         })
@@ -74,7 +72,6 @@ impl MediaPack {
         hash: blake3::Hash,
         history_id: Option<i64>,
     ) -> Result<Option<AddOutcome>> {
-        let handle = self.saving.read().await;
         self.note_appended();
         // On a blocking thread from start to finish, so cancelling the upload can't stop it
         // between recording the file and moving the tail past it.
@@ -98,8 +95,7 @@ impl MediaPack {
         let id = match add_result {
             AddFileResult::Inserted(id) => id,
             AddFileResult::Restored(id) => {
-                self.mark_unsaved_now()?;
-                drop(handle);
+                self.mark_unsaved();
                 return self
                     .get_files()
                     .await?
@@ -109,7 +105,6 @@ impl MediaPack {
                     .ok_or_else(|| anyhow!("restored media {id} is not active"));
             }
             AddFileResult::Duplicate(existing) => {
-                drop(handle);
                 // The bytes are already here under some other name. A bulk import treats that as
                 // a skip, but a media slot needs to know *which* file it was so it can point at
                 // it -- "add to the slot" and "the pack already has this" are the same answer.
@@ -121,9 +116,9 @@ impl MediaPack {
                     .map(AddOutcome::Duplicate));
             }
         };
-        // Do this synchronously immediately after the database commit. Upload cancellation can
-        // drop the async task at its next await; the recovery marker must already exist by then.
-        self.mark_unsaved_now()?;
+        // Before the next await: cancelling the upload can drop this task there, and the file is
+        // in the working copy already.
+        self.mark_unsaved();
         if !encoded_file.artists.is_empty() {
             self.add_artists(id, encoded_file.artists.clone()).await?;
         }
@@ -241,18 +236,9 @@ impl Adding {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let existing: Option<(u64, bool, u64)> = tx
             .query_row(
-                "SELECT m.id, m.deleted, COALESCE(p.length, 0) AS existing_size
-                 FROM media m
-                 LEFT JOIN pack_media p ON p.media_id = m.id
-                 WHERE m.hash = ?",
+                "SELECT id, deleted, length FROM media WHERE hash = ?",
                 [hash_bytes],
-                |row| {
-                    Ok((
-                        row.get("id")?,
-                        row.get("deleted")?,
-                        row.get("existing_size")?,
-                    ))
-                },
+                |row| Ok((row.get("id")?, row.get("deleted")?, row.get("length")?)),
             )
             .optional()?;
         if let Some((id, deleted, existing_size)) = existing {
@@ -261,8 +247,11 @@ impl Adding {
                 return Ok(Some(AddFileResult::Duplicate(id)));
             }
             tx.execute("UPDATE media SET deleted = FALSE WHERE id = ?", [id])?;
-            if let Some(history_id) = self.history_id {
-                history::add_imported_media(&tx, history_id, id, existing_size)?;
+            match self.history_id {
+                Some(history_id) => {
+                    history::add_imported_media(&tx, history_id, id, existing_size)?
+                }
+                None => editor_db::new_state(&tx)?,
             }
             tx.commit()?;
             return Ok(Some(AddFileResult::Restored(id)));
@@ -272,9 +261,9 @@ impl Adding {
         };
         let id = tx.query_row(
             "INSERT INTO media (file_name, file_type, width, height, transparent, duration, audio,
-                                hash, source_url)
+                                hash, source_url, \"offset\", length, thumbnail_length)
              VALUES (:file_name, :file_type, :width, :height, :transparent, :duration, :audio,
-                     :hash, :source_url) RETURNING id",
+                     :hash, :source_url, :offset, :length, :thumbnail_length) RETURNING id",
             named_params! {
                 ":file_name": file_name,
                 ":file_type": file_type.as_str(),
@@ -285,17 +274,15 @@ impl Adding {
                 ":audio": audio,
                 ":hash": hash_bytes,
                 ":source_url": self.source_url,
+                ":offset": offset,
+                ":length": size,
+                ":thumbnail_length": thumbnail_length,
             },
             |row| row.get::<_, u64>("id"),
         )?;
-        tx.execute(
-            "INSERT INTO pack_media(media_id, generation_id, \"offset\", length, thumbnail_length)
-             SELECT ?, COALESCE(archive_generation, ''), ?, ?, ?
-             FROM editor_state WHERE singleton = 1",
-            params![id, offset, size, thumbnail_length],
-        )?;
-        if let Some(history_id) = self.history_id {
-            history::add_imported_media(&tx, history_id, id, size)?;
+        match self.history_id {
+            Some(history_id) => history::add_imported_media(&tx, history_id, id, size)?,
+            None => editor_db::new_state(&tx)?,
         }
         tx.commit()?;
         Ok(Some(AddFileResult::Inserted(id)))
@@ -330,21 +317,36 @@ impl Adding {
     }
 }
 
+/// A media file's row, less its place in the pack, for [`MediaPack::append_raw_media`].
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct RawMedia {
+    pub file_name: String,
+    /// `image`, `video` or `audio`.
+    pub file_type: String,
+    pub width: Option<u64>,
+    pub height: Option<u64>,
+    pub transparent: Option<bool>,
+    pub duration: Option<f64>,
+    pub audio: Option<bool>,
+    pub hash: Vec<u8>,
+}
+
 impl MediaPack {
-    /// Appends `content` at the tail of the pack as the bytes of media `id`, which already has a
-    /// row but no place in the pack, and `thumbnail` after it, the way an import does. For tests
-    /// and the seeding examples, which make media rows directly rather than encode files.
+    /// Appends `content` at the tail of the pack, and `thumbnail` after it, and records them as a
+    /// new media file described by `media`, the way an import does. Returns its id. For tests and
+    /// the seeding examples, which make media directly rather than encode files. Not undoable.
     #[doc(hidden)]
     pub async fn append_raw_media(
         &self,
-        id: u64,
+        media: RawMedia,
         content: Vec<u8>,
         thumbnail: Option<Vec<u8>>,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         self.note_appended();
         let (pool, pack, tail) = (self.db_pool.clone(), self.file.clone(), self.tail.clone());
         self.cancel_compaction();
-        spawn_blocking(move || -> Result<()> {
+        let id = spawn_blocking(move || -> Result<u64> {
             use std::io::{Seek, SeekFrom, Write};
             let mut tail = tail.blocking_lock_owned();
             let offset = *tail;
@@ -356,16 +358,35 @@ impl MediaPack {
             }
             output.sync_data()?;
             let thumbnail_length = thumbnail.as_ref().map(|bytes| bytes.len() as u64);
-            pool.get()?.execute(
-                "INSERT INTO pack_media(media_id, generation_id, \"offset\", length, thumbnail_length)
-                 SELECT ?, COALESCE(archive_generation, ''), ?, ?, ?
-                 FROM editor_state WHERE singleton = 1",
-                params![id, offset, content.len() as u64, thumbnail_length],
+            let mut connection = pool.get()?;
+            let tx = connection.transaction()?;
+            let id = tx.query_row(
+                "INSERT INTO media (file_name, file_type, width, height, transparent, duration,
+                                    audio, hash, \"offset\", length, thumbnail_length)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                params![
+                    media.file_name,
+                    media.file_type,
+                    media.width,
+                    media.height,
+                    media.transparent,
+                    media.duration,
+                    media.audio,
+                    media.hash,
+                    offset,
+                    content.len() as u64,
+                    thumbnail_length,
+                ],
+                |row| row.get(0),
             )?;
+            editor_db::new_state(&tx)?;
+            tx.commit()?;
             *tail = offset + content.len() as u64 + thumbnail_length.unwrap_or(0);
-            Ok(())
+            Ok(id)
         })
-        .await?
+        .await??;
+        self.mark_unsaved();
+        Ok(id)
     }
 
     /// The thumbnails stored for `ids` (small WebPs made at import), read from the pack, where
@@ -406,10 +427,10 @@ impl MediaPack {
     }
 
     pub async fn remove_files(&self, ids: Vec<u64>) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| ops::library::remove_files(&conn, &ids))
             .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn history_status(&self) -> Result<history::Status> {
@@ -417,25 +438,23 @@ impl MediaPack {
     }
 
     pub async fn undo(&self) -> Result<history::Status> {
-        let _handle = self.saving.read().await;
         let status = self.db_execute(move |conn| history::undo(&conn)).await?;
         self.reload_metadata_from_db().await?;
         if status.at_saved_state {
-            self.mark_saved().await?;
+            self.mark_saved();
         } else {
-            self.mark_unsaved().await?;
+            self.mark_unsaved();
         }
         Ok(status)
     }
 
     pub async fn redo(&self) -> Result<history::Status> {
-        let _handle = self.saving.read().await;
         let status = self.db_execute(move |conn| history::redo(&conn)).await?;
         self.reload_metadata_from_db().await?;
         if status.at_saved_state {
-            self.mark_saved().await?;
+            self.mark_saved();
         } else {
-            self.mark_unsaved().await?;
+            self.mark_unsaved();
         }
         Ok(status)
     }
@@ -453,7 +472,6 @@ impl MediaPack {
         if ids.is_empty() {
             return Ok(());
         }
-        let _handle = self.saving.read().await;
         let db_ids = ids.clone();
         self.db_execute(move |mut conn| {
             let selected = media_id_array(&db_ids)?;
@@ -472,7 +490,6 @@ impl MediaPack {
     }
 
     pub async fn get_files(&self) -> Result<Vec<MediaFile>> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| read_files(&conn, None)).await
     }
 
@@ -480,7 +497,6 @@ impl MediaPack {
     /// half-dozen pickers this feeds (the Tags tab, `TagPicker`, the content-group pickers), so
     /// there is one place that decides what an author can see -- see `shared::tags`.
     pub async fn get_all_tags(&self) -> Result<Vec<String>> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| {
             let mut stmt = conn.prepare("SELECT name FROM tags")?;
             let rows = stmt.query_map([], |row| row.get::<_, String>("name"))?;
@@ -494,7 +510,6 @@ impl MediaPack {
     }
 
     pub async fn get_modes(&self) -> Result<Vec<(u64, Vec<u8>)>> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| {
             let mut stmt = conn.prepare("SELECT id, file FROM modes ORDER BY id")?;
             let rows = stmt.query_map([], |row| {
@@ -506,7 +521,6 @@ impl MediaPack {
     }
 
     pub async fn add_mode(&self, file: Vec<u8>) -> Result<u64> {
-        let _handle = self.saving.read().await;
         let storage_bytes = file.len() as u64;
         let id = self
             .db_execute(move |connection| {
@@ -520,12 +534,11 @@ impl MediaPack {
                 })
             })
             .await?;
-        self.mark_unsaved().await?;
+        self.mark_unsaved();
         Ok(id)
     }
 
     pub async fn remove_mode(&self, id: u64) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |connection| {
             let storage_bytes: u64 = connection.query_row(
                 "SELECT length(file) FROM modes WHERE id = ?",
@@ -544,14 +557,15 @@ impl MediaPack {
             )
         })
         .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     pub async fn set_source_url(&self, id: u64, url: Option<String>) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| ops::set_source_url(&conn, id, url.as_deref()))
             .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     /// The active file with these bytes, if the pack already has one. `check_hash`'s answer with
@@ -606,10 +620,9 @@ impl MediaPack {
     /// hand the document back for the front end to adopt -- the round trip that referencing by
     /// id exists to remove (`design/behaviour-storage.md`, step 1).
     pub async fn set_title(&self, id: u64, name: String) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |connection| ops::library::set_file_name(&connection, id, &name))
             .await?;
-        self.mark_unsaved().await?;
+        self.mark_unsaved();
         Ok(())
     }
 
@@ -625,7 +638,6 @@ impl MediaPack {
         media_id: u64,
         new_to_pack: bool,
     ) -> Result<Option<u64>> {
-        let _handle = self.saving.read().await;
         let (result, changed) = self
             .db_execute(move |conn| {
                 history::record_with_media_refs(&conn, slot_label(&slot), 0, |tx| {
@@ -638,7 +650,7 @@ impl MediaPack {
             })
             .await?;
         if changed {
-            self.mark_unsaved().await?;
+            self.mark_unsaved();
         }
         Ok(result)
     }
@@ -653,7 +665,6 @@ impl MediaPack {
         history_id: i64,
         new_to_pack: bool,
     ) -> Result<Option<u64>> {
-        let _handle = self.saving.read().await;
         let result = self
             .db_execute(move |conn| {
                 history::record_into_pending(&conn, history_id, |tx| {
@@ -668,7 +679,7 @@ impl MediaPack {
                 })
             })
             .await?;
-        self.mark_unsaved().await?;
+        self.mark_unsaved();
         Ok(result)
     }
 
@@ -683,7 +694,6 @@ impl MediaPack {
     ///
     /// Returns the id of the file it deleted, if any.
     pub async fn clear_media_slot(&self, slot: MediaSlot) -> Result<Option<u64>> {
-        let _handle = self.saving.read().await;
         let (result, changed) = self
             .db_execute(move |conn| {
                 history::record_with_media_refs(&conn, slot_label(&slot), 0, |tx| {
@@ -700,7 +710,7 @@ impl MediaPack {
             })
             .await?;
         if changed {
-            self.mark_unsaved().await?;
+            self.mark_unsaved();
         }
         Ok(result)
     }
@@ -711,7 +721,6 @@ impl MediaPack {
     /// also real content": the file stays the wallpaper and starts appearing in popups too. The
     /// same toggle keeps any other file out of popups without involving a slot at all.
     pub async fn set_shown_as_popup(&self, id: u64, shown: bool) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| {
             let label = if shown {
                 "Show media in popups"
@@ -732,7 +741,8 @@ impl MediaPack {
             })
         })
         .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     /// Moves audio between the mutually-exclusive background (unmarked) and popup roles.
@@ -740,10 +750,10 @@ impl MediaPack {
         if ids.is_empty() {
             return Ok(());
         }
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| ops::library::set_popup_audio(&conn, &ids, popup))
             .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 }
 
@@ -795,10 +805,8 @@ pub fn read_files(conn: &rusqlite::Connection, ids: Option<&[u64]>) -> Result<Ve
     };
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.file_type, m.file_name, m.width, m.height, m.transparent,
-                m.duration, m.audio, m.hash, p.length AS length,
-                m.source_url
+                m.duration, m.audio, m.hash, m.length, m.source_url
          FROM media m
-         LEFT JOIN pack_media p ON p.media_id = m.id
          WHERE m.deleted = FALSE AND {}",
         filter("m.id")
     ))?;
@@ -819,7 +827,7 @@ pub fn read_files(conn: &rusqlite::Connection, ids: Option<&[u64]>) -> Result<Ve
                 tags: vec![],
                 artists: vec![],
                 source_url: row.get("source_url")?,
-                size: row.get::<_, Option<u64>>("length")?.unwrap_or(0),
+                size: row.get("length")?,
                 popup_eligible: false,
                 explicit_only: false,
                 audio_role: None,

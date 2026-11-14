@@ -25,7 +25,7 @@ async fn main() -> Result<()> {
     let pack = MediaPack::new(path.clone(), &data_dir, "Stale draft pack").await?;
     pack.set_metadata_creator(Some("Saved".into()), "Creator".into())
         .await?;
-    pack.save(|_, _| {}).await?;
+    pack.save().await?;
     pack.close().await;
     drop(pack);
 
@@ -39,7 +39,7 @@ async fn main() -> Result<()> {
     other
         .set_metadata_creator(Some("Saved elsewhere".into()), "Creator".into())
         .await?;
-    other.save(|_, _| {}).await?;
+    other.save().await?;
     other.close().await;
     drop(other);
 

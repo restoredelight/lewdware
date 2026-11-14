@@ -1315,7 +1315,7 @@ async fn set_pack_data_round_trips_a_named_blob() {
         .await
         .unwrap();
     assert_eq!(blob, b"second");
-    assert!(!pack.is_saved().await);
+    assert!(!pack.is_saved());
 }
 
 /// Exercises the exact path the pack editor's `get_behaviour`/`set_behaviour` Tauri commands
@@ -1417,8 +1417,8 @@ async fn content_and_experience_behaviour_survives_save_and_reopen() {
     pack.replace_behaviour(behaviour.clone(), "Seed behaviour".to_string())
         .await
         .unwrap();
-    assert!(!pack.is_saved().await);
-    pack.save(|_, _| {}).await.unwrap();
+    assert!(!pack.is_saved());
+    pack.save().await.unwrap();
     pack.close().await;
     drop(pack);
 

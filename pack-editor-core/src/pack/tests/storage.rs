@@ -65,7 +65,7 @@ impl Scenario {
         let pack = new_test_pack(&path, data.path(), "Before").await;
         let a = insert_staged_audio(&pack, A).await;
         let b = insert_staged_audio(&pack, B).await;
-        pack.save(|_, _| {}).await.unwrap();
+        pack.save().await.unwrap();
 
         let c = insert_staged_audio(&pack, C).await;
         pack.remove_files(vec![b]).await.unwrap();
@@ -169,7 +169,7 @@ async fn crash_at(step: Step, expect: Expect) {
     });
     let error = scenario
         .pack
-        .save(|_, _| {})
+        .save()
         .await
         .expect_err("the failpoint stops the save");
     assert!(format!("{error:#}").contains("failpoint"), "{error:#}");
@@ -207,7 +207,7 @@ async fn crash_at(step: Step, expect: Expect) {
         .await
         .unwrap();
     assert_eq!(reopened.name(), "After", "{label}");
-    assert!(!reopened.is_saved().await, "{label}");
+    assert!(!reopened.is_saved(), "{label}");
     let view = reopened.get_view().unwrap();
     assert_eq!(
         view.get_file_data(scenario.a).await.unwrap().0,
@@ -219,7 +219,7 @@ async fn crash_at(step: Step, expect: Expect) {
         C,
         "{label}"
     );
-    reopened.save(|_, _| {}).await.unwrap();
+    reopened.save().await.unwrap();
     assert_eq!(
         engine_view(&crashed).unwrap().1,
         scenario.new_state(),
@@ -228,7 +228,7 @@ async fn crash_at(step: Step, expect: Expect) {
     reopened.close().await;
 
     // The failing process itself carries on.
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     assert_eq!(
         engine_view(&scenario.path).unwrap().1,
         scenario.new_state(),
@@ -247,7 +247,7 @@ async fn crash_at(step: Step, expect: Expect) {
 /// - before the rename, the process that hit the failure carries on and compacts again.
 async fn compaction_crash_at(step: Step, expect: Expect) {
     let scenario = Scenario::new().await;
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     scenario
         .pack
         .set_metadata_name("Draft".into(), "Rename".into())
@@ -293,7 +293,7 @@ async fn compaction_crash_at(step: Step, expect: Expect) {
         .await
         .unwrap();
     assert_eq!(reopened.name(), "Draft", "{label}");
-    assert!(!reopened.is_saved().await, "{label}");
+    assert!(!reopened.is_saved(), "{label}");
     let view = reopened.get_view().unwrap();
     assert_eq!(
         view.get_file_data(scenario.a).await.unwrap().0,
@@ -305,7 +305,7 @@ async fn compaction_crash_at(step: Step, expect: Expect) {
         C,
         "{label}"
     );
-    reopened.save(|_, _| {}).await.unwrap();
+    reopened.save().await.unwrap();
     assert_eq!(
         engine_view(&crashed).unwrap().1,
         scenario.new_state(),
@@ -323,7 +323,7 @@ async fn compaction_crash_at(step: Step, expect: Expect) {
             "{label}: compacting again in the same process"
         );
         assert!(
-            !scenario.pack.is_saved().await,
+            !scenario.pack.is_saved(),
             "{label}: the draft is still a draft"
         );
     }
@@ -351,7 +351,7 @@ async fn an_append_leaves_committed_media_where_it_was() {
     let committed_end = committed_end(&scenario.pack.header.read().unwrap());
     let len_before = file_len(&scenario.path);
 
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
 
     let after = offsets(&scenario.path);
     assert_eq!(after[&scenario.a], before[&scenario.a]);
@@ -372,7 +372,7 @@ async fn an_append_leaves_committed_media_where_it_was() {
 async fn undoing_a_deletion_after_an_append_reads_the_bytes_from_the_pack() {
     let scenario = Scenario::new().await;
     let b_offset = offsets(&scenario.path)[&scenario.b];
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
 
     // Undo the rename, then the deletion.
     scenario.pack.undo().await.unwrap();
@@ -380,7 +380,7 @@ async fn undoing_a_deletion_after_an_append_reads_the_bytes_from_the_pack() {
     let view = scenario.pack.get_view().unwrap();
     assert_eq!(view.get_file_data(scenario.b).await.unwrap().0, B);
 
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     assert_eq!(offsets(&scenario.path)[&scenario.b], b_offset);
     assert_eq!(engine_view(&scenario.path).unwrap().1[&scenario.b], B);
     scenario.pack.close().await;
@@ -391,7 +391,7 @@ async fn undoing_a_deletion_after_an_append_reads_the_bytes_from_the_pack() {
 #[tokio::test]
 async fn a_compaction_carries_deleted_media_that_undo_can_still_restore() {
     let scenario = Scenario::new().await;
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     compact(&scenario.pack).await;
     let header = engine_view(&scenario.path).unwrap().0;
     assert_eq!(
@@ -405,7 +405,7 @@ async fn a_compaction_carries_deleted_media_that_undo_can_still_restore() {
     scenario.pack.undo().await.unwrap();
     let view = scenario.pack.get_view().unwrap();
     assert_eq!(view.get_file_data(scenario.b).await.unwrap().0, B);
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     assert_eq!(engine_view(&scenario.path).unwrap().1[&scenario.b], B);
     scenario.pack.close().await;
 }
@@ -425,7 +425,7 @@ async fn a_reader_keeps_its_view_through_appends_and_a_compaction() {
         bytes
     };
 
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     assert_eq!(read_b(&mut reader), B, "after an append");
 
     compact(&scenario.pack).await;
@@ -450,12 +450,12 @@ async fn saves_append_and_idle_compaction_waits_for_enough_garbage() {
         ids.push(insert_staged_audio(&pack, &vec![value; SIZE]).await);
     }
     pack.set_pack_data("edit", vec![0]).await.unwrap();
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     let first = offsets(&path);
 
     // Garbage is now just the first index: not worth it.
     pack.set_pack_data("edit", vec![1]).await.unwrap();
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     assert_eq!(
         pack.compact(CompactWhen::Idle, |_, _| {}).await.unwrap(),
         Compacted::NotNeeded
@@ -465,7 +465,7 @@ async fn saves_append_and_idle_compaction_waits_for_enough_garbage() {
     // Half the media deleted: the save still appends. While undo can bring it back, it isn't
     // garbage; once history goes, idle compaction is worth it.
     pack.remove_files(vec![ids[0], ids[1]]).await.unwrap();
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     assert_eq!(
         pack.compact(CompactWhen::Idle, |_, _| {}).await.unwrap(),
         Compacted::NotNeeded
@@ -513,12 +513,12 @@ async fn idle_compaction_leaves_punched_garbage_for_close() {
         for value in 0..4u8 {
             ids.push(insert_staged_audio(&pack, &vec![value; SIZE]).await);
         }
-        pack.save(|_, _| {}).await.unwrap();
+        pack.save().await.unwrap();
         pack.remove_files(vec![ids[0], ids[1]]).await.unwrap();
         drop_history(&pack).await;
         // This commit clears the deleted media.
         pack.set_pack_data("edit", vec![1]).await.unwrap();
-        pack.save(|_, _| {}).await.unwrap();
+        pack.save().await.unwrap();
         let punched = pack.punched_before(u64::MAX);
         if zeros_only {
             assert_eq!(punched, 0);
@@ -556,7 +556,7 @@ async fn idle_compaction_leaves_punched_garbage_for_close() {
 #[tokio::test]
 async fn a_repaired_header_still_saves_by_appending() {
     let scenario = Scenario::new().await;
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     scenario
         .pack
         .set_metadata_name("Draft".into(), "Rename".into())
@@ -580,7 +580,7 @@ async fn a_repaired_header_still_saves_by_appending() {
 
     let reopened = MediaPack::open(path.clone(), data.path()).await.unwrap();
     let before = reopened.header.read().unwrap().clone();
-    reopened.save(|_, _| {}).await.unwrap();
+    reopened.save().await.unwrap();
     let header = reopened.header.read().unwrap().clone();
     assert_eq!(header.seq, before.seq + 1);
     assert!(header.index_offset >= before.index_end(), "appended");
@@ -594,7 +594,7 @@ async fn a_repaired_header_still_saves_by_appending() {
 #[tokio::test]
 async fn a_failed_compaction_leaves_the_pack_as_it_was() {
     let scenario = Scenario::new().await;
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     let before = fs::read(&scenario.path).unwrap();
     failpoints::arm_failing_with(&scenario.path, Step::MediaWritten, || {
         std::io::Error::from_raw_os_error(libc::ENOSPC)
@@ -621,7 +621,7 @@ async fn a_failed_compaction_leaves_the_pack_as_it_was() {
 #[tokio::test]
 async fn a_save_cancels_a_running_compaction() {
     let scenario = Scenario::new().await;
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     let before = fs::read(&scenario.path).unwrap();
     scenario
         .pack
@@ -648,7 +648,7 @@ async fn a_save_cancels_a_running_compaction() {
     let save = async {
         started_rx.await.unwrap();
         assert_eq!(fs::read(&scenario.path).unwrap(), before);
-        let save = scenario.pack.save(|_, _| {});
+        let save = scenario.pack.save();
         let release = async {
             // The save cancels the compaction before it waits for the lock.
             tokio::task::yield_now().await;
@@ -664,7 +664,7 @@ async fn a_save_cancels_a_running_compaction() {
     saved.unwrap();
     let (header, media) = engine_view(&scenario.path).unwrap();
     assert_eq!((header.seq, media), (3, scenario.new_state()));
-    assert!(scenario.pack.is_saved().await);
+    assert!(scenario.pack.is_saved());
     scenario.pack.close().await;
 }
 
@@ -674,7 +674,7 @@ async fn a_save_cancels_a_running_compaction() {
 async fn compaction_leaves_unsaved_edits_unsaved() {
     let scenario = Scenario::new().await;
     // Committed: A and C, with B and the first index as garbage. Draft: C deleted, renamed.
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     scenario.pack.remove_files(vec![scenario.c]).await.unwrap();
     scenario
         .pack
@@ -682,7 +682,7 @@ async fn compaction_leaves_unsaved_edits_unsaved() {
         .await
         .unwrap();
     compact(&scenario.pack).await;
-    assert!(!scenario.pack.is_saved().await);
+    assert!(!scenario.pack.is_saved());
     assert_eq!(scenario.pack.name(), "Draft");
     assert_eq!(engine_view(&scenario.path).unwrap().1, scenario.new_state());
     // Undo can still bring C back from where the compaction moved it.
@@ -690,7 +690,7 @@ async fn compaction_leaves_unsaved_edits_unsaved() {
     scenario.pack.undo().await.unwrap();
     let view = scenario.pack.get_view().unwrap();
     assert_eq!(view.get_file_data(scenario.c).await.unwrap().0, C);
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     assert_eq!(engine_view(&scenario.path).unwrap().1, scenario.new_state());
     scenario.pack.close().await;
 }
@@ -700,7 +700,7 @@ async fn compaction_leaves_unsaved_edits_unsaved() {
 #[tokio::test]
 async fn compacting_after_close_leaves_only_the_live_pack() {
     let scenario = Scenario::new().await;
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     scenario.pack.close().await;
     assert_eq!(
         scenario
@@ -735,7 +735,7 @@ async fn a_failed_save_is_cut_off_at_the_tail_and_keeps_uncommitted_media() {
     let scenario = Scenario::new().await;
     let committed = scenario.pack.header.read().unwrap().clone();
     failpoints::arm(&scenario.path, Step::IndexSynced, || {});
-    scenario.pack.save(|_, _| {}).await.unwrap_err();
+    scenario.pack.save().await.unwrap_err();
 
     assert_eq!(*scenario.pack.header.read().unwrap(), committed);
     assert_eq!(
@@ -745,9 +745,9 @@ async fn a_failed_save_is_cut_off_at_the_tail_and_keeps_uncommitted_media() {
     );
     let view = scenario.pack.get_view().unwrap();
     assert_eq!(view.get_file_data(scenario.c).await.unwrap().0, C);
-    assert!(!scenario.pack.is_saved().await);
+    assert!(!scenario.pack.is_saved());
 
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     let (header, media) = engine_view(&scenario.path).unwrap();
     assert_eq!(header.seq, committed.seq + 1);
     assert_eq!(header.index_offset, committed.index_end() + C.len() as u64);
@@ -761,12 +761,12 @@ async fn a_failed_save_is_cut_off_at_the_tail_and_keeps_uncommitted_media() {
 async fn a_save_that_fails_after_its_header_lands_continues_from_the_disk() {
     let scenario = Scenario::new().await;
     failpoints::arm(&scenario.path, Step::HeaderWritten, || {});
-    scenario.pack.save(|_, _| {}).await.unwrap_err();
+    scenario.pack.save().await.unwrap_err();
     let on_disk = engine_view(&scenario.path).unwrap().0;
     assert_eq!(on_disk.seq, 2);
     assert_eq!(*scenario.pack.header.read().unwrap(), on_disk);
 
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     let (header, media) = engine_view(&scenario.path).unwrap();
     assert_eq!(header.seq, 3);
     assert!(header.index_offset >= on_disk.index_end());
@@ -825,7 +825,7 @@ async fn each_commit_clears_the_index_it_replaced() {
             .set_metadata_name(format!("Round {round}"), "Rename".into())
             .await
             .unwrap();
-        scenario.pack.save(|_, _| {}).await.unwrap();
+        scenario.pack.save().await.unwrap();
         assert!(
             zeroed(&scenario.path, previous.index_offset, previous.index_end()),
             "round {round}"
@@ -844,7 +844,7 @@ async fn each_commit_clears_the_index_it_replaced() {
 #[tokio::test]
 async fn closing_clears_deleted_media_but_not_what_is_committed() {
     let scenario = Scenario::new().await;
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     assert!(
         file_contains(&scenario.path, B),
         "undo can still restore it"
@@ -866,8 +866,8 @@ async fn closing_clears_deleted_media_but_not_what_is_committed() {
     let reopened = MediaPack::open(scenario.path.clone(), scenario.data.path())
         .await
         .unwrap();
-    assert!(!reopened.is_saved_now());
-    reopened.save(|_, _| {}).await.unwrap();
+    assert!(!reopened.is_saved());
+    reopened.save().await.unwrap();
     assert_eq!(
         engine_view(&scenario.path).unwrap().1,
         BTreeMap::from([(scenario.c, C.to_vec())])
@@ -889,7 +889,7 @@ async fn closing_without_saving_leaves_committed_deletions_alone() {
 #[tokio::test]
 async fn opening_and_closing_without_a_commit_leaves_the_file_untouched() {
     let scenario = Scenario::new().await;
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     // Leave garbage behind (the previous index is cleared, but an unsaved draft isn't), then
     // drop the draft's history by reopening.
     scenario.pack.close_and_discard().await;
@@ -913,7 +913,7 @@ async fn opening_and_closing_without_a_commit_leaves_the_file_untouched() {
 #[tokio::test]
 async fn the_first_commit_of_a_session_clears_older_garbage() {
     let scenario = Scenario::new().await;
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     let header = scenario.pack.header.read().unwrap().clone();
     let expected = scenario.new_state();
     scenario.pack.close().await;
@@ -943,7 +943,7 @@ async fn the_first_commit_of_a_session_clears_older_garbage() {
         .set_metadata_name("Later".into(), "Rename".into())
         .await
         .unwrap();
-    reopened.save(|_, _| {}).await.unwrap();
+    reopened.save().await.unwrap();
     assert!(zeroed(&scenario.path, b_offset, b_offset + B.len() as u64));
     assert!(zeroed(
         &scenario.path,
@@ -981,7 +981,7 @@ async fn import(pack: &MediaPack, name: &str, bytes: &[u8]) -> Result<u64> {
 async fn place(pack: &MediaPack, id: u64) -> (u64, u64) {
     pack.db_execute(move |conn| {
         Ok(conn.query_row(
-            "SELECT \"offset\", length FROM pack_media WHERE media_id = ?",
+            "SELECT \"offset\", length FROM media WHERE id = ?",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
@@ -996,7 +996,7 @@ const E: &[u8] = &[0xe5; 4000];
 #[tokio::test]
 async fn an_import_goes_into_the_pack_at_once_and_a_save_leaves_it_there() {
     let scenario = Scenario::new().await;
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     let end = committed_end(&scenario.pack.header.read().unwrap());
 
     let d = import(&scenario.pack, "d.opus", D).await.unwrap();
@@ -1006,7 +1006,7 @@ async fn an_import_goes_into_the_pack_at_once_and_a_save_leaves_it_there() {
     let view = scenario.pack.get_view().unwrap();
     assert_eq!(view.get_file_data(d).await.unwrap().0, D);
 
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     assert_eq!(offsets(&scenario.path)[&d], end, "the save didn't move it");
     assert_eq!(engine_view(&scenario.path).unwrap().1[&d], D);
     scenario.pack.close().await;
@@ -1017,7 +1017,7 @@ async fn an_import_goes_into_the_pack_at_once_and_a_save_leaves_it_there() {
 #[tokio::test]
 async fn a_crash_between_an_imports_bytes_and_its_row_loses_only_that_import() {
     let scenario = Scenario::new().await;
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     let image = tempdir().unwrap();
     failpoints::arm(&scenario.path, Step::MediaAppended, {
         let (pack, data, into) = (
@@ -1049,7 +1049,7 @@ async fn a_crash_between_an_imports_bytes_and_its_row_loses_only_that_import() {
         end,
         "written over the lost import"
     );
-    reopened.save(|_, _| {}).await.unwrap();
+    reopened.save().await.unwrap();
     let mut expected = scenario.new_state();
     expected.insert(e, E.to_vec());
     assert_eq!(engine_view(&crashed).unwrap().1, expected);
@@ -1071,7 +1071,7 @@ async fn a_crash_between_an_imports_bytes_and_its_row_loses_only_that_import() {
 async fn a_compaction_carries_unsaved_imports_even_through_a_crash_after_its_rename() {
     for crash in [false, true] {
         let scenario = Scenario::new().await;
-        scenario.pack.save(|_, _| {}).await.unwrap();
+        scenario.pack.save().await.unwrap();
         let d = import(&scenario.pack, "d.opus", D).await.unwrap();
         let image = tempdir().unwrap();
         if crash {
@@ -1111,7 +1111,7 @@ async fn a_compaction_carries_unsaved_imports_even_through_a_crash_after_its_ren
         );
         let view = pack.get_view().unwrap();
         assert_eq!(view.get_file_data(d).await.unwrap().0, D, "crash {crash}");
-        pack.save(|_, _| {}).await.unwrap();
+        pack.save().await.unwrap();
         let path = pack.path().unwrap().to_path_buf();
         assert_eq!(engine_view(&path).unwrap().1[&d], D, "crash {crash}");
         pack.close().await;
@@ -1132,7 +1132,7 @@ async fn an_import_made_during_a_save_survives_a_crash_after_its_header() {
     let path = tmp.path().join("during.lwpack");
     let pack = Arc::new(new_test_pack(&path, data.path(), "During").await);
     let a = import(&pack, "a.opus", A).await.unwrap();
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     pack.set_metadata_name("Renamed".into(), "Rename".into())
         .await
         .unwrap();
@@ -1154,7 +1154,7 @@ async fn an_import_made_during_a_save_survives_a_crash_after_its_header() {
     });
     let save = tokio::spawn({
         let pack = pack.clone();
-        async move { pack.save(|_, _| {}).await }
+        async move { pack.save().await }
     });
     tokio::task::spawn_blocking(move || exported_rx.recv().unwrap())
         .await
@@ -1173,7 +1173,7 @@ async fn an_import_made_during_a_save_survives_a_crash_after_its_header() {
     assert!(!reopened.discarded_stale_draft());
     let view = reopened.get_view().unwrap();
     assert_eq!(view.get_file_data(e).await.unwrap().0, E);
-    reopened.save(|_, _| {}).await.unwrap();
+    reopened.save().await.unwrap();
     assert_eq!(engine_view(&crashed).unwrap().1[&e], E);
     reopened.close().await;
     pack.close().await;
@@ -1182,31 +1182,15 @@ async fn an_import_made_during_a_save_survives_a_crash_after_its_header() {
 /// Throwing a draft away throws away what it imported: cut off past the committed end.
 #[tokio::test]
 async fn discarding_a_draft_cuts_off_what_it_imported() {
-    for close in [false, true] {
-        let scenario = Scenario::new().await;
-        scenario.pack.save(|_, _| {}).await.unwrap();
-        let committed = scenario.pack.header.read().unwrap().clone();
-        import(&scenario.pack, "d.opus", D).await.unwrap();
-        assert!(file_contains(&scenario.path, D));
-        if close {
-            scenario.pack.close_and_discard().await;
-        } else {
-            scenario.pack.discard_changes().await.unwrap();
-        }
-        assert_eq!(
-            file_len(&scenario.path),
-            committed.index_end(),
-            "close {close}"
-        );
-        assert!(!file_contains(&scenario.path, D), "close {close}");
-        assert_eq!(engine_view(&scenario.path).unwrap().0, committed);
-        if !close {
-            // Imports carry on from the committed end.
-            let e = import(&scenario.pack, "e.opus", E).await.unwrap();
-            assert_eq!(place(&scenario.pack, e).await.0, committed.index_end());
-            scenario.pack.close().await;
-        }
-    }
+    let scenario = Scenario::new().await;
+    scenario.pack.save().await.unwrap();
+    let committed = scenario.pack.header.read().unwrap().clone();
+    import(&scenario.pack, "d.opus", D).await.unwrap();
+    assert!(file_contains(&scenario.path, D));
+    scenario.pack.close_and_discard().await;
+    assert_eq!(file_len(&scenario.path), committed.index_end());
+    assert!(!file_contains(&scenario.path, D));
+    assert_eq!(engine_view(&scenario.path).unwrap().0, committed);
 }
 
 /// An untitled draft has a pack of its own in its folder, which imports go into and recovery
@@ -1244,6 +1228,6 @@ async fn an_untitled_draft_imports_into_its_own_pack_and_its_first_save_moves_it
     assert_eq!(offsets(&path)[&d], HEADER_SIZE as u64, "nothing moved");
     assert_eq!(media[&d], D);
     assert_eq!(media[&e], E);
-    assert!(saved.is_saved().await);
+    assert!(saved.is_saved());
     saved.close().await;
 }

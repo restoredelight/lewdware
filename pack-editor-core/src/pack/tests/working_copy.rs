@@ -19,7 +19,7 @@ async fn leave_draft(path: &Path, data: &Path, name: &str) {
 async fn saved_pack(path: &Path, data: &Path, name: &str) {
     let pack = new_test_pack(path, data, name).await;
     insert_staged_audio(&pack, &[7; 1000]).await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     pack.close().await;
 }
 
@@ -36,14 +36,14 @@ async fn copies_of_a_pack_keep_their_own_drafts() {
     // Same `id`, different file: the copy has no draft.
     let opened = MediaPack::open(copy.clone(), data.path()).await.unwrap();
     assert_eq!(opened.name(), "Saved");
-    assert!(opened.is_saved().await);
+    assert!(opened.is_saved());
     assert!(!opened.discarded_stale_draft());
     opened.close().await;
     drop(opened);
 
     let opened = MediaPack::open(original, data.path()).await.unwrap();
     assert_eq!(opened.name(), "Draft");
-    assert!(!opened.is_saved().await);
+    assert!(!opened.is_saved());
     opened.close().await;
 }
 
@@ -62,14 +62,14 @@ async fn a_draft_of_a_version_that_was_replaced_is_discarded() {
         .set_metadata_name("Elsewhere".into(), "Rename".into())
         .await
         .unwrap();
-    other.save(|_, _| {}).await.unwrap();
+    other.save().await.unwrap();
     other.close().await;
     drop(other);
 
     let opened = MediaPack::open(path.clone(), data.path()).await.unwrap();
     assert!(opened.discarded_stale_draft());
     assert_eq!(opened.name(), "Elsewhere");
-    assert!(opened.is_saved().await);
+    assert!(opened.is_saved());
     opened.close().await;
     drop(opened);
 
@@ -92,7 +92,7 @@ async fn the_same_seq_from_a_different_history_is_still_stale() {
     pack.set_metadata_name("Ours".into(), "Rename".into())
         .await
         .unwrap();
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     pack.close().await;
     drop(pack);
     leave_draft(&path, data.path(), "Draft").await;
@@ -103,7 +103,7 @@ async fn the_same_seq_from_a_different_history_is_still_stale() {
         .set_metadata_name("Theirs".into(), "Rename".into())
         .await
         .unwrap();
-    other.save(|_, _| {}).await.unwrap();
+    other.save().await.unwrap();
     other.close().await;
     drop(other);
 
@@ -127,9 +127,9 @@ async fn a_draft_follows_its_pack_when_it_moves() {
     fs::rename(&path, &moved).unwrap();
     let opened = MediaPack::open(moved.clone(), data.path()).await.unwrap();
     assert_eq!(opened.name(), "Draft");
-    assert!(!opened.is_saved().await);
+    assert!(!opened.is_saved());
     assert!(!opened.discarded_stale_draft());
-    opened.save(|_, _| {}).await.unwrap();
+    opened.save().await.unwrap();
     opened.close().await;
     drop(opened);
     assert!(!crate::pack::working_copy::saved_dir(data.path(), &path).exists());
@@ -159,7 +159,7 @@ async fn save_as_over_a_pack_with_a_draft_starts_clean() {
     let pack = MediaPack::open(source, data.path()).await.unwrap();
     let saved = pack.save_as(&target, |_, _| {}).await.unwrap().unwrap();
     assert_eq!(saved.name(), "Source");
-    assert!(saved.is_saved().await);
+    assert!(saved.is_saved());
     assert!(!saved.discarded_stale_draft());
     saved.close().await;
     pack.close().await;
@@ -185,7 +185,7 @@ async fn an_untitled_drafts_first_save_leaves_no_draft_behind() {
         saved.dir(),
         crate::pack::working_copy::saved_dir(data.path(), &path)
     );
-    assert!(saved.is_saved().await);
+    assert!(saved.is_saved());
     assert_eq!(
         saved
             .get_view()
@@ -197,4 +197,30 @@ async fn an_untitled_drafts_first_save_leaves_no_draft_behind() {
         vec![3; 500]
     );
     saved.close().await;
+}
+
+/// A working copy from a build before the schema squash (step 10b) isn't a draft this build can
+/// read: opening the pack drops it and starts from the pack, without calling it a stale draft.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_working_copy_from_before_the_schema_squash_is_dropped() {
+    let (tmp, data) = (tempdir().unwrap(), tempdir().unwrap());
+    let path = tmp.path().join("pack.lwpack");
+    saved_pack(&path, data.path(), "Saved").await;
+    leave_draft(&path, data.path(), "Draft").await;
+    let dir = crate::pack::working_copy::saved_dir(data.path(), &path);
+    let connection = rusqlite::Connection::open(dir.join("index.db")).unwrap();
+    connection
+        .execute_batch(
+            "PRAGMA user_version = 0;
+             CREATE TABLE editor_migrations (singleton INTEGER PRIMARY KEY, migration_index INTEGER);
+             INSERT INTO editor_migrations VALUES (1, 6);",
+        )
+        .unwrap();
+    drop(connection);
+
+    let opened = MediaPack::open(path, data.path()).await.unwrap();
+    assert_eq!(opened.name(), "Saved");
+    assert!(opened.is_saved());
+    assert!(!opened.discarded_stale_draft());
+    opened.close().await;
 }

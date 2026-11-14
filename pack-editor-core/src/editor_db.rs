@@ -5,26 +5,42 @@ use rusqlite::{params, Connection, OptionalExtension};
 use shared::pack::Metadata;
 use uuid::Uuid;
 
+/// The `pack_data` row a committed index records its archive generation in: what tells two
+/// commits with the same `seq` apart (`design/pack-storage.md`, "Working copy").
 const ARCHIVE_GENERATION_KEY: &str = "__pack_editor_archive_generation";
-const ARCHIVE_STATE_KEY: &str = "__pack_editor_archive_state";
+/// `pack_data` rows the editor keeps for itself, which never go from one index to the next.
+/// `__pack_editor_archive_state` is only in packs from before step 10b.
+const INTERNAL_PACK_DATA: [&str; 2] = [ARCHIVE_GENERATION_KEY, "__pack_editor_archive_state"];
 
 /// Two files concatenated: the editor's own base schema, and the behaviour tables. The latter is
 /// reached across into `shared` on purpose -- they are identical in the runtime pack and the
 /// editor's working copy, and two hand-kept copies of that schema drifting apart would be a silent
 /// corruption rather than a compile error.
 const MIGRATION_1: &str = concat!(
-    include_str!("migrations/0001_init_schema.sql"),
+    include_str!("migrations/0001_schema.sql"),
     include_str!("../../shared/src/migrations/behaviour_schema.sql"),
 );
 
-const MIGRATIONS: &[&str] = &[
-    MIGRATION_1,
-    include_str!("migrations/0002_lookup_indexes.sql"),
-    include_str!("migrations/0003_working_copy_base.sql"),
-    include_str!("migrations/0004_drop_save_snapshots.sql"),
-    include_str!("migrations/0005_media_only_in_the_pack.sql"),
-    include_str!("migrations/0006_thumbnails_in_the_pack.sql"),
-];
+/// The working copy's migrations, in order. `PRAGMA user_version` counts those applied.
+const MIGRATIONS: &[&str] = &[MIGRATION_1];
+
+/// A working copy made by a development build from before the migrations were squashed (step
+/// 10b), recognised by the `editor_migrations` table those builds kept. Nothing migrates it:
+/// opening a saved pack drops it and starts afresh from the pack, as for a stale draft.
+#[derive(Debug)]
+pub struct OutdatedWorkingCopy;
+
+impl std::fmt::Display for OutdatedWorkingCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "this draft was made by an older development build and can't be opened")
+    }
+}
+
+impl std::error::Error for OutdatedWorkingCopy {}
+
+pub fn is_outdated(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<OutdatedWorkingCopy>().is_some()
+}
 
 /// The behaviour document's structural half (see `shared::behaviour::Behaviour`), in an order that
 /// satisfies its foreign keys: parents before children, stages before the transitions between them.
@@ -109,15 +125,6 @@ fn copy_behaviour_tables_into(
     Ok(())
 }
 
-/// Empties every behaviour table, for a copy that replaces the whole database.
-fn clear_behaviour_tables(tx: &rusqlite::Transaction<'_>) -> Result<()> {
-    // Reverse order: children before the parents they cascade from, so nothing is deleted twice.
-    for table in BEHAVIOUR_TABLES.iter().rev() {
-        tx.execute(&format!("DELETE FROM {table}"), [])?;
-    }
-    Ok(())
-}
-
 /// Brings an extracted runtime index up to the current schema, before anything reads it.
 ///
 /// `copy_behaviour_tables` copies positionally (`SELECT t.*`), so the pack's tables and the
@@ -127,8 +134,7 @@ fn clear_behaviour_tables(tx: &rusqlite::Transaction<'_>) -> Result<()> {
 /// (`MediaPack::open`); this is the editor's half of the same rule.
 ///
 /// Always our own extracted copy -- `import_runtime` is handed the index written out of the
-/// `.lwpack`, `replace_from_runtime` a staging file -- so writing to it touches nothing the user
-/// owns.
+/// `.lwpack` -- so writing to it touches nothing the user owns.
 fn migrate_runtime(runtime_path: &Path) -> Result<()> {
     let mut connection = Connection::open(runtime_path)?;
     configure_connection(&connection)?;
@@ -166,51 +172,32 @@ fn detach_result<T>(result: Result<T>, detach: rusqlite::Result<usize>) -> Resul
     }
 }
 
-pub fn is_corrupt_database_error(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<rusqlite::Error>(),
-            Some(rusqlite::Error::SqliteFailure(sqlite, _))
-                if matches!(
-                    sqlite.code,
-                    rusqlite::ffi::ErrorCode::DatabaseCorrupt
-                        | rusqlite::ffi::ErrorCode::NotADatabase
-                )
-        )
-    })
-}
-
+/// Brings the working database up to the current schema. Fails with [`OutdatedWorkingCopy`] for
+/// one from before the squash, and for one from a newer editor.
 pub fn initialize(connection: &Connection) -> Result<()> {
     configure_connection(connection)?;
     let tx = connection.unchecked_transaction()?;
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS editor_migrations (
-            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-            migration_index INTEGER NOT NULL
-         ) STRICT;",
-    )?;
-    let migration_index = tx
-        .query_row(
-            "SELECT migration_index FROM editor_migrations WHERE singleton = 1",
+    let version: usize = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version == 0 {
+        let outdated: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'editor_migrations')",
             [],
-            |row| row.get::<_, usize>(0),
-        )
-        .optional()?
-        .unwrap_or(0);
-    if migration_index > MIGRATIONS.len() {
+            |row| row.get(0),
+        )?;
+        if outdated {
+            return Err(OutdatedWorkingCopy.into());
+        }
+    }
+    if version > MIGRATIONS.len() {
         bail!(
-            "editor database schema {migration_index} is newer than supported schema {}",
+            "editor database schema {version} is newer than supported schema {}",
             MIGRATIONS.len()
         );
     }
-    for migration in &MIGRATIONS[migration_index..] {
+    for migration in &MIGRATIONS[version..] {
         tx.execute_batch(migration)?;
     }
-    tx.execute(
-        "INSERT INTO editor_migrations(singleton, migration_index) VALUES (1, ?)
-         ON CONFLICT(singleton) DO UPDATE SET migration_index = excluded.migration_index",
-        [MIGRATIONS.len()],
-    )?;
+    tx.pragma_update(None, "user_version", MIGRATIONS.len())?;
     tx.commit()?;
     Ok(())
 }
@@ -219,21 +206,20 @@ pub fn initialize_empty(connection: &Connection, metadata: &Metadata) -> Result<
     initialize(connection)?;
     let state = Uuid::new_v4().to_string();
     connection.execute(
-        "INSERT INTO editor_state
-         (singleton, archive_generation, current_state_id, saved_state_id)
-         VALUES (1, NULL, ?, NULL)",
+        "INSERT INTO editor_state (singleton, current_state_id, saved_state_id)
+         VALUES (1, ?, NULL)",
         [state],
     )?;
     metadata.insert(connection)?;
     Ok(())
 }
 
-pub fn import_runtime(pooled: &mut Connection, runtime_path: &Path) -> Result<String> {
+/// Fills a fresh working database from a pack's committed index at `runtime_path`: saved, with
+/// no history.
+pub fn import_runtime(pooled: &mut Connection, runtime_path: &Path) -> Result<()> {
     initialize(pooled)?;
     migrate_runtime(runtime_path)?;
     let mut connection = dedicated_editor_connection(pooled)?;
-    let generation = runtime_marker(runtime_path, ARCHIVE_GENERATION_KEY)?
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
     let state = Uuid::new_v4().to_string();
     connection.execute(
         "ATTACH DATABASE ? AS runtime",
@@ -242,10 +228,9 @@ pub fn import_runtime(pooled: &mut Connection, runtime_path: &Path) -> Result<St
     let result = (|| -> Result<()> {
         let tx = connection.transaction()?;
         tx.execute(
-            "INSERT INTO editor_state
-             (singleton, archive_generation, current_state_id, saved_state_id)
-             VALUES (1, ?, ?, ?)",
-            params![generation, state, state],
+            "INSERT INTO editor_state (singleton, current_state_id, saved_state_id)
+             VALUES (1, ?, ?)",
+            params![state, state],
         )?;
         tx.execute(
             "INSERT INTO pack_metadata SELECT * FROM runtime.pack_metadata",
@@ -254,17 +239,12 @@ pub fn import_runtime(pooled: &mut Connection, runtime_path: &Path) -> Result<St
         tx.execute(
             "INSERT INTO media
              (id, file_name, file_type, width, height, transparent, duration, audio,
-              hash, source_url, deleted)
+              hash, source_url, deleted, \"offset\", length, thumbnail_length)
              SELECT id, file_name, file_type, width, height, transparent, duration, audio,
-                    hash, source_url, FALSE
+                    hash, source_url, FALSE, \"offset\", length, thumbnail_length
              FROM runtime.media",
             [],
         )?;
-        tx.execute(
-            "INSERT INTO pack_media(media_id, generation_id, \"offset\", length, thumbnail_length)
-             SELECT id, ?, \"offset\", length, thumbnail_length FROM runtime.media",
-            [&generation],
-        )?;
         tx.execute("INSERT INTO tags SELECT * FROM runtime.tags", [])?;
         tx.execute(
             "INSERT INTO media_tags SELECT * FROM runtime.media_tags",
@@ -281,77 +261,14 @@ pub fn import_runtime(pooled: &mut Connection, runtime_path: &Path) -> Result<St
         tx.commit()?;
         Ok(())
     })();
-    detach_result(result, connection.execute("DETACH DATABASE runtime", []))?;
-    Ok(generation)
-}
-
-pub fn replace_from_runtime(pooled: &mut Connection, runtime_path: &Path) -> Result<String> {
-    migrate_runtime(runtime_path)?;
-    let mut connection = dedicated_editor_connection(pooled)?;
-    let generation = runtime_marker(runtime_path, ARCHIVE_GENERATION_KEY)?
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let state = Uuid::new_v4().to_string();
-    connection.execute(
-        "ATTACH DATABASE ? AS runtime",
-        [runtime_path.to_string_lossy().as_ref()],
-    )?;
-    let result = (|| -> Result<()> {
-        let tx = connection.transaction()?;
-        tx.execute_batch(
-            "DELETE FROM history_entries;
-             DELETE FROM media;
-             DELETE FROM tags;
-             DELETE FROM artists;
-             DELETE FROM modes;
-             DELETE FROM pack_data;",
-        )?;
-        clear_behaviour_tables(&tx)?;
-        tx.execute(
-            "UPDATE editor_state SET archive_generation = ?, current_state_id = ?,
-             saved_state_id = ? WHERE singleton = 1",
-            params![generation, state, state],
-        )?;
-        tx.execute("DELETE FROM pack_metadata", [])?;
-        tx.execute(
-            "INSERT INTO pack_metadata SELECT * FROM runtime.pack_metadata",
-            [],
-        )?;
-        tx.execute(
-            "INSERT INTO media
-             (id, file_name, file_type, width, height, transparent, duration, audio,
-              hash, source_url, deleted)
-             SELECT id, file_name, file_type, width, height, transparent, duration, audio,
-                    hash, source_url, FALSE FROM runtime.media",
-            [],
-        )?;
-        tx.execute(
-            "INSERT INTO pack_media(media_id, generation_id, \"offset\", length, thumbnail_length)
-              SELECT id, ?, \"offset\", length, thumbnail_length FROM runtime.media",
-            [&generation],
-        )?;
-        tx.execute("INSERT INTO tags SELECT * FROM runtime.tags", [])?;
-        tx.execute(
-            "INSERT INTO media_tags SELECT * FROM runtime.media_tags",
-            [],
-        )?;
-        tx.execute("INSERT INTO artists SELECT * FROM runtime.artists", [])?;
-        tx.execute(
-            "INSERT INTO media_artists SELECT * FROM runtime.media_artists",
-            [],
-        )?;
-        tx.execute("INSERT INTO modes SELECT * FROM runtime.modes", [])?;
-        tx.execute("INSERT INTO pack_data SELECT * FROM runtime.pack_data", [])?;
-        copy_behaviour_tables(&tx, "runtime")?;
-        tx.commit()?;
-        Ok(())
-    })();
-    detach_result(result, connection.execute("DETACH DATABASE runtime", []))?;
-    Ok(generation)
+    detach_result(result, connection.execute("DETACH DATABASE runtime", []))
 }
 
 /// Writes the editor database's content as a runtime index (the database a pack embeds) at
-/// `runtime_path`, for "Save as": every live file must already have a `pack_media` row.
-pub fn export_runtime(editor: &Connection, runtime_path: &Path) -> Result<()> {
+/// `runtime_path`. Saves export inside a pinned read transaction instead (`pack/save.rs`); this is
+/// for tests.
+#[cfg(test)]
+pub fn export_runtime(editor: &Connection, runtime_path: &Path, generation: &str) -> Result<()> {
     let _ = std::fs::remove_file(runtime_path);
     let mut runtime = Connection::open(runtime_path)?;
     configure_connection(&runtime)?;
@@ -359,14 +276,7 @@ pub fn export_runtime(editor: &Connection, runtime_path: &Path) -> Result<()> {
     runtime.execute("ATTACH DATABASE ? AS editor", [editor.path().unwrap()])?;
     let result = (|| -> Result<()> {
         let tx = runtime.transaction()?;
-        let generation: Option<String> = tx.query_row(
-            "SELECT archive_generation FROM editor.editor_state WHERE singleton = 1",
-            [],
-            |row| row.get(0),
-        )?;
-        let generation =
-            generation.ok_or_else(|| anyhow::anyhow!("snapshot has no archive generation"))?;
-        copy_to_runtime(&tx, "editor", "main", &generation)?;
+        copy_to_runtime(&tx, "editor", "main", generation)?;
         tx.commit()?;
         Ok(())
     })();
@@ -377,9 +287,8 @@ pub fn export_runtime(editor: &Connection, runtime_path: &Path) -> Result<()> {
 /// Fills the empty runtime index in schema `dst` from the editor database in schema `src`, on
 /// one connection with both attached.
 ///
-/// A file goes in if it's live and has a place in the pack (`src.pack_media`). Everything that
-/// refers to a file (tags, artists, behaviour) goes in only for files that did. The index
-/// records `generation` and the editor's current state.
+/// Every live file goes in (deleted ones stay out), and what refers to a file (tags, artists,
+/// behaviour) goes in only for files that did. The index records `generation`.
 ///
 /// No `VACUUM` after: on a fresh database it saved nothing (22.4 vs 22.6 MB on 10,000 files)
 /// and cost ~250 ms.
@@ -398,12 +307,10 @@ pub fn copy_to_runtime(
             "INSERT INTO {dst}.media
              (id, file_name, file_type, \"offset\", length, width, height,
               transparent, duration, audio, hash, thumbnail_length, source_url)
-             SELECT m.id, m.file_name, m.file_type, p.\"offset\", p.length,
-                    m.width, m.height, m.transparent, m.duration, m.audio, m.hash,
-                    p.thumbnail_length, m.source_url
-             FROM {src}.media m
-             JOIN {src}.pack_media p ON p.media_id = m.id
-             WHERE m.deleted = FALSE"
+             SELECT id, file_name, file_type, \"offset\", length, width, height,
+                    transparent, duration, audio, hash, thumbnail_length, source_url
+             FROM {src}.media
+             WHERE deleted = FALSE"
         ),
         [],
     )?;
@@ -437,60 +344,25 @@ pub fn copy_to_runtime(
         &format!(
             "INSERT INTO {dst}.pack_data SELECT * FROM {src}.pack_data WHERE name NOT IN (?, ?)"
         ),
-        params![ARCHIVE_GENERATION_KEY, ARCHIVE_STATE_KEY],
+        params![INTERNAL_PACK_DATA[0], INTERNAL_PACK_DATA[1]],
     )?;
     copy_behaviour_tables_into(tx, src, dst)?;
-    let state: String = tx.query_row(
-        &format!("SELECT current_state_id FROM {src}.editor_state WHERE singleton = 1"),
-        [],
-        |row| row.get(0),
-    )?;
     tx.execute(
         &format!("INSERT INTO {dst}.pack_data(name, blob) VALUES (?, ?)"),
         params![ARCHIVE_GENERATION_KEY, generation.as_bytes()],
     )?;
-    tx.execute(
-        &format!("INSERT INTO {dst}.pack_data(name, blob) VALUES (?, ?)"),
-        params![ARCHIVE_STATE_KEY, state.as_bytes()],
-    )?;
     Ok(())
 }
 
-pub fn reconcile_archive(connection: &mut Connection, runtime_path: &Path) -> Result<()> {
-    let mut dedicated = dedicated_editor_connection(connection)?;
-    let generation = runtime_marker(runtime_path, ARCHIVE_GENERATION_KEY)?
-        .ok_or_else(|| anyhow::anyhow!("pack has no archive generation marker"))?;
-    let archived_state = runtime_marker(runtime_path, ARCHIVE_STATE_KEY)?;
-    dedicated.execute(
-        "ATTACH DATABASE ? AS runtime",
-        [runtime_path.to_string_lossy().as_ref()],
+/// Moves the working copy to a new state, for a write that records no history (a file added
+/// outside an import, say). Every change has to: the working copy has work to commit exactly
+/// when its state isn't the one it was last saved at, and that's what reopening goes by.
+pub fn new_state(connection: &rusqlite::Connection) -> Result<()> {
+    connection.execute(
+        "UPDATE editor_state SET current_state_id = ? WHERE singleton = 1",
+        [Uuid::new_v4().to_string()],
     )?;
-    let result = (|| -> Result<()> {
-        let tx = dedicated.transaction()?;
-        let current_generation: Option<String> = tx.query_row(
-            "SELECT archive_generation FROM editor_state WHERE singleton = 1",
-            [],
-            |row| row.get(0),
-        )?;
-        if current_generation.as_deref() != Some(&generation) {
-            tx.execute("DELETE FROM pack_media", [])?;
-            tx.execute(
-                "INSERT INTO pack_media(media_id, generation_id, \"offset\", length,
-                                        thumbnail_length)
-                 SELECT m.id, ?, r.\"offset\", r.length, r.thumbnail_length
-                 FROM media m JOIN runtime.media r ON r.id = m.id AND r.hash = m.hash",
-                [&generation],
-            )?;
-        }
-        tx.execute(
-            "UPDATE editor_state SET archive_generation = ?,
-             saved_state_id = COALESCE(?, saved_state_id) WHERE singleton = 1",
-            params![generation, archived_state],
-        )?;
-        tx.commit()?;
-        Ok(())
-    })();
-    detach_result(result, dedicated.execute("DETACH DATABASE runtime", []))
+    Ok(())
 }
 
 /// Drops undo history, and the deleted media only history kept. History doesn't outlive the
@@ -501,32 +373,13 @@ pub fn drop_history(tx: &rusqlite::Transaction<'_>) -> Result<()> {
         "UPDATE history_state SET cursor = 0 WHERE singleton = 1",
         [],
     )?;
-    // Their bytes in the pack lose their `pack_media` rows with them, which makes them garbage.
+    // Nothing records their bytes in the pack once their rows go, which makes them garbage.
     tx.execute("DELETE FROM media WHERE deleted = TRUE", [])?;
     Ok(())
 }
 
-pub fn reset_session(connection: &mut Connection, dirty: bool) -> Result<()> {
-    let tx = connection.transaction()?;
-    drop_history(&tx)?;
-    if dirty {
-        tx.execute(
-            "UPDATE editor_state SET current_state_id = ? WHERE singleton = 1",
-            [Uuid::new_v4().to_string()],
-        )?;
-    } else {
-        tx.execute(
-            "UPDATE editor_state SET current_state_id = saved_state_id WHERE singleton = 1",
-            [],
-        )?;
-    }
-    tx.commit()?;
-    Ok(())
-}
-
 /// Gives a runtime index (the database embedded in a pack) a new archive generation: for a
-/// compaction, whose index is the committed one with its media moved. A working copy that
-/// still records the old generation then rebuilds its offsets from this index on open.
+/// compaction, whose index is the committed one with its media moved, and for Save As.
 pub fn set_runtime_generation(runtime: &Connection, generation: &str) -> Result<()> {
     runtime.execute(
         "UPDATE pack_data SET blob = ? WHERE name = ?",
@@ -560,18 +413,13 @@ mod tests {
     #[test]
     fn initialize_is_idempotent() {
         let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch(MIGRATION_1).unwrap();
 
         initialize(&connection).unwrap();
         initialize(&connection).unwrap();
 
         assert_eq!(
             connection
-                .query_row(
-                    "SELECT migration_index FROM editor_migrations WHERE singleton = 1",
-                    [],
-                    |row| row.get::<_, usize>(0),
-                )
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, usize>(0))
                 .unwrap(),
             MIGRATIONS.len()
         );
@@ -596,27 +444,22 @@ mod tests {
         .unwrap();
         editor
             .execute_batch(
-                "INSERT INTO media (id, file_name, file_type, hash, deleted)
-                 VALUES (1, 'kept.png', 'image', x'00', FALSE),
-                        (2, 'removed.png', 'image', x'01', TRUE),
-                        (3, 'kept.ogg', 'audio', x'02', FALSE);
-                 INSERT INTO pack_media (media_id, generation_id, \"offset\", length)
-                 VALUES (1, 'g', 0, 0), (2, 'g', 0, 0), (3, 'g', 0, 0);
+                "INSERT INTO media (id, file_name, file_type, hash, deleted, \"offset\", length)
+                 VALUES (1, 'kept.png', 'image', x'00', FALSE, 0, 0),
+                        (2, 'removed.png', 'image', x'01', TRUE, 0, 0),
+                        (3, 'kept.ogg', 'audio', x'02', FALSE, 0, 0);
                  INSERT INTO behaviour_popup_media_fields (media_id, scale)
                  VALUES (1, 2.0), (2, 3.0);
                  INSERT INTO behaviour_audio_media (media_id, volume) VALUES (3, 0.5);
                  -- A pairing from a surviving popup to a file that is going away, and one that
                  -- stays: the pair table is filtered on both of its media columns.
                  INSERT INTO behaviour_popup_audio_pair (popup_media_id, audio_media_id)
-                 VALUES (1, 3);
-                 -- Stands in for the import/save that would normally have set this; the export
-                 -- refuses a snapshot with no archive generation.
-                 UPDATE editor_state SET archive_generation = 'g' WHERE singleton = 1;",
+                 VALUES (1, 3);",
             )
             .unwrap();
 
         let runtime_path = directory.path().join("pack.lwpack");
-        export_runtime(&editor, &runtime_path).unwrap();
+        export_runtime(&editor, &runtime_path, "g").unwrap();
 
         let runtime = Connection::open(&runtime_path).unwrap();
         configure_connection(&runtime).unwrap();
@@ -666,19 +509,27 @@ mod tests {
     #[test]
     fn initialize_rejects_a_database_from_a_newer_editor() {
         let connection = Connection::open_in_memory().unwrap();
+        connection.pragma_update(None, "user_version", 99).unwrap();
+
+        assert!(initialize(&connection)
+            .unwrap_err()
+            .to_string()
+            .contains("newer"));
+    }
+
+    #[test]
+    fn initialize_recognises_a_working_copy_from_before_the_squash() {
+        let connection = Connection::open_in_memory().unwrap();
         connection
             .execute_batch(
                 "CREATE TABLE editor_migrations (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                     migration_index INTEGER NOT NULL
                  ) STRICT;
-                 INSERT INTO editor_migrations VALUES (1, 99);",
+                 INSERT INTO editor_migrations VALUES (1, 6);",
             )
             .unwrap();
 
-        assert!(initialize(&connection)
-            .unwrap_err()
-            .to_string()
-            .contains("newer"));
+        assert!(is_outdated(&initialize(&connection).unwrap_err()));
     }
 }

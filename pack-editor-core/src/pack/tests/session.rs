@@ -193,16 +193,6 @@ async fn hiding_and_restoring_a_file_reports_removed_and_added() {
     assert!(session.media().get(id).is_some());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn edits_wait_for_no_save() {
-    let (_dir, mut session, ids) = session_with_files(1).await;
-    let pack = session.pack().clone();
-    let _saving = pack.saving.clone().try_write_owned().unwrap();
-
-    let error = session.add_tag_to_files(&ids, "red").unwrap_err();
-    assert!(error.to_string().contains("being saved"), "{error}");
-}
-
 #[test]
 fn every_scope_is_in_all() {
     let all = Scopes::all();
@@ -227,16 +217,14 @@ fn every_scope_is_in_all() {
 async fn undoing_back_to_the_save_marks_the_pack_saved() {
     let (_dir, mut session, ids) = session_with_files(1).await;
     let pack = session.pack().clone();
-    pack.save(|_, _| {}).await.unwrap();
-    assert!(pack.is_saved().await);
+    pack.save().await.unwrap();
+    assert!(pack.is_saved());
 
     let edited = session.add_tag_to_files(&ids, "red").unwrap();
     assert!(!edited.history.at_saved_state);
-    assert!(!pack.is_saved().await);
-    assert!(pack.dir().join("UNSAVED").exists());
+    assert!(!pack.is_saved());
 
     let undone = session.undo().unwrap();
     assert!(undone.history.at_saved_state);
-    assert!(pack.is_saved().await);
-    assert!(!pack.dir().join("UNSAVED").exists());
+    assert!(pack.is_saved());
 }

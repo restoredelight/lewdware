@@ -110,20 +110,20 @@ pub(super) fn should_compact(footprint: &Footprint, when: CompactWhen) -> bool {
     garbage > 0 && (garbage >= bytes || garbage * 100 >= footprint.committed_end * percent)
 }
 
-/// One media file in the committed index.
+/// One media file in an index.
 #[derive(Debug, Clone, Copy)]
-struct Committed {
-    id: u64,
-    offset: u64,
+pub(super) struct IndexedMedia {
+    pub id: u64,
+    pub offset: u64,
     /// The file's bytes and the thumbnail after them, which move together.
-    length: u64,
+    pub length: u64,
 }
 
 /// The committed index, read out of the pack into a file of its own.
 struct CommittedIndex {
     _staging: tempfile::TempDir,
     path: PathBuf,
-    media: Vec<Committed>,
+    media: Vec<IndexedMedia>,
 }
 
 impl MediaPack {
@@ -208,7 +208,7 @@ impl MediaPack {
 
         let file = spawn_blocking({
             let pack = pack.clone();
-            move || rewrite_file(&pack)
+            move || rewrite_file(&pack, &pack)
         })
         .await??;
         let generation = Uuid::new_v4().to_string();
@@ -242,28 +242,9 @@ impl MediaPack {
 
         // The committed index, with the media where it now is.
         let (index_bytes, ranges) = spawn_blocking({
-            let (path, generation) = (index.path.clone(), generation.clone());
-            let committed: Vec<(u64, u64)> = index
-                .media
-                .iter()
-                .map(|media| (media.id, moved[&media.offset]))
-                .collect();
-            move || -> Result<(Vec<u8>, RangeSet)> {
-                let mut connection = rusqlite::Connection::open(&path)?;
-                connection.pragma_update(None, "journal_mode", "DELETE")?;
-                let tx = connection.transaction()?;
-                for (id, offset) in &committed {
-                    tx.execute(
-                        "UPDATE media SET \"offset\" = ? WHERE id = ?",
-                        params![offset, id],
-                    )?;
-                }
-                editor_db::set_runtime_generation(&tx, &generation)?;
-                tx.commit()?;
-                let ranges = index_media_ranges(&connection)?;
-                drop(connection);
-                Ok((fs::read(&path)?, ranges))
-            }
+            let (path, generation, moved) = (index.path.clone(), generation.clone(), moved.clone());
+            let media = index.media.clone();
+            move || move_index_media(&path, &media, &moved, &generation)
         })
         .await??;
         // Before the rename can make it the pack: a crash after that has to find the working
@@ -311,7 +292,7 @@ impl MediaPack {
         let caught_up = spawn_blocking(move || -> Result<()> {
             let mut connection = pool.get()?;
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            working_copy::apply_stashed_offsets(&tx, &generation)?;
+            working_copy::apply_stashed_offsets(&tx)?;
             working_copy::advance_base(&tx, &pending)?;
             tx.commit()?;
             Ok(())
@@ -346,7 +327,7 @@ fn uncommitted_ranges(
     committed: &HashSet<u64>,
 ) -> Result<Vec<(u64, u64)>> {
     let mut statement = connection.prepare(
-        "SELECT DISTINCT \"offset\", length + COALESCE(thumbnail_length, 0) FROM pack_media
+        "SELECT DISTINCT \"offset\", length + COALESCE(thumbnail_length, 0) FROM media
              ORDER BY \"offset\"",
     )?;
     let rows = statement
@@ -372,24 +353,7 @@ fn read_committed_index(pack: &Path, dir: &Path, header: &Header) -> Result<Comm
         .tempdir_in(dir)?;
     let path = staging.path().join("index.db");
     fs::write(&path, &block)?;
-    let media = {
-        let connection =
-            rusqlite::Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let mut statement = connection.prepare(
-            "SELECT id, \"offset\", length + COALESCE(thumbnail_length, 0) FROM media
-                 ORDER BY \"offset\"",
-        )?;
-        let media = statement
-            .query_map([], |row| {
-                Ok(Committed {
-                    id: row.get(0)?,
-                    offset: row.get(1)?,
-                    length: row.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        media
-    };
+    let media = index_media(&path)?;
     Ok(CommittedIndex {
         _staging: staging,
         path,
@@ -397,10 +361,54 @@ fn read_committed_index(pack: &Path, dir: &Path, header: &Header) -> Result<Comm
     })
 }
 
+/// The media in the runtime index at `path`, in pack order.
+pub(super) fn index_media(path: &Path) -> Result<Vec<IndexedMedia>> {
+    let connection = rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut statement = connection.prepare(
+        "SELECT id, \"offset\", length + COALESCE(thumbnail_length, 0) FROM media
+         ORDER BY \"offset\"",
+    )?;
+    let media = statement
+        .query_map([], |row| {
+            Ok(IndexedMedia {
+                id: row.get(0)?,
+                offset: row.get(1)?,
+                length: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(media)
+}
+
+/// Moves `media` in the runtime index at `path` to where [`copy_media`] put it (`moved`: old
+/// offset to new), and gives the index `generation`. Returns the index's bytes and its media
+/// ranges, ready to commit.
+pub(super) fn move_index_media(
+    path: &Path,
+    media: &[IndexedMedia],
+    moved: &HashMap<u64, u64>,
+    generation: &str,
+) -> Result<(Vec<u8>, RangeSet)> {
+    let mut connection = rusqlite::Connection::open(path)?;
+    connection.pragma_update(None, "journal_mode", "DELETE")?;
+    let tx = connection.transaction()?;
+    for file in media {
+        tx.execute(
+            "UPDATE media SET \"offset\" = ? WHERE id = ?",
+            params![moved[&file.offset], file.id],
+        )?;
+    }
+    editor_db::set_runtime_generation(&tx, generation)?;
+    tx.commit()?;
+    let ranges = index_media_ranges(&connection)?;
+    drop(connection);
+    Ok((fs::read(path)?, ranges))
+}
+
 /// Copies each `(offset, length)` range from `pack` into `out`, back to back from the header, and
 /// returns where each one went (old offset to new) and the end of the last. `None` if cancelled
 /// part-way.
-fn copy_media(
+pub(super) fn copy_media(
     pack: &Path,
     out: &Path,
     ranges: &[(u64, u64)],

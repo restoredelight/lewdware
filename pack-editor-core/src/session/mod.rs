@@ -220,8 +220,6 @@ impl Session {
         kind: WriteKind,
         op: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<Applied<T>> {
-        let _guard = self.pack.try_edit_guard()?;
-
         let (value, observed) = {
             let mut observer = Observer::new(&self.connection)?;
             for table in history::tracked_tables() {
@@ -237,7 +235,7 @@ impl Session {
         let history = history::status(&self.connection)?;
         match kind {
             WriteKind::HistoryMove => self.pack.note_history_moved(&self.connection, &history)?,
-            WriteKind::Edit if !observed.is_empty() => self.pack.note_edited()?,
+            WriteKind::Edit if !observed.is_empty() => self.pack.note_edited(),
             WriteKind::Edit => {}
         }
         self.history = history.clone();

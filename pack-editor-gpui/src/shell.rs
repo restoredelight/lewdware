@@ -287,15 +287,8 @@ impl Shell {
         // A routine state is a bare muted dot, with the detail in its tooltip; only saving
         // progress to a new file is spelled out, and a failed autosave is the one red state
         // (`shared-ui/DESIGN.md`, "Routine states are not warnings").
-        let progress: Option<SharedString> = saving.map(|progress| {
-            if progress.waiting_for_import {
-                "Saving once the import finishes".into()
-            } else if progress.total > 0 {
-                format!("Saving {} of {}", progress.saved, progress.total).into()
-            } else {
-                "Saving...".into()
-            }
-        });
+        // Saving to a new file shows its progress in a modal (`app.rs`).
+        let progress: Option<SharedString> = saving.map(|_| "Saving...".into());
         let state: Option<SharedString> = if untitled {
             Some("Draft, not saved to a file yet: choose where on first save".into())
         } else if save_failed.is_some() {
@@ -433,7 +426,7 @@ impl Shell {
                     .child("Couldn't save")
                     .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             }))
-            .children(progress.map(ui::readout))
+
             .children(error.map(|error| {
                 div()
                     .id("edit-error")

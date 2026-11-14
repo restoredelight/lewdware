@@ -42,12 +42,15 @@ pub struct CommitPending;
 
 impl EventEmitter<CommitPending> for Editor {}
 
-/// A save to a new file in progress (the first save of a draft, or Save As): files written so
-/// far, out of how many. Autosave's commits don't use this; see [`Editor::committing`].
+/// A save to a new file in progress (the first save of a draft, or Save As): bytes of media
+/// copied so far, out of how many. Autosave's commits don't use this; see [`Editor::committing`].
+///
+/// Nothing in the pack stops edits while it runs, and an edit made meanwhile would go to the old
+/// pack's working copy, not the new file's, so the window shows a modal until it's done.
 #[derive(Clone, Copy, Default)]
 pub struct SaveProgress {
-    pub saved: usize,
-    pub total: usize,
+    pub copied: u64,
+    pub total: u64,
     /// Held until the running import finishes: a first save or Save As moves the working copy,
     /// which an import is still writing to.
     pub waiting_for_import: bool,
@@ -108,7 +111,7 @@ impl Editor {
     /// Whether there is work the pack file doesn't have yet (autosave hasn't committed it). Drafts
     /// that were never saved count.
     pub fn is_dirty(&self) -> bool {
-        !self.pack().is_saved_now()
+        !self.pack().is_saved()
     }
 
     /// Runs one write against the session. On success, emits what changed and returns the value;

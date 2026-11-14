@@ -10,7 +10,7 @@
 //! grid's thumbnail decoding is exercised.
 
 use anyhow::Result;
-use pack_editor_core::pack::MediaPack;
+use pack_editor_core::pack::{MediaPack, RawMedia};
 use pack_editor_core::recents;
 use rusqlite::params;
 
@@ -24,12 +24,7 @@ async fn main() -> Result<()> {
 
     let data_dir = dirs::data_dir().expect("a data directory");
     let pack = MediaPack::new_unsaved(&data_dir, &name).await?;
-    let connection = pack.connection()?;
-    let tx = connection.unchecked_transaction()?;
-    for tag in TAGS {
-        tx.execute("INSERT OR IGNORE INTO tags (name) VALUES (?)", params![tag])?;
-    }
-    let mut placeholders = Vec::with_capacity(count);
+    let mut tagged = Vec::with_capacity(count);
     for n in 0..count {
         let bytes = format!("placeholder {n}");
         let (kind, duration, audio) = match n % 5 {
@@ -42,28 +37,33 @@ async fn main() -> Result<()> {
         } else {
             (Some(640), Some(480), Some(false))
         };
-        let id: u64 = tx.query_row(
-            "INSERT INTO media (file_name, file_type, width, height, transparent, duration,
-                                audio, hash)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-            params![
-                format!(
-                    "{} {n:04}.{}",
-                    kind,
-                    if kind == "audio" { "ogg" } else { "webp" }
-                ),
+        let media = RawMedia {
+            file_name: format!(
+                "{} {n:04}.{}",
                 kind,
-                width,
-                height,
-                transparent,
-                duration,
-                audio,
-                blake3::hash(bytes.as_bytes()).as_bytes(),
-            ],
-            |row| row.get(0),
-        )?;
+                if kind == "audio" { "ogg" } else { "webp" }
+            ),
+            file_type: kind.to_string(),
+            width,
+            height,
+            transparent,
+            duration,
+            audio,
+            hash: blake3::hash(bytes.as_bytes()).as_bytes().to_vec(),
+        };
         let thumbnail = (kind != "audio").then(|| thumbnail(n)).transpose()?;
-        placeholders.push((id, bytes.clone().into_bytes(), thumbnail));
+        let id = pack
+            .append_raw_media(media, bytes.into_bytes(), thumbnail)
+            .await?;
+        tagged.push((id, n));
+    }
+
+    let connection = pack.connection()?;
+    let tx = connection.unchecked_transaction()?;
+    for tag in TAGS {
+        tx.execute("INSERT OR IGNORE INTO tags (name) VALUES (?)", params![tag])?;
+    }
+    for (id, n) in tagged {
         for k in 0..(n % 3) {
             tx.execute(
                 "INSERT OR IGNORE INTO media_tags (media_id, tag_id)
@@ -74,9 +74,6 @@ async fn main() -> Result<()> {
     }
     tx.commit()?;
     drop(connection);
-    for (id, bytes, thumbnail) in placeholders {
-        pack.append_raw_media(id, bytes, thumbnail).await?;
-    }
 
     recents::remember_draft(pack.id(), pack.name())?;
     pack.close().await;

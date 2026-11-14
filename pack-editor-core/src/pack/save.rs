@@ -9,30 +9,26 @@
 //! running session's offsets stay valid. The garbage that leaves behind is cleared after each save (`garbage.rs`) and dropped by
 //! compaction (`compact.rs`), which is never part of a save.
 
-use super::view::copy_range_forward;
 use super::*;
 
 use std::{
-    fs::{self},
+    fs,
     io::{self, SeekFrom},
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    },
+    path::Path,
+    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 
 use anyhow::{anyhow, bail, Result};
-use rayon::prelude::*;
 use rusqlite::{params, TransactionBehavior};
-use shared::pack::{check_index, Header, Metadata, Trailer, HEADER_SIZE, TRAILER_SIZE};
+use shared::pack::{Header, HEADER_SIZE, TRAILER_SIZE};
 
 use super::failpoints::{self, Step};
 use super::garbage::RangeSet;
+use super::compact;
 use tokio::{
     fs::{File, OpenOptions},
-    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    io::{AsyncSeekExt, AsyncWriteExt},
     task::spawn_blocking,
 };
 use uuid::Uuid;
@@ -103,27 +99,22 @@ impl MediaPack {
 
     /// After a commit lands: marks the working copy a draft of the new commit, saved as of the
     /// export. One short transaction; an edit that comes along meanwhile waits for it in
-    /// SQLite's busy timeout. Returns whether the working copy is still what was saved.
-    async fn reconcile_append(&self, pinned: &Pinned, commit: Commit) -> Result<bool> {
+    /// SQLite's busy timeout.
+    ///
+    /// The database is only marked saved when no import was in progress at the export: an
+    /// import adds files under one history state, so that state doesn't say which of them the
+    /// commit has. Then a crash leaves the working copy with work to commit, and autosave
+    /// commits it again, which is harmless.
+    async fn reconcile_append(&self, pinned: &Pinned, commit: Commit) -> Result<()> {
         let started = Instant::now();
-        let saved_state_id =
-            if pinned.pending_history && self.revision.load(Ordering::SeqCst) != pinned.revision {
-                None
-            } else {
-                Some(pinned.state_id.clone())
-            };
+        let saved_state_id = (!pinned.pending_history).then(|| pinned.state_id.clone());
         let pool = self.db_pool.clone();
-        let generation = commit
-            .generation
-            .clone()
-            .ok_or_else(|| anyhow!("a commit without a generation"))?;
         spawn_blocking(move || -> Result<()> {
             let mut connection = pool.get()?;
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            // It's the same file, with more appended: nothing moved.
-            working_copy::label_committed(&tx, &generation)?;
             tx.execute(
-                "UPDATE editor_state SET saved_state_id = ? WHERE singleton = 1",
+                "UPDATE editor_state SET saved_state_id = COALESCE(?, saved_state_id)
+                 WHERE singleton = 1",
                 params![saved_state_id],
             )?;
             working_copy::advance_base(&tx, &commit)?;
@@ -132,7 +123,8 @@ impl MediaPack {
         })
         .await??;
         log_save_phase("reconcile_live_database", started);
-        self.mark_saved_if_unchanged(pinned.revision)
+        self.mark_saved_at(pinned.revision);
+        Ok(())
     }
 
     /// Commits `index` (whose media is `index_ranges`), one `seq` after the header in memory, and
@@ -292,9 +284,6 @@ impl MediaPack {
             let record = working_copy::Record::read(&tx)?;
             let base = if landed { record.pending } else { record.base };
             if let Some(base) = base {
-                if let Some(generation) = landed.then_some(base.generation.as_deref()).flatten() {
-                    working_copy::label_committed(&tx, generation)?;
-                }
                 working_copy::advance_base(&tx, &base)?;
             }
             tx.commit()?;
@@ -307,27 +296,22 @@ impl MediaPack {
     /// Commits the working copy to the pack. Always an append (`design/pack-storage.md`, "An
     /// append save"): the work is proportional to the index, never to the pack's size.
     /// Shedding the garbage appends leave is [`compact`](Self::compact)'s job, and a save cancels
-    /// one that's running rather than wait for it.
-    ///
-    /// `on_progress` is kept for callers; a save no longer has media to copy, so it isn't called.
-    pub async fn save(
-        &self,
-        _on_progress: impl Fn(usize, usize) + Send + Sync + 'static,
-    ) -> Result<()> {
+    /// one that's running rather than wait for it. Edits carry on throughout.
+    pub async fn save(&self) -> Result<()> {
         if self.closing.load(Ordering::SeqCst) {
             bail!("pack is closing");
         }
         if self.path.is_none() {
             bail!("pack has not been assigned a save location");
         }
-        if self.saved.load(Ordering::Relaxed) {
+        if self.is_saved() {
             return Ok(());
         }
         self.cancel_compaction();
         let _save_guard = self.save_serial.lock().await;
         self.check_offsets_current()?;
         // Another queued save may already have persisted the current revision.
-        if self.saved.load(Ordering::Relaxed) {
+        if self.is_saved() {
             return Ok(());
         }
         let save_started = Instant::now();
@@ -344,134 +328,74 @@ impl MediaPack {
         result
     }
 
-    /// Writes the working copy's live media into a fresh pack at `to_path`, for "Save as",
-    /// contiguously from the header. Records where each file now is in the working copy's
-    /// `pack_media` (the working copy is reopened on the new file straight after), and returns
-    /// the offset just past the last file, where the index goes.
-    pub(super) async fn write_files(
-        &self,
-        to_path: PathBuf,
-        on_progress: Arc<dyn Fn(usize, usize) + Send + Sync>,
-    ) -> Result<u64> {
-        let generation_id = Uuid::new_v4().to_string();
-        let db_pool = self.db_pool.clone();
-        let source_path = self.file.clone();
-        spawn_blocking(move || -> Result<u64> {
-            let mut conn = db_pool.get()?;
-            let mut offset = HEADER_SIZE as u64;
-            let embedded = {
-                let mut statement = conn.prepare(
-                    "SELECT m.id, p.\"offset\", p.length + COALESCE(p.thumbnail_length, 0) AS length
-                     FROM media m
-                     JOIN pack_media p ON p.media_id = m.id
-                     WHERE m.deleted = FALSE ORDER BY p.\"offset\"",
-                )?;
-                let rows = statement
-                    .query_map([], |row| {
-                        Ok(MediaData {
-                            id: row.get("id")?,
-                            offset: row.get("offset")?,
-                            length: row.get("length")?,
-                        })
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                rows
-            };
-
-            // Neighbours that stay neighbours are copied as one run.
-            let mut embedded_offsets = Vec::new();
-            let mut runs: Vec<CopyRun> = Vec::new();
-            for media in embedded {
-                let destination = offset;
-                embedded_offsets.push((media.id, destination));
-                if let Some(run) = runs.last_mut().filter(|run| {
-                    run.source_offset + run.length == media.offset
-                        && run.dest_offset + run.length == destination
-                }) {
-                    run.length += media.length;
-                    run.media_ids.push(media.id);
-                } else {
-                    runs.push(CopyRun {
-                        source_offset: media.offset,
-                        dest_offset: destination,
-                        length: media.length,
-                        media_ids: vec![media.id],
-                    });
-                }
-                offset += media.length;
-            }
-
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&to_path)?
-                .set_len(offset)?;
-            let total = runs.iter().map(|run| run.media_ids.len()).sum::<usize>();
-            let completed = AtomicUsize::new(0);
-            runs.par_iter().try_for_each(|run| -> Result<()> {
-                let mut source = fs::File::open(&source_path)?;
-                let mut destination = fs::OpenOptions::new().write(true).open(&to_path)?;
-                let mut buffer = vec![0; 4 * 1024 * 1024];
-                copy_range_forward(&mut source, &mut destination, run, &mut buffer)?;
-                let done = completed.fetch_add(run.media_ids.len(), Ordering::Relaxed)
-                    + run.media_ids.len();
-                on_progress(done, total);
-                Ok(())
-            })?;
-
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            for (id, destination) in embedded_offsets {
-                tx.execute(
-                    "UPDATE pack_media SET \"offset\" = ?, generation_id = ? WHERE media_id = ?",
-                    params![destination, generation_id, id],
-                )?;
-            }
-            tx.execute(
-                "UPDATE editor_state SET archive_generation = ? WHERE singleton = 1",
-                [&generation_id],
-            )?;
-            tx.commit()?;
-            Ok(offset)
-        })
-        .await?
-    }
-
     /// An untitled draft's first save: commits its index in the draft's own pack, which already
     /// holds its media, clears what the draft let go of, and moves that pack to `path` (a rename
-    /// where it can, a copy across filesystems). The caller holds `save_serial` and `saving`.
+    /// where it can, a copy across filesystems). The caller holds `save_serial`.
     async fn first_save(&self, path: &Path) -> Result<()> {
-        let staging = tempfile::Builder::new()
-            .prefix("pack-editor-save-as-")
-            .tempdir_in(&self.dir)?;
-        let runtime_path = staging.path().join("runtime.db");
-        let pool = self.db_pool.clone();
-        let export = runtime_path.clone();
-        let generation = Uuid::new_v4().to_string();
-        spawn_blocking(move || -> Result<()> {
-            let connection = pool.get()?;
-            // A draft's first commit: the index carries a generation from now on.
-            working_copy::label_committed(&connection, &generation)?;
-            editor_db::export_runtime(&connection, &export)
-        })
-        .await??;
-        let ranges = spawn_blocking({
-            let runtime_path = runtime_path.clone();
-            move || garbage::index_file_media_ranges(&runtime_path)
-        })
-        .await??;
-        let index = tokio::fs::read(&runtime_path).await?;
-        self.commit_at_tail(&index, &ranges).await?;
-        self.note_committed(Some(ranges), false);
+        self.append().await?;
         // Media the draft imported and then let go of would otherwise leave with the pack.
         self.clear_garbage().await;
         let (from, to) = (self.file.clone(), path.to_path_buf());
         spawn_blocking(move || move_file(&from, &to)).await??;
-        self.mark_saved().await
+        Ok(())
     }
 
+    /// Writes the working copy, as it is now, to a fresh pack at `path` with an `id` of its own:
+    /// exports its index in a pinned read (as a save does), copies the media that index has into
+    /// the new file back to back, and commits the index there with the media's new offsets. The
+    /// pack this one is of isn't touched. `on_progress` gets bytes copied and bytes to copy. The
+    /// caller holds `save_serial`, so nothing moves or clears the media being copied.
+    async fn write_copy(
+        &self,
+        path: &Path,
+        on_progress: impl Fn(u64, u64) + Send + Sync + 'static,
+    ) -> Result<()> {
+        let staging = tempfile::Builder::new()
+            .prefix("pack-editor-save-as-")
+            .tempdir_in(&self.dir)?;
+        let runtime_path = staging.path().join("runtime.db");
+        let generation = Uuid::new_v4().to_string();
+        self.export_pinned(&generation, &runtime_path).await?;
+
+        let (from, to) = (self.file.clone(), path.to_path_buf());
+        let (file, index, index_offset) = spawn_blocking(move || -> Result<_> {
+            let media = compact::index_media(&runtime_path)?;
+            let ranges: Vec<(u64, u64)> =
+                media.iter().map(|file| (file.offset, file.length)).collect();
+            let file = rewrite_file(&to, &from)?;
+            let (moved, index_offset) =
+                compact::copy_media(&from, file.path(), &ranges, &|| false, &on_progress)?
+                    .ok_or_else(|| anyhow!("copying the media was cancelled"))?;
+            let (index, _) =
+                compact::move_index_media(&runtime_path, &media, &moved, &generation)?;
+            Ok((file, index, index_offset))
+        })
+        .await??;
+        // A pack of its own: a new `id`, and its own `seq` from 1.
+        let mut out = File::from_std(fs::OpenOptions::new().write(true).open(file.path())?);
+        commit_index(&mut out, &Header::new(), index_offset, &index, path, true).await?;
+        drop(out);
+        let to = path.to_path_buf();
+        spawn_blocking(move || -> Result<()> {
+            replace_file(file, &to)?;
+            sync_parent_directory(&to)?;
+            Ok(())
+        })
+        .await??;
+        Ok(())
+    }
+
+    /// Saves the pack to `path`, which then gets a working copy of its own, and returns it
+    /// opened there. An untitled draft's pack moves there (see `first_save`). A saved pack is
+    /// written there afresh, as its working copy is now, and the file it was opened from stays
+    /// as its last commit left it. `None` when `path` is the pack's own file, which just saves.
+    ///
+    /// The working copy isn't locked against edits: an edit made while this runs goes to this
+    /// pack's working copy, not the new file's, so the caller stops editing until it's done.
     pub async fn save_as(
         &self,
         path: &Path,
-        on_progress: impl Fn(usize, usize) + Send + Sync + 'static,
+        on_progress: impl Fn(u64, u64) + Send + Sync + 'static,
     ) -> Result<Option<Self>> {
         if self.closing.load(Ordering::SeqCst) {
             bail!("pack is closing");
@@ -485,134 +409,24 @@ impl MediaPack {
             .as_deref()
             .is_some_and(|current| same_file(current, path))
         {
-            self.save(on_progress).await?;
+            self.save().await?;
             return Ok(None);
         }
 
         self.cancel_compaction();
-        let _save_guard = self.save_serial.lock().await;
-        self.check_offsets_current()?;
-        let _handle = self.saving.write().await;
-
-        if self.path.is_none() {
-            self.first_save(path).await?;
-        } else if self.saved.load(Ordering::Relaxed) {
-            // Nothing to save, so the copy is the pack as committed, given a new `id`. That's in
-            // the trailer too (it's what a torn header is rebuilt from), so both are rewritten.
-            let mut file = OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .create(true)
-                .open(path)
-                .await?;
-            tokio::fs::copy(&self.file, path).await?;
-            let header = self.header.read().unwrap().make_clone();
-            let trailer_at = header.index_offset + header.index_length;
-            file.set_len(header.index_end()).await?;
-            file.seek(SeekFrom::Start(trailer_at)).await?;
-            let mut trailer = [0u8; TRAILER_SIZE];
-            let mut copy = File::open(path).await?;
-            copy.seek(SeekFrom::Start(trailer_at)).await?;
-            copy.read_exact(&mut trailer).await?;
-            let trailer = Trailer::from_buf(&trailer)
-                .ok_or_else(|| anyhow!("the pack's index trailer is damaged"))?;
-            file.write_all(
-                &Trailer {
-                    id: header.id,
-                    ..trailer
-                }
-                .to_buf(),
-            )
-            .await?;
-            file.sync_data().await?;
-            file.seek(SeekFrom::Start(0)).await?;
-            file.write_all(&header.to_buf()).await?;
-            file.sync_data().await?;
-        } else {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .create(true)
-                .open(path)
-                .await?;
-            let on_progress = Arc::new(on_progress);
-            let offset = self.write_files(path.to_path_buf(), on_progress).await?;
-
-            let export = tempfile::Builder::new()
-                .prefix("pack-editor-save-as-")
-                .tempdir_in(&self.dir)?;
-            let runtime_path = export.path().join("runtime.db");
-            let pool = self.db_pool.clone();
-            let runtime_for_export = runtime_path.clone();
-            spawn_blocking(move || -> Result<()> {
-                let connection = pool.get()?;
-                editor_db::export_runtime(&connection, &runtime_for_export)
-            })
-            .await??;
-
-            let index = tokio::fs::read(&runtime_path).await?;
-            let previous = self.header.read().unwrap().make_clone();
-            commit_index(&mut file, &previous, offset, &index, path, true).await?;
-            self.mark_saved().await?;
+        {
+            let _save_guard = self.save_serial.lock().await;
+            self.check_offsets_current()?;
+            if self.path.is_none() {
+                self.first_save(path).await?;
+                // Moved away: the draft's folder goes when this is dropped.
+                self.working_copy.delete.store(true, Ordering::SeqCst);
+            } else {
+                self.write_copy(path, on_progress).await?;
+            }
         }
-
-        // The new file gets a working copy of its own (keyed by its path). This one, now saved,
-        // goes when it's dropped: for an untitled draft, that's the draft.
         let opened = Self::open_internal(path.to_path_buf(), &self.data_dir, true).await?;
         Ok(Some(opened))
-    }
-
-    pub async fn discard_changes(&self) -> Result<Metadata> {
-        if self.saved.load(Ordering::Relaxed) {
-            return Ok(self.metadata.read().unwrap().clone());
-        }
-
-        self.cancel_compaction();
-        let _save_guard = self.save_serial.lock().await;
-        let _handle = self.saving.write().await;
-        let _archive_guard = self.archive_io.write().await;
-        let mut file = self.open_read().await?;
-
-        // Extract all header fields before any .await so Ref<Header> doesn't cross await points
-        let (not_saved_yet, index_offset, index_length) = {
-            let h = self.header.read().unwrap();
-            (h.is_default(), h.index_offset, h.index_length)
-        };
-
-        if not_saved_yet {
-            bail!("cannot discard a pack that has never been saved");
-        }
-        file.seek(SeekFrom::Start(index_offset)).await?;
-        let mut db_data = vec![0u8; index_length as usize + TRAILER_SIZE];
-        file.read_exact(&mut db_data).await?;
-        let header = self.header.read().unwrap().clone();
-        check_index(&header, &db_data)?;
-        db_data.truncate(index_length as usize);
-
-        // Restore through SQLite rather than overwriting index.db underneath the
-        // live pool. In WAL mode the latter can leave existing connections tied to
-        // stale pages or replay an old sidecar over the restored database.
-        let staging = tempfile::Builder::new()
-            .prefix("pack-editor-restore-")
-            .tempdir_in(&self.dir)?;
-        let restore_path = staging.path().join("index.db");
-        tokio::fs::write(&restore_path, db_data).await?;
-        let pool = self.db_pool.clone();
-        spawn_blocking(move || -> Result<()> {
-            let mut destination = pool.get()?;
-            editor_db::replace_from_runtime(&mut destination, &restore_path)?;
-            Ok(())
-        })
-        .await??;
-
-        // What the discarded changes imported is garbage now.
-        self.discard_uncommitted_locked(false).await;
-
-        self.reload_metadata_from_db().await?;
-        let final_meta = self.metadata.read().unwrap().clone();
-
-        self.mark_saved().await?;
-        Ok(final_meta)
     }
 }
 

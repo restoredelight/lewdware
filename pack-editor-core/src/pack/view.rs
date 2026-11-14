@@ -4,13 +4,10 @@
 
 use super::*;
 
-use std::{
-    fs::{self},
-    io::{self, Read, Seek, SeekFrom, Write},
-};
+use std::io::{self, SeekFrom};
 
 use crate::pack::SqliteConnectionManager;
-use anyhow::{bail, Result};
+use anyhow::Result;
 use r2d2::PooledConnection;
 use rusqlite::params;
 use shared::encode::FileType;
@@ -42,15 +39,12 @@ impl MediaPackView {
         let (offset, length, file_type, transparent) = self
             .db_execute(move |conn| {
                 conn.query_row_and_then(
-                    "SELECT p.\"offset\", p.length, m.file_type, m.transparent
-                     FROM media m
-                     LEFT JOIN pack_media p ON p.media_id = m.id
-                     WHERE m.id = ?",
+                    "SELECT \"offset\", length, file_type, transparent FROM media WHERE id = ?",
                     params![id],
                     |row| -> Result<_> {
                         Ok((
-                            row.get::<_, Option<u64>>("offset")?,
-                            row.get::<_, Option<usize>>("length")?,
+                            row.get::<_, u64>("offset")?,
+                            row.get::<_, usize>("length")?,
                             row.get::<_, String>("file_type")?.parse()?,
                             row.get::<_, Option<bool>>("transparent")?.unwrap_or(false),
                         ))
@@ -58,9 +52,6 @@ impl MediaPackView {
                 )
             })
             .await?;
-        let (Some(offset), Some(length)) = (offset, length) else {
-            bail!("media {id} has no place in the pack");
-        };
         let mut file = self.open_read().await?;
         file.seek(SeekFrom::Start(offset)).await?;
         let mut buf = vec![0u8; length];
@@ -85,8 +76,8 @@ impl MediaPackView {
     ///
     /// The archive lock is held only long enough to open and position the handle, not for the
     /// life of the response: a video preview holds its response open for as long as it is being
-    /// watched, and making a save (which takes the same lock for writing, behind the editor-wide
-    /// mutation lock) wait on that would freeze the editor for the length of a video. See
+    /// watched, and making a compaction (which takes the same lock to rename its file over the
+    /// pack) wait on that would hold up every save behind it. See
     /// [`FileRangeStream::into_stream`] for why an open handle is a safe thing to keep.
     pub async fn open_file_range(
         &self,
@@ -98,15 +89,12 @@ impl MediaPackView {
         let (offset, length, file_type, hash) = self
             .db_execute(move |conn| {
                 conn.query_row_and_then(
-                    "SELECT p.\"offset\", p.length, m.file_type, m.hash
-                     FROM media m
-                     LEFT JOIN pack_media p ON p.media_id = m.id
-                     WHERE m.id = ?",
+                    "SELECT \"offset\", length, file_type, hash FROM media WHERE id = ?",
                     params![id],
                     |row| -> Result<_> {
                         Ok((
-                            row.get::<_, Option<u64>>("offset")?,
-                            row.get::<_, Option<u64>>("length")?,
+                            row.get::<_, u64>("offset")?,
+                            row.get::<_, u64>("length")?,
                             row.get::<_, String>("file_type")?.parse()?,
                             row.get::<_, Vec<u8>>("hash")?,
                         ))
@@ -117,9 +105,6 @@ impl MediaPackView {
         // The content hash doubles as the entity tag: a media file's bytes never change under a
         // given id (an edit imports a new row), so it is as strong a validator as they come.
         let entity_tag = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-        let (Some(offset), Some(length)) = (offset, length) else {
-            bail!("media {id} has no place in the pack");
-        };
         let mut file = self.open_read().await?;
         let (start, end) = resolve_range(range, length)?;
         file.seek(SeekFrom::Start(offset + start)).await?;
@@ -133,24 +118,6 @@ impl MediaPackView {
 
         Ok((data_range, file_type))
     }
-}
-
-pub(super) fn copy_range_forward(
-    source: &mut fs::File,
-    destination: &mut fs::File,
-    run: &CopyRun,
-    buffer: &mut [u8],
-) -> Result<()> {
-    source.seek(SeekFrom::Start(run.source_offset))?;
-    destination.seek(SeekFrom::Start(run.dest_offset))?;
-    let mut remaining = run.length;
-    while remaining > 0 {
-        let amount = remaining.min(buffer.len() as u64) as usize;
-        source.read_exact(&mut buffer[..amount])?;
-        destination.write_all(&buffer[..amount])?;
-        remaining -= amount as u64;
-    }
-    Ok(())
 }
 
 /// The half-open byte range a request resolves to, which is exactly what it asked for -- clamped

@@ -124,13 +124,16 @@ pub(super) struct Commit {
     pub generation: Option<String>,
 }
 
-/// What a working copy says it's a draft of (`editor_state`, migration 0003).
+/// What a working copy says it's a draft of (`editor_state`).
 #[derive(Debug, Default)]
 pub(super) struct Record {
     pub pack_id: Option<Uuid>,
     pub pack_path: Option<PathBuf>,
     pub base: Option<Commit>,
     pub pending: Option<Commit>,
+    /// It has work the pack doesn't (`current_state_id` isn't `saved_state_id`). An untitled
+    /// draft always has.
+    pub dirty: bool,
 }
 
 impl Record {
@@ -138,7 +141,7 @@ impl Record {
         let row = connection
             .query_row(
                 "SELECT pack_id, pack_path, base_seq, base_generation, pending_seq,
-                        pending_generation
+                        pending_generation, current_state_id IS NOT saved_state_id
                  FROM editor_state WHERE singleton = 1",
                 [],
                 |row| {
@@ -149,11 +152,13 @@ impl Record {
                         row.get::<_, Option<String>>(3)?,
                         row.get::<_, Option<u64>>(4)?,
                         row.get::<_, Option<String>>(5)?,
+                        row.get::<_, bool>(6)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((id, path, base_seq, base_generation, pending_seq, pending_generation)) = row
+        let Some((id, path, base_seq, base_generation, pending_seq, pending_generation, dirty)) =
+            row
         else {
             return Ok(Self::default());
         };
@@ -168,16 +173,24 @@ impl Record {
                 seq,
                 generation: pending_generation,
             }),
+            dirty,
         })
     }
 
-    /// Opens `dir`'s working database just to read its record, or `None` if there isn't one.
+    /// Opens `dir`'s working database just to read its record, or `None` if there isn't one (or
+    /// it's from before the schema squash, which is no draft this build can open).
     pub fn read_dir(dir: &Path) -> Option<Self> {
         let db = dir.join("index.db");
         if !db.is_file() {
             return None;
         }
         let connection = rusqlite::Connection::open(db).ok()?;
+        let version: u32 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .ok()?;
+        if version == 0 {
+            return None;
+        }
         Self::read(&connection).ok()
     }
 
@@ -257,7 +270,7 @@ pub(super) fn record_pending_compaction(
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     record_pending(&tx, pending)?;
     let rows = {
-        let mut statement = tx.prepare("SELECT media_id, \"offset\" FROM pack_media")?;
+        let mut statement = tx.prepare("SELECT id, \"offset\" FROM media")?;
         let rows = statement
             .query_map([], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -277,52 +290,34 @@ pub(super) fn record_pending_compaction(
     Ok(())
 }
 
-/// Takes in a compaction that landed: moves every `pack_media` row to the offset the compaction
-/// stashed for it, labels them all with `generation`, and drops the stash.
-pub(super) fn apply_stashed_offsets(
-    tx: &rusqlite::Transaction<'_>,
-    generation: &str,
-) -> Result<()> {
+/// Takes in a compaction that landed: moves every media file to the offset the compaction
+/// stashed for it, and drops the stash.
+pub(super) fn apply_stashed_offsets(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     let unstashed: u64 = tx.query_row(
-        "SELECT COUNT(*) FROM pack_media
-         WHERE media_id NOT IN (SELECT media_id FROM compaction_offsets)",
+        "SELECT COUNT(*) FROM media WHERE id NOT IN (SELECT media_id FROM compaction_offsets)",
         [],
         |row| row.get(0),
     )?;
     if unstashed > 0 {
         // Nothing adds media while a compaction runs, so this can't happen. If it did, those
         // offsets are the old file's, and reading them would give the wrong bytes.
-        tracing::error!("{unstashed} media files have no offset in the compacted pack");
-        tx.execute(
-            "DELETE FROM pack_media WHERE media_id NOT IN (SELECT media_id FROM compaction_offsets)",
-            [],
-        )?;
+        bail!("{unstashed} media files have no offset in the compacted pack");
     }
     tx.execute(
-        "UPDATE pack_media SET \"offset\" = (
-             SELECT c.\"offset\" FROM compaction_offsets c WHERE c.media_id = pack_media.media_id
+        "UPDATE media SET \"offset\" = (
+             SELECT c.\"offset\" FROM compaction_offsets c WHERE c.media_id = media.id
          )",
         [],
     )?;
-    label_committed(tx, generation)?;
     tx.execute("DELETE FROM compaction_offsets", [])?;
     Ok(())
 }
 
-/// Labels the working copy's offsets, and the working copy itself, as those of the commit with
-/// `generation`. An append doesn't move anything, so after one this is all there is to do.
-pub(super) fn label_committed(connection: &rusqlite::Connection, generation: &str) -> Result<()> {
-    connection.execute("UPDATE pack_media SET generation_id = ?", [generation])?;
-    connection.execute(
-        "UPDATE editor_state SET archive_generation = ? WHERE singleton = 1",
-        [generation],
-    )?;
-    Ok(())
-}
-
 /// On open: if the commit the working copy was in the middle of (`record.pending`) is the one on
-/// disk, it landed, and the working copy takes it in, which for a compaction means its stashed
-/// offsets. Otherwise any stash is for a compaction that never landed, and goes.
+/// disk, it landed, and the working copy takes it in: it becomes the base, and for a compaction,
+/// the stashed offsets apply. Otherwise any stash is for a compaction that never landed, and
+/// goes. A save that landed is left with work to commit (its `saved_state_id` was never moved),
+/// so autosave commits the same again: harmless, and simpler than trusting a half-finished save.
 ///
 /// Uncommitted media keeps its rows either way: nothing past the end of the last append is ever
 /// written over, and a compaction carries it into the new file.
@@ -332,27 +327,21 @@ pub(super) fn settle_pending(
     on_disk: &Commit,
 ) -> Result<()> {
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let landed = on_disk
-        .generation
-        .as_deref()
-        .filter(|_| record.pending.as_ref() == Some(on_disk));
-    match landed {
-        Some(generation) => {
-            let stashed: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM compaction_offsets)",
-                [],
-                |row| row.get(0),
-            )?;
-            if stashed {
-                apply_stashed_offsets(&tx, generation)?;
-            } else {
-                label_committed(&tx, generation)?;
-            }
-            advance_base(&tx, on_disk)?;
+    // A commit always has a generation; one that doesn't is a pack never saved.
+    let landed =
+        on_disk.generation.is_some() && record.pending.as_ref() == Some(on_disk);
+    if landed {
+        let stashed: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM compaction_offsets)",
+            [],
+            |row| row.get(0),
+        )?;
+        if stashed {
+            apply_stashed_offsets(&tx)?;
         }
-        None => {
-            tx.execute("DELETE FROM compaction_offsets", [])?;
-        }
+        advance_base(&tx, on_disk)?;
+    } else {
+        tx.execute("DELETE FROM compaction_offsets", [])?;
     }
     tx.commit()?;
     Ok(())
@@ -373,10 +362,10 @@ pub(super) fn find_moved(
         let dir = entry.path();
         let is_pack_dir = entry.file_name().to_string_lossy().starts_with("pack-")
             && entry.file_type().is_ok_and(|kind| kind.is_dir());
-        if !is_pack_dir || dir == except || !dir.join("UNSAVED").is_file() {
+        if !is_pack_dir || dir == except {
             continue;
         }
-        let Some(record) = Record::read_dir(&dir) else {
+        let Some(record) = Record::read_dir(&dir).filter(|record| record.dirty) else {
             continue;
         };
         let Some(old_path) = record.pack_path.clone() else {

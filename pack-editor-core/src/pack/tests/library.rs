@@ -21,33 +21,24 @@ async fn session_with(files: &[(&str, &str)]) -> (tempfile::TempDir, Session, Ve
     for (n, (kind, name)) in files.iter().enumerate() {
         let thumbnail = (*kind != "audio").then(|| vec![0xa0 + n as u8; 4]);
         let (kind, name) = (kind.to_string(), name.to_string());
+        let bytes = format!("{name} {n}");
+        let (width, height, duration) = match kind.as_str() {
+            "audio" => (None, None, Some(10.0)),
+            "video" => (Some(64), Some(48), Some(2.0)),
+            _ => (Some(64), Some(48), None),
+        };
+        let media = RawMedia {
+            file_name: name,
+            file_type: kind,
+            width,
+            height,
+            transparent: Some(false),
+            duration,
+            audio: Some(false),
+            hash: blake3::hash(bytes.as_bytes()).as_bytes().to_vec(),
+        };
         let id = pack
-            .db_execute(move |conn| {
-                let bytes = format!("{name} {n}");
-                let (width, height, duration) = match kind.as_str() {
-                    "audio" => (None, None, Some(10.0)),
-                    "video" => (Some(64), Some(48), Some(2.0)),
-                    _ => (Some(64), Some(48), None),
-                };
-                let id: u64 = conn.query_row(
-                    "INSERT INTO media (file_name, file_type, width, height, transparent,
-                                        duration, audio, hash)
-                     VALUES (?, ?, ?, ?, 0, ?, 0, ?) RETURNING id",
-                    params![
-                        name,
-                        kind,
-                        width,
-                        height,
-                        duration,
-                        blake3::hash(bytes.as_bytes()).as_bytes(),
-                    ],
-                    |row| row.get(0),
-                )?;
-                Ok(id)
-            })
-            .await
-            .unwrap();
-        pack.append_raw_media(id, vec![n as u8], thumbnail)
+            .append_raw_media(media, vec![n as u8], thumbnail)
             .await
             .unwrap();
         ids.push(id);

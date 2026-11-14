@@ -44,18 +44,18 @@ async fn appends_and_rewrites_commit_a_checked_index_and_advance_seq() {
     let id = pack.id();
 
     let kept = insert_staged_audio(&pack, b"kept across every save").await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     let first = committed(&path);
     assert_eq!((first.seq, first.id), (1, id));
 
     // `insert_staged_audio` doesn't mark the pack dirty, and saving a clean pack writes nothing.
     let removed = insert_staged_audio(&pack, b"removed before the in-place save").await;
     pack.set_pack_data("edit", vec![1]).await.unwrap();
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     assert_eq!(committed(&path).seq, 2);
 
     pack.remove_files(vec![removed]).await.unwrap();
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     assert_eq!(committed(&path).seq, 3);
     // A compaction is a commit too, of the same content.
     compact(&pack).await;
@@ -81,7 +81,7 @@ async fn opening_repairs_a_torn_header_from_the_trailer() {
     let path = tmp.path().join("torn.lwpack");
     let pack = new_test_pack(&path, data_dir.path(), "Torn").await;
     let media = insert_staged_audio(&pack, b"survives a torn header").await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     let header = committed(&path);
     pack.close().await;
     drop(pack);
@@ -97,7 +97,7 @@ async fn opening_repairs_a_torn_header_from_the_trailer() {
         .await
         .unwrap();
     assert_eq!(*reopened.header.read().unwrap(), header);
-    assert!(reopened.is_saved().await);
+    assert!(reopened.is_saved());
     let view = reopened.get_view().unwrap();
     assert_eq!(
         view.get_file_data(media).await.unwrap().0,
@@ -116,7 +116,7 @@ async fn opening_refuses_a_header_it_cannot_repair_and_leaves_the_file_alone() {
     let data_dir = tempdir().unwrap();
     let path = tmp.path().join("unrepairable.lwpack");
     let pack = new_test_pack(&path, data_dir.path(), "Unrepairable").await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     pack.close().await;
     drop(pack);
 
@@ -147,7 +147,7 @@ async fn save_as_of_a_saved_pack_gives_the_copy_a_new_id_in_header_and_trailer()
     let copy = tmp.path().join("copy.lwpack");
     let pack = new_test_pack(&path, data_dir.path(), "Original").await;
     insert_staged_audio(&pack, b"copied as committed").await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     let original = committed(&path);
 
     let saved_as = pack.save_as(&copy, |_, _| {}).await.unwrap().unwrap();
@@ -174,20 +174,21 @@ async fn save_as_of_a_saved_pack_gives_the_copy_a_new_id_in_header_and_trailer()
 }
 
 #[tokio::test]
-async fn save_as_with_unsaved_changes_commits_the_next_seq_under_a_new_id() {
+async fn save_as_with_unsaved_changes_writes_a_fresh_pack_under_a_new_id() {
     let tmp = tempdir().unwrap();
     let data_dir = tempdir().unwrap();
     let path = tmp.path().join("original.lwpack");
     let copy = tmp.path().join("edited-copy.lwpack");
     let pack = new_test_pack(&path, data_dir.path(), "Original").await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     let original = committed(&path);
     pack.set_pack_data("unsaved", vec![1]).await.unwrap();
 
     let saved_as = pack.save_as(&copy, |_, _| {}).await.unwrap().unwrap();
     let copied = committed(&copy);
     assert_ne!(copied.id, original.id);
-    assert_eq!(copied.seq, original.seq + 1);
+    assert_eq!(copied.seq, 1, "a pack of its own");
+    assert_eq!(committed(&path), original, "the original is left as it was");
     assert_eq!(
         copied.index_offset, HEADER_SIZE as u64,
         "no media, so the index follows the header"
@@ -214,28 +215,4 @@ async fn an_untitled_draft_first_saves_as_seq_one_under_its_own_id() {
     let header = committed(&destination);
     assert_eq!((header.seq, header.id), (1, id));
     assert_eq!(*opened.header.read().unwrap(), header);
-}
-
-#[tokio::test]
-async fn discarding_changes_refuses_an_index_that_no_longer_matches_its_trailer() {
-    let tmp = tempdir().unwrap();
-    let data_dir = tempdir().unwrap();
-    let path = tmp.path().join("discard.lwpack");
-    let pack = new_test_pack(&path, data_dir.path(), "Discard").await;
-    pack.save(|_, _| {}).await.unwrap();
-    let header = committed(&path);
-    pack.set_pack_data("unsaved", vec![1]).await.unwrap();
-
-    damage(&path, header.index_offset + 100, b"scribbled over");
-    let error = pack
-        .discard_changes()
-        .await
-        .expect_err("a damaged index can't be restored");
-    assert!(
-        matches!(
-            error.downcast_ref::<ReadError>(),
-            Some(ReadError::DamagedIndex)
-        ),
-        "{error:#}"
-    );
 }

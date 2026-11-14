@@ -91,7 +91,7 @@ impl Fixture {
         let pack = new_test_pack(&path, data.path(), "Thumbs").await;
         let p = import(&pack, "p.webp", P, P_THUMB).await;
         let q = import(&pack, "q.webp", Q, Q_THUMB).await;
-        pack.save(|_, _| {}).await.unwrap();
+        pack.save().await.unwrap();
         Self {
             _tmp: tmp,
             data,
@@ -138,7 +138,7 @@ async fn an_import_puts_its_thumbnail_after_its_bytes_and_the_index_only_its_len
         vec![(p, P_THUMB.to_vec()), (q, Q_THUMB.to_vec())]
     );
 
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     let layout = committed_layout(&path);
     assert_eq!(
         layout[&p],
@@ -183,7 +183,7 @@ async fn a_compaction_moves_thumbnails_with_their_media() {
     let fixture = Fixture::new().await;
     fixture.pack.remove_files(vec![fixture.p]).await.unwrap();
     drop_history(&fixture.pack).await;
-    fixture.pack.save(|_, _| {}).await.unwrap();
+    fixture.pack.save().await.unwrap();
     compact(&fixture.pack).await;
 
     let header = engine_view(&fixture.path).unwrap().0;
@@ -221,7 +221,7 @@ async fn a_compaction_carries_an_unsaved_imports_thumbnail() {
     let fixture = Fixture::new().await;
     fixture.pack.remove_files(vec![fixture.p]).await.unwrap();
     drop_history(&fixture.pack).await;
-    fixture.pack.save(|_, _| {}).await.unwrap();
+    fixture.pack.save().await.unwrap();
     let r_thumb = vec![0x9c; 900];
     let r = import(&fixture.pack, "r.webp", &[0x9d; 2500], &r_thumb).await;
     compact(&fixture.pack).await;
@@ -229,7 +229,7 @@ async fn a_compaction_carries_an_unsaved_imports_thumbnail() {
         read_thumbnails(&fixture.pack, &[r, fixture.q]),
         vec![(fixture.q, Q_THUMB.to_vec()), (r, r_thumb.clone())]
     );
-    fixture.pack.save(|_, _| {}).await.unwrap();
+    fixture.pack.save().await.unwrap();
     assert_eq!(
         committed_layout(&fixture.path)[&r].2,
         Some(r_thumb.len() as u64)
@@ -243,7 +243,7 @@ async fn a_compaction_carries_an_unsaved_imports_thumbnail() {
 async fn clearing_takes_a_deleted_files_thumbnail_and_leaves_live_ones() {
     let mut fixture = Fixture::new().await;
     fixture.pack.remove_files(vec![fixture.p]).await.unwrap();
-    fixture.pack.save(|_, _| {}).await.unwrap();
+    fixture.pack.save().await.unwrap();
     assert!(
         contains(&fixture.path, P_THUMB),
         "undo can still bring it back"
@@ -269,9 +269,9 @@ async fn clearing_takes_a_deleted_files_thumbnail_and_leaves_live_ones() {
 async fn undoing_a_deletion_brings_its_thumbnail_back() {
     let fixture = Fixture::new().await;
     fixture.pack.remove_files(vec![fixture.p]).await.unwrap();
-    fixture.pack.save(|_, _| {}).await.unwrap();
+    fixture.pack.save().await.unwrap();
     fixture.pack.undo().await.unwrap();
-    fixture.pack.save(|_, _| {}).await.unwrap();
+    fixture.pack.save().await.unwrap();
     assert_eq!(
         committed_layout(&fixture.path)[&fixture.p].2,
         Some(P_THUMB.len() as u64)

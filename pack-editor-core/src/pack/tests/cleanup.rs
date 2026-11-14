@@ -25,7 +25,7 @@ async fn discarded_working_copy_waits_for_checked_out_connection() {
 async fn saved_working_copy_waits_for_preview_view() {
     let data = tempfile::tempdir().unwrap();
     let pack = new_test_pack(&data.path().join("saved.lwpack"), data.path(), "Saved").await;
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     let dir = pack.dir().to_path_buf();
     let view = pack.get_view().unwrap();
     pack.close().await;
@@ -41,14 +41,15 @@ async fn lifecycle_cleanup_with_session_owning_final_pack_reference() {
     let original = data.path().join("original.lwpack");
     let copy = data.path().join("copy.lwpack");
     let pack = Arc::new(new_test_pack(&original, data.path(), "Original").await);
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     let old_dir = pack.dir().to_path_buf();
     let mut session = Session::open(pack.clone()).unwrap();
     session
         .set_metadata(MetadataField::Name("Copy".into()))
         .unwrap();
     let saved_as = pack.save_as(&copy, |_, _| {}).await.unwrap().unwrap();
-    pack.close().await;
+    // The original stays at its last commit, and its draft goes.
+    pack.close_and_discard().await;
     drop(pack);
     drop(session);
     assert!(!old_dir.exists());
@@ -56,15 +57,18 @@ async fn lifecycle_cleanup_with_session_owning_final_pack_reference() {
     let copy_dir = saved_as.dir().to_path_buf();
     let mut session = Session::open(Arc::new(saved_as)).unwrap();
     session
-        .set_metadata(MetadataField::Name("Discard this".into()))
+        .set_metadata(MetadataField::Name("Edited copy".into()))
         .unwrap();
-    session.pack().discard_changes().await.unwrap();
-    assert_eq!(session.pack().name(), "Copy");
+    session.pack().save().await.unwrap();
     session.pack().close().await;
     drop(session);
     assert!(!copy_dir.exists());
 
     let reopened = MediaPack::open(copy, data.path()).await.unwrap();
-    assert_eq!(reopened.name(), "Copy");
+    assert_eq!(reopened.name(), "Edited copy");
     reopened.close().await;
+
+    let original = MediaPack::open(original, data.path()).await.unwrap();
+    assert_eq!(original.name(), "Original");
+    original.close().await;
 }

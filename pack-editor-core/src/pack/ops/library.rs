@@ -191,8 +191,8 @@ pub fn thumbnail_ranges(connection: &Connection, ids: &[u64]) -> Result<Vec<(u64
     }
     let selected = media_id_array(ids)?;
     let mut statement = connection.prepare_cached(
-        "SELECT media_id, \"offset\" + length, thumbnail_length FROM pack_media
-         WHERE media_id IN (SELECT value FROM rarray(?)) AND thumbnail_length > 0",
+        "SELECT id, \"offset\" + length, thumbnail_length FROM media
+         WHERE id IN (SELECT value FROM rarray(?)) AND thumbnail_length > 0",
     )?;
     let rows = statement.query_map(params![selected], |row| {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?))

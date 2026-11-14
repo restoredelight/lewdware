@@ -8,9 +8,9 @@
 //!
 //! What's still needed, besides the header and the committed index and trailer:
 //! - the media the committed index references, which readers may be using;
-//! - every range the working copy's `pack_media` still points at: live media (imported straight
-//!   into the pack, so committed or not), and deleted media that undo can bring back. Close drops history (and the deleted media only it kept) first,
-//!   so what that media held is cleared then.
+//! - every range the working copy's media takes: live media (imported straight into the pack,
+//!   so committed or not), and deleted media that undo can bring back. Close drops history (and
+//!   the deleted media only it kept) first, so what that media held is cleared then.
 //!
 //! Between compactions, garbage mostly grows: appends go at the end of the last append, past all
 //! of it, and nothing that becomes garbage is referenced again (deleted media that leaves the
@@ -130,10 +130,11 @@ pub(super) fn index_file_media_ranges(path: &Path) -> Result<RangeSet> {
     index_media_ranges(&connection)
 }
 
-/// The ranges the working copy's `pack_media` points at, thumbnails included.
+/// The ranges the working copy's media takes in the pack (deleted media undo can bring back
+/// included), thumbnails included.
 pub(super) fn working_media_ranges(connection: &rusqlite::Connection) -> Result<RangeSet> {
     let mut statement = connection
-        .prepare("SELECT \"offset\", length + COALESCE(thumbnail_length, 0) FROM pack_media")?;
+        .prepare("SELECT \"offset\", length + COALESCE(thumbnail_length, 0) FROM media")?;
     let ranges = statement
         .query_map([], |row| {
             let offset: u64 = row.get(0)?;
@@ -423,7 +424,7 @@ impl MediaPack {
     /// Clears the garbage nothing needs any more (see the module docs).
     ///
     /// The caller holds `save_serial`: clearing must never overlap a save or a compaction, which
-    /// move the committed end, add `pack_media` rows, and for a compaction swap the file. A
+    /// move the committed end, add media, and for a compaction swap the file. A
     /// failure is logged, not returned: the pack is correct either way, and the next pass tries
     /// again.
     pub(super) async fn clear_garbage(&self) {
@@ -432,11 +433,11 @@ impl MediaPack {
         }
     }
 
-    /// Throws away whatever the pack holds past its last commit: cuts the file off at the
-    /// committed end, and clears everything before it the committed index doesn't reference.
-    /// `ignore_working`: the working copy is being discarded, so what it points at doesn't count
-    /// as needed. The caller holds `save_serial`.
-    pub(super) async fn discard_uncommitted_locked(&self, ignore_working: bool) {
+    /// Throws away whatever the pack holds past its last commit, for a draft being thrown away:
+    /// cuts the file off at the committed end, and clears everything before it the committed
+    /// index doesn't reference (the working copy is going, so what it points at isn't needed).
+    pub(super) async fn discard_uncommitted_media(&self) {
+        let _save = self.save_serial.lock().await;
         let end = save::committed_end(&self.header.read().unwrap());
         {
             let mut tail = self.tail.lock().await;
@@ -457,15 +458,9 @@ impl MediaPack {
                 Err(error) => tracing::warn!("could not cut off discarded media: {error}"),
             }
         }
-        if let Err(error) = self.try_clear_garbage(ignore_working).await {
+        if let Err(error) = self.try_clear_garbage(true).await {
             tracing::warn!("could not clear discarded media from the pack: {error:#}");
         }
-    }
-
-    /// [`discard_uncommitted_locked`](Self::discard_uncommitted_locked), taking `save_serial`.
-    pub(super) async fn discard_uncommitted_media(&self, ignore_working: bool) {
-        let _save = self.save_serial.lock().await;
-        self.discard_uncommitted_locked(ignore_working).await;
     }
 
     async fn try_clear_garbage(&self, ignore_working: bool) -> Result<()> {

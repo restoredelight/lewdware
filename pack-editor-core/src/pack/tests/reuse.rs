@@ -78,12 +78,12 @@ impl Scenario {
         let pack = new_test_pack(&path, data.path(), "One").await;
         let a = insert_staged_audio(&pack, A).await;
         let b = insert_staged_audio(&pack, B).await;
-        pack.save(|_, _| {}).await.unwrap();
+        pack.save().await.unwrap();
         assert_eq!(pack.header.read().unwrap().index_offset, MEDIA_END);
         pack.set_metadata_name("Two".into(), "Rename".into())
             .await
             .unwrap();
-        pack.save(|_, _| {}).await.unwrap();
+        pack.save().await.unwrap();
         let header = pack.header.read().unwrap().clone();
         assert!(header.index_offset > MEDIA_END, "the second commit appends");
         pack.set_metadata_name("Three".into(), "Rename".into())
@@ -119,7 +119,7 @@ async fn commits_without_media_alternate_between_two_places_and_the_file_stops_g
     let mut lengths = Vec::new();
     for round in 0..6 {
         pack.set_pack_data("edit", vec![round]).await.unwrap();
-        pack.save(|_, _| {}).await.unwrap();
+        pack.save().await.unwrap();
         let header = pack.header.read().unwrap().clone();
         assert_eq!(
             file_len(&scenario.path),
@@ -160,7 +160,7 @@ async fn a_commit_after_an_import_appends() {
     let scenario = Scenario::new().await;
     let end = committed_end(&scenario.pack.header.read().unwrap());
     let c = insert_staged_audio(&scenario.pack, &[0xc3; 700]).await;
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     let header = scenario.pack.header.read().unwrap().clone();
     assert_eq!(header.index_offset, end + 700);
     assert_eq!(engine_view(&scenario.path).unwrap().1[&c], vec![0xc3; 700]);
@@ -173,7 +173,7 @@ async fn a_commit_after_an_import_appends() {
             .set_pack_data("edit", vec![round])
             .await
             .unwrap();
-        scenario.pack.save(|_, _| {}).await.unwrap();
+        scenario.pack.save().await.unwrap();
         places.push(scenario.pack.header.read().unwrap().index_offset);
     }
     assert_eq!(places, vec![header.index_end(), end + 700]);
@@ -186,10 +186,10 @@ async fn a_commit_after_an_import_appends() {
 async fn an_index_doesnt_go_over_media_undo_can_bring_back() {
     let scenario = Scenario::new().await;
     scenario.pack.remove_files(vec![scenario.b]).await.unwrap();
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     assert_eq!(scenario.pack.header.read().unwrap().index_offset, MEDIA_END);
     scenario.pack.undo().await.unwrap();
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     assert_eq!(engine_view(&scenario.path).unwrap().1, scenario.media());
     scenario.pack.close().await;
 }
@@ -199,11 +199,11 @@ async fn an_index_doesnt_go_over_media_undo_can_bring_back() {
 #[tokio::test]
 async fn a_reused_space_is_cleared_again_once_its_index_is_replaced() {
     let scenario = Scenario::new().await;
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     let reused = scenario.pack.header.read().unwrap().clone();
     assert_eq!(reused.index_offset, MEDIA_END);
     scenario.pack.set_pack_data("edit", vec![1]).await.unwrap();
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     assert_ne!(
         scenario.pack.header.read().unwrap().index_offset,
         reused.index_offset
@@ -276,7 +276,7 @@ async fn crash_at(step: Step, expect: Expect) {
     });
     let error = scenario
         .pack
-        .save(|_, _| {})
+        .save()
         .await
         .expect_err("the failpoint stops the save");
     assert!(format!("{error:#}").contains("failpoint"), "{error:#}");
@@ -336,7 +336,7 @@ async fn crash_at(step: Step, expect: Expect) {
             .set_metadata_name(name.into(), "Rename".into())
             .await
             .unwrap();
-        reopened.save(|_, _| {}).await.unwrap();
+        reopened.save().await.unwrap();
         assert_eq!(name_in(&crashed), name, "{label}: saving after reopening");
         assert_eq!(
             engine_view(&crashed).unwrap().1,
@@ -358,7 +358,7 @@ async fn crash_at(step: Step, expect: Expect) {
             .set_metadata_name(name.into(), "Rename".into())
             .await
             .unwrap();
-        scenario.pack.save(|_, _| {}).await.unwrap();
+        scenario.pack.save().await.unwrap();
         assert_eq!(name_in(&scenario.path), name, "{label}: saving again");
         assert_eq!(engine_view(&scenario.path).unwrap().1, scenario.media());
     }
@@ -410,7 +410,7 @@ impl Seek for Racing {
 async fn a_reader_of_the_previous_header_retries_when_its_index_is_cut_off() {
     let scenario = Scenario::new().await;
     let before = fs::read(&scenario.path).unwrap();
-    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario.pack.save().await.unwrap();
     let after = fs::read(&scenario.path).unwrap();
     assert!(after.len() < before.len(), "the file was cut off");
     scenario.pack.close().await;

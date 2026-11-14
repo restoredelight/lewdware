@@ -30,20 +30,17 @@ async fn large_pack(dir: &Path) -> MediaPack {
             )?;
         }
         for media in 0..MEDIA {
+            // One byte each, back to back after the header (set below).
             let id: u64 = tx.query_row(
-                "INSERT INTO media (file_name, file_type, width, height, transparent, hash) \
-                 VALUES (?, 'image', 640, 480, 0, ?) RETURNING id",
+                "INSERT INTO media (file_name, file_type, width, height, transparent, hash,
+                                    \"offset\", length)
+                 VALUES (?, 'image', 640, 480, 0, ?, ?, 1) RETURNING id",
                 params![
                     format!("file-{media}"),
-                    blake3::hash(&media.to_le_bytes()).as_bytes()
+                    blake3::hash(&media.to_le_bytes()).as_bytes(),
+                    64 + media,
                 ],
                 |row| row.get(0),
-            )?;
-            // One byte each, back to back after the header (set below).
-            tx.execute(
-                "INSERT INTO pack_media (media_id, generation_id, \"offset\", length)
-                 VALUES (?, '', ?, 1)",
-                params![id, 64 + media],
             )?;
             for k in 0..TAGS_PER_FILE {
                 tx.execute(
@@ -349,8 +346,7 @@ async fn save_timing() {
     pack.db_execute(|mut conn| {
         let tx = conn.transaction()?;
         tx.execute(
-            "UPDATE pack_media SET \"offset\" = 64 + (media_id - 1) * (1 + ?1),
-                                   thumbnail_length = ?1",
+            "UPDATE media SET \"offset\" = 64 + (id - 1) * (1 + ?1), thumbnail_length = ?1",
             params![THUMBNAIL],
         )?;
         tx.commit()?;
@@ -366,9 +362,9 @@ async fn save_timing() {
         .set_len(end)
         .unwrap();
     *pack.tail.lock().await = end;
-    pack.mark_unsaved_now().unwrap();
+    pack.mark_unsaved();
     let start = Instant::now();
-    pack.save(|_, _| {}).await.unwrap();
+    pack.save().await.unwrap();
     println!("first save {:.1?}", start.elapsed());
 
     let mut times = Vec::new();
@@ -382,9 +378,9 @@ async fn save_timing() {
         })
         .await
         .unwrap();
-        pack.mark_unsaved_now().unwrap();
+        pack.mark_unsaved();
         let start = Instant::now();
-        pack.save(|_, _| {}).await.unwrap();
+        pack.save().await.unwrap();
         times.push(start.elapsed());
     }
     report("save after a one-row edit", times);

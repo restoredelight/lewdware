@@ -153,6 +153,8 @@ pub struct Root {
     /// The open pack's name, while the editor says its old unsaved changes were discarded.
     stale_draft_notice: Option<String>,
     stale_draft_focused: bool,
+    /// The Save As modal took focus, so it goes back when the save is done.
+    save_modal_focused: bool,
     /// What the window title was last set to.
     title: String,
     /// Bumped by every save, so an idle compaction only runs for the latest one.
@@ -182,6 +184,7 @@ impl Root {
             autosave: Autosave::default(),
             stale_draft_notice: None,
             stale_draft_focused: false,
+            save_modal_focused: false,
             title: APP_TITLE.to_string(),
             idle_compaction: 0,
             quit_after_close: false,
@@ -491,7 +494,7 @@ impl Root {
                 let pack = pack.clone();
                 runtime::run(async move {
                     let _awake = keep_awake::acquire("Saving a pack").await;
-                    pack.save(|_, _| {}).await?;
+                    pack.save().await?;
                     if let Some(path) = pack.path() {
                         recents::remember_pack(path, pack.name())?;
                     }
@@ -710,7 +713,7 @@ impl Root {
                 async move {
                     imports_closed.await;
                     let draft = pack.is_untitled().then(|| pack.id());
-                    let saved = pack.is_saved().await;
+                    let saved = pack.is_saved();
                     if discard {
                         pack.close_and_discard().await;
                     } else {
@@ -1029,6 +1032,39 @@ impl Root {
         ))
     }
 
+    /// While the pack is being saved to a new file: its progress, over everything, so nothing is
+    /// edited until the editor is on the new file (see [`SaveProgress`]).
+    fn save_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let editor = self.editor()?;
+        let Some(progress) = editor.read(cx).saving else {
+            if self.save_modal_focused {
+                self.save_modal_focused = false;
+                window.focus(&self.focus, cx);
+            }
+            return None;
+        };
+        let name = editor.read(cx).pack().name();
+        if !self.save_modal_focused {
+            self.save_modal_focused = true;
+            window.focus(&self.dialog_focus, cx);
+        }
+        let status = if progress.waiting_for_import {
+            "Waiting for the import to finish...".to_string()
+        } else if progress.total > 0 {
+            format!("Copying media... {}%", progress.copied * 100 / progress.total)
+        } else {
+            "Saving...".to_string()
+        };
+        Some(ui::dialog_window(
+            format!("Saving \"{name}\""),
+            px(360.),
+            div().p_4().child(ui::readout(status)),
+            |_, _| {},
+            &self.dialog_focus,
+            window,
+        ))
+    }
+
     /// "Name - Lewdware pack editor". No unsaved marker: autosave keeps the file current.
     fn update_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = match self.editor() {
@@ -1076,18 +1112,19 @@ impl Render for Root {
         };
         self.update_title(window, cx);
         let dialog = self.close_dialog(window, cx);
+        let save_modal = self.save_modal(window, cx);
         let stale_draft = self.stale_draft_dialog(window, cx);
 
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Undo, _, cx| {
-                if let Some(editor) = this.editor() {
+                if let Some(editor) = this.editor().filter(|e| e.read(cx).saving.is_none()) {
                     editor.update(cx, |editor, cx| editor.undo(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &Redo, _, cx| {
-                if let Some(editor) = this.editor() {
+                if let Some(editor) = this.editor().filter(|e| e.read(cx).saving.is_none()) {
                     editor.update(cx, |editor, cx| editor.redo(cx));
                 }
             }))
@@ -1118,6 +1155,7 @@ impl Render for Root {
             .font_family(theme::FONT_SANS)
             .child(body)
             .children(dialog)
+            .children(save_modal)
             .children(stale_draft)
     }
 }
@@ -1284,9 +1322,9 @@ async fn save_to_new_file<Guard: Send + 'static>(
     set_progress(Some(SaveProgress::default()), cx);
 
     let (sender, mut progress) = futures::channel::mpsc::unbounded::<SaveProgress>();
-    let on_progress = move |saved, total| {
+    let on_progress = move |copied, total| {
         let _ = sender.unbounded_send(SaveProgress {
-            saved,
+            copied,
             total,
             waiting_for_import: false,
         });
@@ -1328,8 +1366,9 @@ async fn save_to_new_file<Guard: Send + 'static>(
     }
     let session = runtime::blocking(move || Session::open(Arc::new(new_pack))).await??;
     if !was_untitled {
-        // The old file stays as it was; its working copy is done with.
-        runtime::run(async move { pack.close().await }).await?;
+        // The old file stays at its last commit; its working copy, and anything it imported
+        // since, go.
+        runtime::run(async move { pack.close_and_discard().await }).await?;
     }
     Ok(Saved::As(Box::new(session)))
 }

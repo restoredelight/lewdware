@@ -2,8 +2,10 @@
 //! [{"path":"/tmp/clip.mp4","info":{"type":"video","width":640,"height":360,
 //! "duration":4.0,"audio":true,"transparent":false}}]. Respects XDG_DATA_HOME.
 use anyhow::Result;
-use pack_editor_core::{pack::MediaPack, recents};
-use rusqlite::params;
+use pack_editor_core::{
+    pack::{MediaPack, RawMedia},
+    recents,
+};
 use serde::Deserialize;
 use shared::encode::FileInfo;
 use std::path::PathBuf;
@@ -26,19 +28,24 @@ async fn main() -> Result<()> {
         Some(path) => MediaPack::new(path.clone(), &data, "Preview fixtures").await?,
         None => MediaPack::new_unsaved(&data, "Preview fixtures").await?,
     };
-    let conn = pack.connection()?;
     for (n, fixture) in fixtures.iter().enumerate() {
         let bytes = std::fs::read(&fixture.path)?;
         let name = fixture.path.file_name().unwrap().to_string_lossy();
         let p = fixture.info.to_parts();
-        let id: u64 = conn.query_row(
-            "INSERT INTO media (file_name,file_type,width,height,transparent,duration,audio,hash) VALUES (?,?,?,?,?,?,?,?) RETURNING id",
-            params![format!("{n:02} {name}"),p.file_type.as_str(),p.width,p.height,p.transparent,p.duration,p.audio,blake3::hash(&bytes).as_bytes()], |r| r.get(0))?;
-        pack.append_raw_media(id, bytes, None).await?;
+        let media = RawMedia {
+            file_name: format!("{n:02} {name}"),
+            file_type: p.file_type.as_str().to_string(),
+            width: p.width,
+            height: p.height,
+            transparent: p.transparent,
+            duration: p.duration,
+            audio: p.audio,
+            hash: blake3::hash(&bytes).as_bytes().to_vec(),
+        };
+        pack.append_raw_media(media, bytes, None).await?;
     }
-    drop(conn);
     if let Some(path) = destination {
-        pack.save(|_, _| {}).await?;
+        pack.save().await?;
         recents::remember_pack(&path, pack.name())?;
     } else {
         recents::remember_draft(pack.id(), pack.name())?;

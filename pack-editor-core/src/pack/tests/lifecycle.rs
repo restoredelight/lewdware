@@ -57,7 +57,7 @@ async fn renaming_the_pack_updates_the_cached_name_and_undoes() {
     assert_eq!(applied.history.undo_label.as_deref(), Some("Rename pack"));
     assert_eq!(session.pack().name(), "Renamed");
     assert_eq!(session.metadata().name, "Renamed");
-    assert!(!session.pack().is_saved_now());
+    assert!(!session.pack().is_saved());
 
     let (session, undone) = on_ui(session, |s| s.undo()).await;
     undone.unwrap();

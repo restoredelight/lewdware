@@ -114,7 +114,7 @@ pub fn list() -> Vec<RecentPack> {
                 .and_then(|id| base.as_ref().map(|b| b.join(id)));
             let draft_exists = draft_dir
                 .as_ref()
-                .is_some_and(|d| d.join("UNSAVED").is_file());
+                .is_some_and(|d| d.join("index.db").is_file());
             if draft_exists {
                 if let Some(name) = draft_dir
                     .and_then(|d| rusqlite::Connection::open(d.join("index.db")).ok())

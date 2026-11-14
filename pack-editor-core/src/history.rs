@@ -220,9 +220,7 @@ pub fn record_media_visibility<T>(
         |row| row.get(0),
     )?;
     let storage_bytes: i64 = tx.query_row(
-        "SELECT COALESCE(SUM(COALESCE(p.length, 0)), 0)
-         FROM media m LEFT JOIN pack_media p ON p.media_id = m.id
-         WHERE m.id IN (SELECT value FROM rarray(?))",
+        "SELECT COALESCE(SUM(length), 0) FROM media WHERE id IN (SELECT value FROM rarray(?))",
         params![&selected],
         |row| row.get(0),
     )?;
@@ -625,8 +623,8 @@ fn trim(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Drops deleted media no history entry can bring back. Its bytes in the pack lose their
-/// `pack_media` row with it, so they're garbage, cleared after the next commit (`garbage.rs`).
+/// Drops deleted media no history entry can bring back. Nothing records its bytes in the pack
+/// then, so they're garbage, cleared after the next commit (`garbage.rs`).
 fn collect_garbage(tx: &Transaction<'_>) -> Result<()> {
     tx.execute(
         "DELETE FROM media WHERE deleted = TRUE

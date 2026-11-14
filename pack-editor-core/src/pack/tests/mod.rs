@@ -92,26 +92,20 @@ pub(super) async fn compact(pack: &MediaPack) {
 // the same pack and `media.file_name` is UNIQUE.
 // Returns the assigned media id.
 pub(super) async fn insert_staged_audio(pack: &MediaPack, content: &[u8]) -> u64 {
-    let filename = Uuid::new_v4().to_string();
-    let hash_bytes = *blake3::hash(content).as_bytes();
-    let id = pack
-        .db_execute(move |mut conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let id: u64 = tx.query_row(
-                "INSERT INTO media (file_name, file_type, duration, hash) \
-                 VALUES (?, 'audio', 1.0, ?) RETURNING id",
-                params![filename, hash_bytes],
-                |row| row.get("id"),
-            )?;
-            tx.commit()?;
-            Ok(id)
-        })
+    pack.append_raw_media(raw_audio(content), content.to_vec(), None)
         .await
-        .unwrap();
-    pack.append_raw_media(id, content.to_vec(), None)
-        .await
-        .unwrap();
-    id
+        .unwrap()
+}
+
+/// A minimal audio row for `content`, named with a fresh UUID (`media.file_name` is UNIQUE).
+fn raw_audio(content: &[u8]) -> RawMedia {
+    RawMedia {
+        file_name: Uuid::new_v4().to_string(),
+        file_type: "audio".to_string(),
+        duration: Some(1.0),
+        hash: blake3::hash(content).as_bytes().to_vec(),
+        ..RawMedia::default()
+    }
 }
 
 pub(super) async fn read_pack_behaviour(pack: &MediaPack) -> Behaviour {
@@ -130,23 +124,8 @@ pub(super) async fn add_staged_file(
     let mut content = content.to_vec();
     content.extend_from_slice(&unique.to_le_bytes());
 
-    let filename = Uuid::new_v4().to_string();
-    let hash_bytes = *blake3::hash(&content).as_bytes();
     let id = pack
-        .db_execute(move |mut conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let id: u64 = tx.query_row(
-                "INSERT INTO media (file_name, file_type, duration, hash) \
-                 VALUES (?, 'audio', 1.0, ?) RETURNING id",
-                params![filename, hash_bytes],
-                |row| row.get("id"),
-            )?;
-            tx.commit()?;
-            Ok(id)
-        })
-        .await
-        .unwrap();
-    pack.append_raw_media(id, content.clone(), None)
+        .append_raw_media(raw_audio(&content), content.clone(), None)
         .await
         .unwrap();
 

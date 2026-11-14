@@ -21,7 +21,6 @@ impl MediaPack {
     /// Edgeware importer's converted behaviour.json) -- `name` is the table's primary key, so a
     /// repeat write for the same name replaces it.
     pub async fn set_pack_data(&self, name: &str, blob: Vec<u8>) -> Result<()> {
-        let _handle = self.saving.read().await;
         let name = name.to_string();
         let label = format!("Edit pack data \"{name}\"");
         self.db_execute(move |connection| {
@@ -34,7 +33,8 @@ impl MediaPack {
             })
         })
         .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     /// Reads a named blob from the pack's `pack_data` table (e.g. `"behaviour"`). `None` if the
@@ -42,7 +42,6 @@ impl MediaPack {
     /// by a tool that populates it, is expected, not an error. Mirrors the engine's own
     /// `lewdware::media::pack::MediaPack::get_pack_data`.
     pub async fn get_pack_data(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        let _handle = self.saving.read().await;
         let name = name.to_string();
         self.db_execute(move |conn| {
             conn.query_row(
@@ -59,7 +58,6 @@ impl MediaPack {
     /// The stored behaviour document, whole. The editor's surfaces read through typed queries
     /// instead; whole-document reads remain useful at serialization boundaries and in tests.
     pub async fn get_behaviour(&self) -> Result<Behaviour> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| read_behaviour(&conn)).await
     }
 
@@ -73,7 +71,6 @@ impl MediaPack {
         behaviour: Behaviour,
         metadata: Metadata,
     ) -> Result<()> {
-        let _handle = self.saving.read().await;
         let metadata_for_db = metadata.clone();
         self.db_execute(move |mut connection| {
             let tx =
@@ -85,7 +82,8 @@ impl MediaPack {
         })
         .await?;
         *self.metadata.write().unwrap() = metadata;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     /// Replaces the whole document in one history entry.
@@ -93,14 +91,14 @@ impl MediaPack {
     /// Author edits normally go through [`MediaPack::behaviour_edit`]. This remains available for
     /// callers that genuinely need an undoable whole-document replacement and for test setup.
     pub async fn replace_behaviour(&self, behaviour: Behaviour, label: String) -> Result<()> {
-        let _handle = self.saving.read().await;
         self.db_execute(move |connection| {
             history::record(&connection, &label, 0, &[], |tx| {
                 write_behaviour(tx, &behaviour)
             })
         })
         .await?;
-        self.mark_unsaved().await
+        self.mark_unsaved();
+        Ok(())
     }
 
     /// Points each of `slots` at `media_id`, but only those still empty.
@@ -109,7 +107,6 @@ impl MediaPack {
         slots: Vec<MediaSlot>,
         media_id: u64,
     ) -> Result<Vec<MediaSlot>> {
-        let _handle = self.saving.read().await;
         let filled = self
             .db_execute(move |mut connection| {
                 let tx = connection
@@ -132,7 +129,7 @@ impl MediaPack {
             .await?;
 
         if !filled.is_empty() {
-            self.mark_unsaved().await?;
+            self.mark_unsaved();
         }
 
         Ok(filled)
@@ -140,15 +137,13 @@ impl MediaPack {
 
     /// Runs one read against the behaviour tables.
     ///
-    /// The query half of [`MediaPack::behaviour_edit`]: takes the saving lock, hops to the blocking
-    /// pool, and hands the closure a connection. Every typed query goes through it so none of them
-    /// has to remember the lock.
+    /// The query half of [`MediaPack::behaviour_edit`]: hops to the blocking pool and hands the
+    /// closure a connection.
     pub async fn behaviour_query<T, F>(&self, query: F) -> Result<T>
     where
         T: Send + 'static,
         F: Fn(&rusqlite::Connection) -> Result<T> + Send + 'static,
     {
-        let _handle = self.saving.read().await;
         self.db_execute(move |conn| query(&conn)).await
     }
 
@@ -179,7 +174,6 @@ impl MediaPack {
         &self,
         action: BehaviourAction<P>,
     ) -> Result<BehaviourOutcome> {
-        let _handle = self.saving.read().await;
         let mut action = Some(action);
         let (outcome, changed) = self
             .db_execute(move |connection| {
@@ -187,7 +181,7 @@ impl MediaPack {
             })
             .await?;
         if changed {
-            self.mark_unsaved().await?;
+            self.mark_unsaved();
         }
         Ok(outcome)
     }
