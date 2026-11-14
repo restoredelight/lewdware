@@ -410,7 +410,7 @@ impl Inspector {
 
     /// Escape in a field: put back what's stored and leave it, so the blur commits nothing.
     fn revert_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.blur(cx);
+        crate::app::leave_field(window, cx);
         self.name_error = None;
         self.sync_fields(window, cx);
         cx.notify();

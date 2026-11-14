@@ -285,7 +285,7 @@ impl VocabularyView {
         if done.is_none() {
             self.error = self.editor.read(cx).error.clone();
         }
-        window.blur(cx);
+        crate::app::leave_field(window, cx);
         cx.notify();
     }
 

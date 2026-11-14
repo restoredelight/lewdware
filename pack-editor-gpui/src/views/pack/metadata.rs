@@ -232,7 +232,7 @@ impl MetadataView {
         let stored = field.stored(&self.editor.read(cx).session().metadata());
         let input = self.input(field).clone();
         input.update(cx, |input, cx| input.set_value(stored, window, cx));
-        window.blur(cx);
+        crate::app::leave_field(window, cx);
     }
 
     fn input(&self, field: Field) -> &Entity<InputState> {

@@ -240,7 +240,7 @@ impl MediaSlotView {
                 editor.apply(cx, |s: &mut Session| s.set_media_slot(&slot, id));
             }
         });
-        window.blur(cx);
+        crate::app::leave_field(window, cx);
         cx.emit(SlotEvent::Changed);
         cx.notify();
     }
@@ -367,7 +367,7 @@ impl MediaSlotView {
                 if let ViewerEvent::Close = event {
                     // Dropping the entity stops its preview and frees its image (`media-gpui`).
                     this.viewer = None;
-                    window.blur(cx);
+                    crate::app::leave_field(window, cx);
                     cx.notify();
                 }
             },
@@ -485,7 +485,7 @@ impl MediaSlotView {
                                 cx.stop_propagation();
                                 entity.update(cx, |this, cx| {
                                     this.close_picker(cx);
-                                    window.blur(cx);
+                                    crate::app::leave_field(window, cx);
                                 });
                             }
                         }
@@ -539,7 +539,7 @@ impl MediaSlotView {
                 body,
                 move |window, cx| {
                     entity.update(cx, |this, cx| this.close_picker(cx));
-                    window.blur(cx);
+                    crate::app::leave_field(window, cx);
                 },
                 &self.dialog_focus,
                 window,

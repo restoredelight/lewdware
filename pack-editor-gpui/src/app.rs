@@ -18,8 +18,8 @@ use anyhow::{anyhow, Context as _};
 use futures::{FutureExt, StreamExt};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    actions, div, px, AsyncApp, Context, Entity, FocusHandle, FontWeight, SharedString, Task,
-    WeakEntity, Window,
+    actions, div, px, App, AsyncApp, Context, Entity, FocusHandle, FontWeight, Global,
+    SharedString, Task, WeakEntity, Window,
 };
 use pack_editor_core::pack::{CompactWhen, Compacted, MediaPack};
 use pack_editor_core::recents::{self, RecentPack};
@@ -59,6 +59,24 @@ pub const APP_TITLE: &str = "Lewdware pack editor";
 
 /// The key context the editor's shortcuts are bound in (see `main.rs`).
 pub const KEY_CONTEXT: &str = "PackEditor";
+
+/// The focus handle `KEY_CONTEXT` is bound on (the root view's), for [`leave_field`].
+struct RootFocus(FocusHandle);
+
+impl Global for RootFocus {}
+
+/// Takes focus out of a field (Enter, Escape, a pick) and back to the window's root, so the
+/// editor's shortcuts still apply. `window.blur` would leave nothing focused, and then no key
+/// binding fires (Ctrl+W, Ctrl+Z...) until something is clicked.
+pub fn leave_field(window: &mut Window, cx: &mut App) {
+    match cx.try_global::<RootFocus>() {
+        Some(RootFocus(focus)) => {
+            let focus = focus.clone();
+            window.focus(&focus, cx);
+        }
+        None => window.blur(cx),
+    }
+}
 
 enum Screen {
     Start,
@@ -169,6 +187,7 @@ impl Root {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.set_global(RootFocus(focus.clone()));
 
         let root = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -1034,7 +1053,11 @@ impl Root {
 
     /// While the pack is being saved to a new file: its progress, over everything, so nothing is
     /// edited until the editor is on the new file (see [`SaveProgress`]).
-    fn save_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn save_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let editor = self.editor()?;
         let Some(progress) = editor.read(cx).saving else {
             if self.save_modal_focused {
@@ -1051,7 +1074,10 @@ impl Root {
         let status = if progress.waiting_for_import {
             "Waiting for the import to finish...".to_string()
         } else if progress.total > 0 {
-            format!("Copying media... {}%", progress.copied * 100 / progress.total)
+            format!(
+                "Copying media... {}%",
+                progress.copied * 100 / progress.total
+            )
         } else {
             "Saving...".to_string()
         };

@@ -216,9 +216,9 @@ impl Shell {
                 let name = self.editor.read(cx).pack().name();
                 self.title
                     .update(cx, |input, cx| input.set_value(name, window, cx));
-                window.blur(cx);
+                crate::app::leave_field(window, cx);
             }
-            "enter" => window.blur(cx),
+            "enter" => crate::app::leave_field(window, cx),
             _ => {}
         }
     }
@@ -326,10 +326,10 @@ impl Shell {
             )
             .entry(MenuEntry::Separator)
             .entry(
-            MenuEntry::item("Close pack", dispatch(Box::new(ClosePack)))
-                .hint(format!("{modifier}+W"))
-                .disabled(busy),
-        );
+                MenuEntry::item("Close pack", dispatch(Box::new(ClosePack)))
+                    .hint(format!("{modifier}+W"))
+                    .disabled(busy),
+            );
 
         let title_focused = self.title.read(cx).focus_handle(cx).is_focused(window);
         // The box hugs the name, so the save-state dot sits right after it.
@@ -426,7 +426,6 @@ impl Shell {
                     .child("Couldn't save")
                     .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             }))
-
             .children(error.map(|error| {
                 div()
                     .id("edit-error")
