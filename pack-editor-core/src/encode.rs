@@ -244,7 +244,6 @@ pub async fn process_files(
     let process_all = stream::iter(paths).for_each_concurrent(limit, |path| {
         let pack_state = pack_state.clone();
         let events = events.clone();
-        let dir = dir.clone();
         let encoder = encoder.clone();
         let upload_lock = upload_lock.clone();
         let staging = staging.clone();
@@ -253,7 +252,6 @@ pub async fn process_files(
                 &pack_state,
                 pack_id,
                 &path,
-                &dir,
                 &staging,
                 encoder,
                 &upload_lock,
@@ -351,7 +349,6 @@ pub async fn process_file_into_slot(
         pack_state,
         pack_id,
         path,
-        &dir,
         &staging,
         encoder,
         upload_lock,
@@ -406,7 +403,6 @@ async fn process_one_file(
     pack_state: &crate::PackState,
     pack_id: Uuid,
     path: &Path,
-    dir: &Path,
     staging: &Arc<TempDir>,
     encoder: HardwareEncoder,
     upload_lock: &RwLock<()>,
@@ -416,7 +412,6 @@ async fn process_one_file(
         pack_state,
         pack_id,
         path,
-        dir,
         staging,
         encoder,
         upload_lock,
@@ -436,7 +431,6 @@ async fn process_one_file_outcome(
     pack_state: &crate::PackState,
     pack_id: Uuid,
     path: &Path,
-    dir: &Path,
     staging: &Arc<TempDir>,
     encoder: HardwareEncoder,
     _upload_lock: &RwLock<()>,
@@ -488,7 +482,7 @@ async fn process_one_file_outcome(
         .map_err(|e| ProcessErrorKind::Other(e.into()))?
         .map_err(ProcessErrorKind::EncodeError)?;
 
-    let mut encoded = match encoded {
+    let encoded = match encoded {
         Some(e) => e,
         None => return Err(ProcessErrorKind::Unrecognized),
     };
@@ -498,16 +492,6 @@ async fn process_one_file_outcome(
         .as_mut()
         .filter(|pack| pack.id() == pack_id)
         .ok_or_else(|| ProcessErrorKind::Other(anyhow!("The pack was closed while encoding")))?;
-    let final_path = dir.join("media").join(
-        encoded
-            .path
-            .file_name()
-            .ok_or_else(|| ProcessErrorKind::Other(anyhow!("Encoded file has no name")))?,
-    );
-    tokio::fs::rename(&encoded.path, &final_path)
-        .await
-        .map_err(|e| ProcessErrorKind::Other(e.into()))?;
-    encoded.path = final_path;
 
     let media = pack
         .add_file_to_import(encoded, path, hash, Some(history_id))

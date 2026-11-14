@@ -235,12 +235,126 @@ pub(super) fn advance_base(connection: &rusqlite::Connection, base: &Commit) -> 
 }
 
 /// Notes a commit about to be written, before its header can land: if the editor stops after
-/// that, reopening finds the pack at `pending` and knows it for this draft's own.
+/// that, reopening finds the pack at `pending` and knows it for this draft's own. Clears offsets
+/// an earlier compaction stashed, which were for a commit that's now never going to land.
 pub(super) fn record_pending(connection: &rusqlite::Connection, pending: &Commit) -> Result<()> {
     connection.execute(
         "UPDATE editor_state SET pending_seq = ?, pending_generation = ? WHERE singleton = 1",
         params![pending.seq, pending.generation],
     )?;
+    connection.execute("DELETE FROM compaction_offsets", [])?;
+    Ok(())
+}
+
+/// [`record_pending`] for a compaction, with where each of the working copy's media files will
+/// be in the compacted file: `moved` maps each old offset to its new one. One transaction, so a
+/// reopen that finds the compaction landed always finds its offsets too.
+pub(super) fn record_pending_compaction(
+    connection: &mut rusqlite::Connection,
+    pending: &Commit,
+    moved: &std::collections::HashMap<u64, u64>,
+) -> Result<()> {
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    record_pending(&tx, pending)?;
+    let rows = {
+        let mut statement = tx.prepare("SELECT media_id, \"offset\" FROM pack_media")?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    {
+        let mut insert =
+            tx.prepare("INSERT INTO compaction_offsets(media_id, \"offset\") VALUES (?, ?)")?;
+        for (id, offset) in rows {
+            let new = moved.get(&offset).ok_or_else(|| {
+                anyhow!("media {id} at {offset} isn't in what the compaction copies")
+            })?;
+            insert.execute(params![id, new])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Takes in a compaction that landed: moves every `pack_media` row to the offset the compaction
+/// stashed for it, labels them all with `generation`, and drops the stash.
+pub(super) fn apply_stashed_offsets(
+    tx: &rusqlite::Transaction<'_>,
+    generation: &str,
+) -> Result<()> {
+    let unstashed: u64 = tx.query_row(
+        "SELECT COUNT(*) FROM pack_media
+         WHERE media_id NOT IN (SELECT media_id FROM compaction_offsets)",
+        [],
+        |row| row.get(0),
+    )?;
+    if unstashed > 0 {
+        // Nothing adds media while a compaction runs, so this can't happen. If it did, those
+        // offsets are the old file's, and reading them would give the wrong bytes.
+        tracing::error!("{unstashed} media files have no offset in the compacted pack");
+        tx.execute(
+            "DELETE FROM pack_media WHERE media_id NOT IN (SELECT media_id FROM compaction_offsets)",
+            [],
+        )?;
+    }
+    tx.execute(
+        "UPDATE pack_media SET \"offset\" = (
+             SELECT c.\"offset\" FROM compaction_offsets c WHERE c.media_id = pack_media.media_id
+         )",
+        [],
+    )?;
+    label_committed(tx, generation)?;
+    tx.execute("DELETE FROM compaction_offsets", [])?;
+    Ok(())
+}
+
+/// Labels the working copy's offsets, and the working copy itself, as those of the commit with
+/// `generation`. An append doesn't move anything, so after one this is all there is to do.
+pub(super) fn label_committed(connection: &rusqlite::Connection, generation: &str) -> Result<()> {
+    connection.execute("UPDATE pack_media SET generation_id = ?", [generation])?;
+    connection.execute(
+        "UPDATE editor_state SET archive_generation = ? WHERE singleton = 1",
+        [generation],
+    )?;
+    Ok(())
+}
+
+/// On open: if the commit the working copy was in the middle of (`record.pending`) is the one on
+/// disk, it landed, and the working copy takes it in, which for a compaction means its stashed
+/// offsets. Otherwise any stash is for a compaction that never landed, and goes.
+///
+/// Uncommitted media keeps its rows either way: nothing past the end of the last append is ever
+/// written over, and a compaction carries it into the new file.
+pub(super) fn settle_pending(
+    connection: &mut rusqlite::Connection,
+    record: &Record,
+    on_disk: &Commit,
+) -> Result<()> {
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let landed = on_disk
+        .generation
+        .as_deref()
+        .filter(|_| record.pending.as_ref() == Some(on_disk));
+    match landed {
+        Some(generation) => {
+            let stashed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM compaction_offsets)",
+                [],
+                |row| row.get(0),
+            )?;
+            if stashed {
+                apply_stashed_offsets(&tx, generation)?;
+            } else {
+                label_committed(&tx, generation)?;
+            }
+            advance_base(&tx, on_disk)?;
+        }
+        None => {
+            tx.execute("DELETE FROM compaction_offsets", [])?;
+        }
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -283,21 +397,4 @@ pub(super) fn find_moved(
         return Some((dir, lock));
     }
     None
-}
-
-/// Drops the `pack_media` rows a save recorded for a commit (`record.pending`) that didn't land:
-/// they point past the committed end, where the next save writes. The files keep their loose
-/// copies until a commit lands, so nothing is lost.
-pub(super) fn drop_uncommitted_offsets(
-    connection: &rusqlite::Connection,
-    record: &Record,
-) -> Result<()> {
-    if let Some(generation) = record.pending.as_ref().and_then(|p| p.generation.as_ref()) {
-        connection.execute(
-            "DELETE FROM pack_media WHERE generation_id = ?
-             AND media_id IN (SELECT media_id FROM loose_media)",
-            [generation],
-        )?;
-    }
-    Ok(())
 }

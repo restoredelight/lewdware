@@ -67,42 +67,47 @@ pub(super) fn runtime_index(index: &[u8]) -> rusqlite::Connection {
     connection
 }
 
+/// Drops undo history, as closing the pack does: deleted media only undo kept is garbage then.
+pub(super) async fn drop_history(pack: &MediaPack) {
+    pack.db_execute(|mut conn| {
+        let tx = conn.transaction()?;
+        crate::editor_db::drop_history(&tx)?;
+        tx.commit()?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
 /// Compacts `pack` whatever its garbage, and checks that it did.
 pub(super) async fn compact(pack: &MediaPack) {
     let compacted = pack.compact(CompactWhen::Always, |_, _| {}).await.unwrap();
     assert_eq!(compacted, Compacted::Done);
 }
 
-// Insert a minimal audio row backed by a staging file in dir/media/. Reuses the (already
-// unique, UUID-based) staged file name as the DB file_name too, since callers routinely
-// insert several of these against the same pack and `media.file_name` is UNIQUE.
+// Insert a minimal audio row with `content` appended to the pack as its bytes, as an import
+// would. A fresh UUID is its file name, since callers routinely insert several of these against
+// the same pack and `media.file_name` is UNIQUE.
 // Returns the assigned media id.
 pub(super) async fn insert_staged_audio(pack: &MediaPack, content: &[u8]) -> u64 {
     let filename = Uuid::new_v4().to_string();
-    tokio::fs::write(pack.dir.join("media").join(&filename), content)
+    let hash_bytes = *blake3::hash(content).as_bytes();
+    let id = pack
+        .db_execute(move |mut conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let id: u64 = tx.query_row(
+                "INSERT INTO media (file_name, file_type, duration, hash) \
+                 VALUES (?, 'audio', 1.0, ?) RETURNING id",
+                params![filename, hash_bytes],
+                |row| row.get("id"),
+            )?;
+            tx.commit()?;
+            Ok(id)
+        })
         .await
         .unwrap();
-
-    let hash_bytes = *blake3::hash(content).as_bytes();
-    let filename_clone = filename.clone();
-    let length = content.len() as u64;
-    pack.db_execute(move |mut conn| {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id: u64 = tx.query_row(
-            "INSERT INTO media (file_name, file_type, duration, hash) \
-             VALUES (?, 'audio', 1.0, ?) RETURNING id",
-            params![filename_clone, hash_bytes],
-            |row| row.get("id"),
-        )?;
-        tx.execute(
-            "INSERT INTO loose_media(media_id, path, length) VALUES (?, ?, ?)",
-            params![id, filename, length],
-        )?;
-        tx.commit()?;
-        Ok(id)
-    })
-    .await
-    .unwrap()
+    pack.append_raw_media(id, content.to_vec()).await.unwrap();
+    id
 }
 
 pub(super) async fn read_pack_behaviour(pack: &MediaPack) -> Behaviour {
@@ -111,8 +116,7 @@ pub(super) async fn read_pack_behaviour(pack: &MediaPack) -> Behaviour {
 
 /// Like `insert_staged_audio`, but every call is guaranteed a unique hash and file name (the
 /// `media` table has a UNIQUE constraint on both) by appending a never-repeated counter to
-/// the content, and reusing the already-unique on-disk staged file name (a fresh UUID) as the
-/// DB `file_name` too, regardless of what content the caller passes in -- proptest-generated
+/// the content, and using a fresh UUID as the DB `file_name`, regardless of what content the caller passes in -- proptest-generated
 /// byte vectors are short and likely to collide otherwise.
 pub(super) async fn add_staged_file(
     pack: &MediaPack,
@@ -123,38 +127,28 @@ pub(super) async fn add_staged_file(
     content.extend_from_slice(&unique.to_le_bytes());
 
     let filename = Uuid::new_v4().to_string();
-    tokio::fs::write(pack.dir.join("media").join(&filename), &content)
-        .await
-        .unwrap();
-
     let hash_bytes = *blake3::hash(&content).as_bytes();
-    let length = content.len() as u64;
-    let filename_clone = filename.clone();
     let id = pack
         .db_execute(move |mut conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let id: u64 = tx.query_row(
                 "INSERT INTO media (file_name, file_type, duration, hash) \
                  VALUES (?, 'audio', 1.0, ?) RETURNING id",
-                params![filename_clone, hash_bytes],
+                params![filename, hash_bytes],
                 |row| row.get("id"),
-            )?;
-            tx.execute(
-                "INSERT INTO loose_media(media_id, path, length) VALUES (?, ?, ?)",
-                params![id, filename, length],
             )?;
             tx.commit()?;
             Ok(id)
         })
         .await
         .unwrap();
+    pack.append_raw_media(id, content.clone()).await.unwrap();
 
     (id, content)
 }
 
-/// Reads back a surviving file's current on-disk bytes -- whether it's still a loose staged
-/// file (`path` set) or already compacted into the pack file (`offset`/`length` set) -- via
-/// the same code path the app's file preview/download uses.
+/// Reads back a surviving file's bytes from the pack, via the same code path the app's file
+/// preview/download uses.
 pub(super) async fn read_back(pack: &MediaPack, id: u64) -> Vec<u8> {
     pack.get_view().unwrap().get_file_data(id).await.unwrap().0
 }

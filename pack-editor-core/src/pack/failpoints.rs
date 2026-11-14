@@ -9,6 +9,8 @@
 /// A point in a save, named after what has just finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
+    /// An import's file is appended to the pack and synced, before the working copy records it.
+    MediaAppended,
     /// The media an append adds (or all of a compaction's media) is written, but no index yet.
     /// For an append, its index has been exported (not yet written).
     MediaWritten,

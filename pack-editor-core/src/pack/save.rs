@@ -1,21 +1,20 @@
-//! The save pipeline: snapshotting the working database, appending media and a new index, and
-//! committing the result (`design/pack-storage.md`).
+//! The save pipeline: exporting the working database's index and committing it to the pack
+//! (`design/pack-storage.md`).
 //!
-//! A save always **appends**: new media goes after the committed end of the pack, then the index
-//! and its trailer, then the header that commits them. Nothing committed is moved or written
-//! over, so a crash at any point leaves either the old pack or the new one, and a running
-//! session's offsets stay valid. The garbage that leaves behind is cleared after each save
-//! (`garbage.rs`) and dropped by compaction (`compact.rs`), which is never part of a save.
+//! Media is already in the pack by the time a save runs: imports append each file as soon as
+//! it's encoded (`media.rs`). A save only **appends an index** at the end of the last append,
+//! then the header that commits it. Nothing committed is moved or written over, so a crash at
+//! any point leaves either the old pack or the new one, and a running session's offsets stay
+//! valid. The garbage that leaves behind is cleared after each save (`garbage.rs`) and dropped by
+//! compaction (`compact.rs`), which is never part of a save.
 
 use super::view::copy_range_forward;
 use super::*;
 
 use std::{
-    collections::HashSet,
     fs::{self},
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, SeekFrom},
     path::{Path, PathBuf},
-    rc::Rc,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -23,12 +22,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::pack::SqliteConnectionManager;
 use anyhow::{anyhow, bail, Result};
-use r2d2::Pool;
 use rayon::prelude::*;
-use rusqlite::{params, types::Value, vtab::array::Array, TransactionBehavior};
-use shared::pack::{check_index, Header, Metadata, ReadError, Trailer, HEADER_SIZE, TRAILER_SIZE};
+use rusqlite::{params, TransactionBehavior};
+use shared::pack::{check_index, Header, Metadata, Trailer, HEADER_SIZE, TRAILER_SIZE};
 
 use super::failpoints::{self, Step};
 use tokio::{
@@ -49,154 +46,20 @@ impl MediaPack {
         spawn_blocking(move || working_copy::record_pending(&*pool.get()?, &pending)).await?
     }
 
-    /// Live files that are still loose (staged, not in the pack), leaving out `exclude`: the ones
-    /// this save has already appended or dropped.
-    fn staged_files(
-        connection: &rusqlite::Connection,
-        exclude: &HashSet<i64>,
-    ) -> Result<Vec<Staged>> {
-        let mut statement = connection.prepare(
-            "SELECT m.id, m.hash, l.path, l.length FROM media m
-             JOIN loose_media l ON l.media_id = m.id
-             LEFT JOIN pack_media p ON p.media_id = m.id
-             WHERE m.deleted = FALSE AND p.media_id IS NULL",
-        )?;
-        let staged = statement
-            .query_map([], |row| {
-                Ok(Staged {
-                    id: row.get(0)?,
-                    hash: row.get(1)?,
-                    path: row.get(2)?,
-                    length: row.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(staged
-            .into_iter()
-            .filter(|file| !exclude.contains(&file.id))
-            .collect())
-    }
-
-    /// Appends the staged files this save hasn't handled yet to the pack from `end`, records
-    /// where each went in the working copy's `pack_media` (labelled with the save's
-    /// `generation`), and returns the new end. A staged file whose loose file has gone is
-    /// soft-deleted and left out.
-    ///
-    /// The rows describe the working copy whether or not the commit lands. Until it does, the
-    /// files also keep their loose copies; a save that fails removes the rows again
-    /// ([`resync_header`](Self::resync_header)), and so does reopening after a crash
-    /// (`open_internal`).
-    async fn append_staged(
-        &self,
-        pack: &Path,
-        end: u64,
-        generation: &str,
-        handled: &mut HashSet<i64>,
-        on_progress: &Arc<dyn Fn(usize, usize) + Send + Sync>,
-    ) -> Result<u64> {
-        let pool = self.db_pool.clone();
-        let exclude = handled.clone();
-        let media_dir = self.dir.join("media");
-        let pack = pack.to_path_buf();
-        let on_progress = on_progress.clone();
-        let generation = generation.to_string();
-        let (end, now_handled) = spawn_blocking(move || -> Result<_> {
-            let staged = Self::staged_files(&*pool.get()?, &exclude)?;
-            let mut jobs = Vec::with_capacity(staged.len());
-            let mut now_handled = Vec::with_capacity(staged.len());
-            let mut offset = end;
-            for file in staged {
-                now_handled.push(file.id);
-                let full_path = media_dir.join(&file.path);
-                match fs::metadata(&full_path) {
-                    Ok(_) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        tracing::warn!(
-                            "dropping staged media {} because {} no longer exists",
-                            file.id,
-                            full_path.display()
-                        );
-                        // It can't be saved, but an older history entry may still need its row,
-                        // so it's soft-deleted like any other removal.
-                        pool.get()?.execute(
-                            "UPDATE media SET deleted = TRUE WHERE id = ?
-                             AND NOT EXISTS (SELECT 1 FROM pack_media WHERE media_id = media.id)
-                             AND EXISTS (SELECT 1 FROM loose_media
-                                         WHERE media_id = media.id AND path = ?)",
-                            params![file.id, file.path],
-                        )?;
-                        continue;
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-                jobs.push((
-                    NewFileJob {
-                        id: file.id,
-                        full_path,
-                        dest_offset: offset,
-                        expected_length: file.length,
-                    },
-                    file.hash,
-                ));
-                offset += file.length;
-            }
-            if jobs.is_empty() {
-                return Ok((end, now_handled));
-            }
-            // The first pass also cuts off anything a failed save left past the committed end.
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&pack)?
-                .set_len(offset)?;
-            let copy_jobs: Vec<&NewFileJob> = jobs.iter().map(|(job, _)| job).collect();
-            copy_staged(&pack, &copy_jobs, &*on_progress)?;
-            let mut connection = pool.get()?;
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            for (job, hash) in &jobs {
-                // Matched on the hash too: a file removed for good while it was being copied
-                // could have had its id reused.
-                tx.execute(
-                    "INSERT INTO pack_media(media_id, generation_id, \"offset\", length)
-                     SELECT id, ?, ?, ? FROM media WHERE id = ? AND hash = ?",
-                    params![
-                        generation,
-                        job.dest_offset,
-                        job.expected_length,
-                        job.id,
-                        hash
-                    ],
-                )?;
-            }
-            tx.commit()?;
-            Ok((offset, now_handled))
-        })
-        .await??;
-        handled.extend(now_handled);
-        Ok(end)
-    }
-
     /// Exports the index for this save into `runtime_path`, inside one read transaction on the
     /// working database: WAL keeps that transaction's view fixed while edits carry on, so the
     /// index is exactly the working copy as of one edit (`design/pack-storage.md`, "Autosave").
     /// No lock is taken, and no edit waits for it.
     ///
-    /// Something staged after the last append would be left out of the index, so the export
-    /// checks first: if there is, it returns `None` for the caller to append it, unless
-    /// `last_try`, when it exports without it and says the working copy isn't wholly saved.
-    async fn export_pinned(
-        &self,
-        handled: &HashSet<i64>,
-        generation: &str,
-        runtime_path: &Path,
-        last_try: bool,
-    ) -> Result<Option<Pinned>> {
+    /// An import records its file and the file's place in the pack in one transaction, so every
+    /// file the export sees is in the pack already.
+    async fn export_pinned(&self, generation: &str, runtime_path: &Path) -> Result<Pinned> {
         let revision = self.revision.load(Ordering::SeqCst);
         let db_path = self.db_path.clone();
         let runtime_path = runtime_path.to_path_buf();
         let generation = generation.to_string();
-        let handled = handled.clone();
         let started = Instant::now();
-        let pinned = spawn_blocking(move || -> Result<Option<Pinned>> {
+        let pinned = spawn_blocking(move || -> Result<Pinned> {
             {
                 let _ = fs::remove_file(&runtime_path);
                 let mut runtime = rusqlite::Connection::open(&runtime_path)?;
@@ -218,10 +81,6 @@ impl MediaPack {
                 [],
                 |row| row.get(0),
             )?;
-            let complete = Self::staged_files(&tx, &handled)?.is_empty();
-            if !complete && !last_try {
-                return Ok(None);
-            }
             let pending_history: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM main.history_entries WHERE status = 'pending')",
                 [],
@@ -229,33 +88,28 @@ impl MediaPack {
             )?;
             editor_db::copy_to_runtime(&tx, "main", "runtime", &generation)?;
             tx.commit()?;
-            Ok(Some(Pinned {
+            Ok(Pinned {
                 revision,
                 state_id,
                 pending_history,
-                complete,
-            }))
+            })
         })
         .await??;
-        if pinned.is_some() {
-            log_save_phase("export_runtime_database", started);
-        }
+        log_save_phase("export_runtime_database", started);
         Ok(pinned)
     }
 
-    /// After a commit lands: lets the loose copies of files now in the pack go, and marks the
-    /// working copy a draft of the new commit, saved as of the export. One short transaction;
-    /// an edit that comes along meanwhile waits for it in SQLite's busy timeout. Returns whether
-    /// the working copy is still what was saved.
+    /// After a commit lands: marks the working copy a draft of the new commit, saved as of the
+    /// export. One short transaction; an edit that comes along meanwhile waits for it in
+    /// SQLite's busy timeout. Returns whether the working copy is still what was saved.
     async fn reconcile_append(&self, pinned: &Pinned, commit: Commit) -> Result<bool> {
         let started = Instant::now();
-        let saved_state_id = if !pinned.complete
-            || (pinned.pending_history && self.revision.load(Ordering::SeqCst) != pinned.revision)
-        {
-            None
-        } else {
-            Some(pinned.state_id.clone())
-        };
+        let saved_state_id =
+            if pinned.pending_history && self.revision.load(Ordering::SeqCst) != pinned.revision {
+                None
+            } else {
+                Some(pinned.state_id.clone())
+            };
         let pool = self.db_pool.clone();
         let generation = commit
             .generation
@@ -264,24 +118,11 @@ impl MediaPack {
         spawn_blocking(move || -> Result<()> {
             let mut connection = pool.get()?;
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            // Every file with a place in the pack is committed now (live or not: deleted media
-            // undo can bring back stays where it was), so none needs its loose copy.
+            // It's the same file, with more appended: nothing moved.
+            working_copy::label_committed(&tx, &generation)?;
             tx.execute(
-                "INSERT OR IGNORE INTO pending_file_deletions(path)
-                 SELECT loose.path FROM loose_media loose
-                 JOIN pack_media packed ON packed.media_id = loose.media_id",
-                [],
-            )?;
-            tx.execute(
-                "DELETE FROM loose_media WHERE media_id IN (SELECT media_id FROM pack_media)",
-                [],
-            )?;
-            // It's the same file, with more appended.
-            tx.execute("UPDATE pack_media SET generation_id = ?", [&generation])?;
-            tx.execute(
-                "UPDATE editor_state SET archive_generation = ?, saved_state_id = ?
-                 WHERE singleton = 1",
-                params![generation, saved_state_id],
+                "UPDATE editor_state SET saved_state_id = ? WHERE singleton = 1",
+                params![saved_state_id],
             )?;
             working_copy::advance_base(&tx, &commit)?;
             tx.commit()?;
@@ -289,57 +130,58 @@ impl MediaPack {
         })
         .await??;
         log_save_phase("reconcile_live_database", started);
-        self.schedule_pending_file_deletions();
-        Ok(pinned.complete && self.mark_saved_if_unchanged(pinned.revision)?)
+        self.mark_saved_if_unchanged(pinned.revision)
     }
 
-    /// Appends the working copy's staged media and a new index to the live pack, and commits
-    /// them (`design/pack-storage.md`, "An append save").
-    async fn append(&self, on_progress: Arc<dyn Fn(usize, usize) + Send + Sync>) -> Result<()> {
-        /// Rounds of "append what's staged, then export" before exporting regardless: each
-        /// round only has whatever was imported during the one before to catch up on.
-        const ROUNDS: usize = 3;
-        let pack = self
-            .path
-            .clone()
-            .ok_or_else(|| anyhow!("pack has not been assigned a save location"))?;
+    /// Commits `index` at the tail of [`file`](Self::file), one `seq` after the header in memory,
+    /// and makes the result the header in memory. Under the append lock, so nothing is appended
+    /// between the index and its header, which is what lets a torn header be rebuilt from the
+    /// trailer at the end of the file.
+    ///
+    /// If it fails, the file is cut off at the tail before the lock goes, so an import can't
+    /// append over an index whose header may have landed (see [`resync`](Self::resync)).
+    pub(super) async fn commit_at_tail(&self, index: &[u8]) -> Result<Header> {
+        let mut tail = self.tail.lock().await;
+        let previous = self.header.read().unwrap().clone();
+        let result = async {
+            let mut file = OpenOptions::new().write(true).open(&self.file).await?;
+            commit_index(&mut file, &previous, *tail, index, &self.file).await
+        }
+        .await;
+        match result {
+            Ok(committed) => {
+                *tail = committed.index_end();
+                *self.header.write().unwrap() = committed.clone();
+                Ok(committed)
+            }
+            Err(error) => {
+                if let Err(resync) = self.resync(&mut tail).await {
+                    tracing::error!(
+                        "could not re-read the pack header after a failed commit: {resync:#}"
+                    );
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Commits the working copy's index to the pack (`design/pack-storage.md`, "An append save").
+    async fn append(&self) -> Result<()> {
         let staging = tempfile::Builder::new()
             .prefix("pack-editor-save-")
             .tempdir_in(&self.dir)?;
         let runtime_path = staging.path().join("runtime.db");
         let generation = Uuid::new_v4().to_string();
-        let previous = self.header.read().unwrap().clone();
         let commit = Commit {
-            seq: previous.seq + 1,
+            seq: self.header.read().unwrap().seq + 1,
             generation: Some(generation.clone()),
         };
-        // Before any `pack_media` row is labelled with it: reopening after a crash goes by this
-        // to tell rows the commit never landed for.
+        // Before the header can land: reopening after a crash goes by this to know the commit
+        // on disk for its own.
         self.record_pending(commit.clone()).await?;
-        let mut handled = HashSet::new();
-        let mut end = committed_end(&previous);
 
-        // Loose files are only read while appending; holding the collector off keeps them there.
-        let write_started = Instant::now();
-        let pinned = {
-            let _loose_files = self.loose_files.read().await;
-            let mut round = 1;
-            loop {
-                end = self
-                    .append_staged(&pack, end, &generation, &mut handled, &on_progress)
-                    .await?;
-                let last_try = round == ROUNDS;
-                if let Some(pinned) = self
-                    .export_pinned(&handled, &generation, &runtime_path, last_try)
-                    .await?
-                {
-                    break pinned;
-                }
-                round += 1;
-            }
-        };
-        log_save_phase("append_media_files", write_started);
-        failpoints::hit(&pack, Step::MediaWritten)?;
+        let pinned = self.export_pinned(&generation, &runtime_path).await?;
+        failpoints::hit(&self.file, Step::MediaWritten)?;
 
         let ranges = spawn_blocking({
             let runtime_path = runtime_path.clone();
@@ -348,35 +190,26 @@ impl MediaPack {
         .await??;
         let tail_started = Instant::now();
         let index = tokio::fs::read(&runtime_path).await?;
-        let mut file = OpenOptions::new().write(true).open(&pack).await?;
-        let committed = commit_index(&mut file, &previous, end, &index, &pack).await?;
+        self.commit_at_tail(&index).await?;
         log_save_phase("commit_index_and_header", tail_started);
 
-        *self.header.write().unwrap() = committed;
         self.note_committed(Some(ranges), false);
         self.reconcile_append(&pinned, commit).await?;
         Ok(())
     }
 
-    /// After a save fails: makes the in-memory header match the pack on disk, and cuts off
-    /// whatever the save appended past the committed end.
+    /// After a commit fails, holding the append lock: makes the in-memory header match the pack
+    /// on disk, and cuts off the index the commit wrote past the tail.
     ///
-    /// A failure before the header write leaves the previous commit in force, with the new media
-    /// and index as garbage after it. One during or after the header write may have committed.
-    /// Either way, the next append starts at the committed end, so the header it works that out
-    /// from has to be the one on disk: an append that started from a stale header would write over
-    /// the index the disk's header names.
-    async fn resync_header(&self) -> Result<()> {
-        let Some(path) = self.path.clone() else {
-            return Ok(());
-        };
+    /// A failure before the header write leaves the previous commit in force, and the new index
+    /// as garbage after the tail. One during or after the header write may have committed: then
+    /// the committed end is past the tail, and becomes the tail. Media appended before the
+    /// commit, committed or not, lies before the tail and is left alone.
+    async fn resync(&self, tail: &mut u64) -> Result<()> {
+        let file = self.file.clone();
         let opened = spawn_blocking(move || -> Result<_> {
-            let mut file = fs::OpenOptions::new().read(true).write(true).open(&path)?;
-            let opened = shared::pack::open_for_writing(&mut file)?;
-            if matches!(opened.index, Ok(_) | Err(ReadError::NeverSaved)) {
-                file.set_len(committed_end(&opened.header))?;
-            }
-            Ok(opened)
+            let mut file = fs::OpenOptions::new().read(true).write(true).open(&file)?;
+            Ok(shared::pack::open_for_writing(&mut file)?)
         })
         .await??;
         let landed = {
@@ -391,23 +224,31 @@ impl MediaPack {
                 // one.
                 self.note_committed(None, false);
             }
-            *header = opened.header;
+            *header = opened.header.clone();
             landed
         };
+        *tail = (*tail).max(committed_end(&opened.header));
+        let (file, cut_at) = (self.file.clone(), *tail);
+        spawn_blocking(move || -> io::Result<()> {
+            let file = fs::OpenOptions::new().write(true).open(&file)?;
+            if file.metadata()?.len() > cut_at {
+                file.set_len(cut_at)?;
+            }
+            Ok(())
+        })
+        .await??;
         // The working copy is now a draft of whichever commit is on disk: the pending one if it
-        // landed, the one before if not. If not, the offsets the save recorded point past the
-        // committed end, which the next save writes over, so they go: those files still have
-        // their loose copies.
+        // landed, the one before if not.
         let pool = self.db_pool.clone();
         spawn_blocking(move || -> Result<()> {
             let mut connection = pool.get()?;
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let record = working_copy::Record::read(&tx)?;
-            if !landed {
-                working_copy::drop_uncommitted_offsets(&tx, &record)?;
-            }
             let base = if landed { record.pending } else { record.base };
             if let Some(base) = base {
+                if let Some(generation) = landed.then_some(base.generation.as_deref()).flatten() {
+                    working_copy::label_committed(&tx, generation)?;
+                }
                 working_copy::advance_base(&tx, &base)?;
             }
             tx.commit()?;
@@ -418,12 +259,14 @@ impl MediaPack {
     }
 
     /// Commits the working copy to the pack. Always an append (`design/pack-storage.md`, "An
-    /// append save"): the work is proportional to what changed, never to the pack's size.
+    /// append save"): the work is proportional to the index, never to the pack's size.
     /// Shedding the garbage appends leave is [`compact`](Self::compact)'s job, and a save cancels
     /// one that's running rather than wait for it.
+    ///
+    /// `on_progress` is kept for callers; a save no longer has media to copy, so it isn't called.
     pub async fn save(
         &self,
-        on_progress: impl Fn(usize, usize) + Send + Sync + 'static,
+        _on_progress: impl Fn(usize, usize) + Send + Sync + 'static,
     ) -> Result<()> {
         if self.closing.load(Ordering::SeqCst) {
             bail!("pack is closing");
@@ -442,11 +285,9 @@ impl MediaPack {
             return Ok(());
         }
         let save_started = Instant::now();
-        let result = self.append(Arc::new(on_progress)).await;
+        let result = self.append().await;
         if result.is_ok() {
             self.clear_garbage().await;
-        } else if let Err(error) = self.resync_header().await {
-            tracing::error!("could not re-read the pack header after a failed save: {error:#}");
         }
         tracing::info!(
             phase = "save_total",
@@ -457,8 +298,7 @@ impl MediaPack {
         result
     }
 
-    /// Writes the working copy's live media into a fresh pack at `to_path`, for "Save as":
-    /// embedded files copied out of the current pack and staged ones from their loose files,
+    /// Writes the working copy's live media into a fresh pack at `to_path`, for "Save as",
     /// contiguously from the header. Records where each file now is in the working copy's
     /// `pack_media` (the working copy is reopened on the new file straight after), and returns
     /// the offset just past the last file, where the index goes.
@@ -469,8 +309,7 @@ impl MediaPack {
     ) -> Result<u64> {
         let generation_id = Uuid::new_v4().to_string();
         let db_pool = self.db_pool.clone();
-        let dir = self.dir.clone();
-        let path = self.path.clone();
+        let source_path = self.file.clone();
         spawn_blocking(move || -> Result<u64> {
             let mut conn = db_pool.get()?;
             let mut offset = HEADER_SIZE as u64;
@@ -515,89 +354,28 @@ impl MediaPack {
                 offset += media.length;
             }
 
-            let staged = {
-                let mut statement = conn.prepare(
-                    "SELECT m.id, l.path, l.length FROM media m
-                     JOIN loose_media l ON l.media_id = m.id
-                     LEFT JOIN pack_media p ON p.media_id = m.id
-                     WHERE m.deleted = FALSE AND p.media_id IS NULL",
-                )?;
-                let rows = statement
-                    .query_map([], |row| {
-                        Ok((
-                            row.get::<_, i64>("id")?,
-                            row.get::<_, String>("path")?,
-                            row.get::<_, u64>("length")?,
-                        ))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                rows
-            };
-            let mut new_jobs = Vec::with_capacity(staged.len());
-            for (id, media_path, expected_length) in staged {
-                let full_path = dir.join("media").join(&media_path);
-                match fs::metadata(&full_path) {
-                    Ok(_) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        tracing::warn!(
-                            "dropping staged media {id} because {} no longer exists",
-                            full_path.display()
-                        );
-                        conn.execute("DELETE FROM media WHERE id = ?", [id])?;
-                        continue;
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-                new_jobs.push(NewFileJob {
-                    id,
-                    full_path,
-                    dest_offset: offset,
-                    expected_length,
-                });
-                offset += expected_length;
-            }
-
             fs::OpenOptions::new()
                 .write(true)
                 .open(&to_path)?
                 .set_len(offset)?;
-            let total = runs.iter().map(|run| run.media_ids.len()).sum::<usize>() + new_jobs.len();
+            let total = runs.iter().map(|run| run.media_ids.len()).sum::<usize>();
             let completed = AtomicUsize::new(0);
-            if !runs.is_empty() {
-                let source_path = path
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("embedded media requires a source pack"))?;
-                runs.par_iter().try_for_each(|run| -> Result<()> {
-                    let mut source = fs::File::open(source_path)?;
-                    let mut destination = fs::OpenOptions::new().write(true).open(&to_path)?;
-                    let mut buffer = vec![0; 4 * 1024 * 1024];
-                    copy_range_forward(&mut source, &mut destination, run, &mut buffer)?;
-                    let done = completed.fetch_add(run.media_ids.len(), Ordering::Relaxed)
-                        + run.media_ids.len();
-                    on_progress(done, total);
-                    Ok(())
-                })?;
-            }
-            let embedded_done = completed.load(Ordering::Relaxed);
-            let jobs: Vec<&NewFileJob> = new_jobs.iter().collect();
-            copy_staged(&to_path, &jobs, &|done, _| {
-                on_progress(embedded_done + done, total)
+            runs.par_iter().try_for_each(|run| -> Result<()> {
+                let mut source = fs::File::open(&source_path)?;
+                let mut destination = fs::OpenOptions::new().write(true).open(&to_path)?;
+                let mut buffer = vec![0; 4 * 1024 * 1024];
+                copy_range_forward(&mut source, &mut destination, run, &mut buffer)?;
+                let done = completed.fetch_add(run.media_ids.len(), Ordering::Relaxed)
+                    + run.media_ids.len();
+                on_progress(done, total);
+                Ok(())
             })?;
 
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for (id, destination) in embedded_offsets {
                 tx.execute(
-                    "UPDATE pack_media SET \"offset\" = ? WHERE media_id = ?",
-                    params![destination, id],
-                )?;
-            }
-            for job in &new_jobs {
-                tx.execute(
-                    "INSERT INTO pack_media(media_id, generation_id, \"offset\", length)
-                     VALUES (?, ?, ?, ?)
-                     ON CONFLICT(media_id) DO UPDATE SET generation_id = excluded.generation_id,
-                       \"offset\" = excluded.\"offset\", length = excluded.length",
-                    params![job.id, generation_id, job.dest_offset, job.expected_length],
+                    "UPDATE pack_media SET \"offset\" = ?, generation_id = ? WHERE media_id = ?",
+                    params![destination, generation_id, id],
                 )?;
             }
             tx.execute(
@@ -608,6 +386,39 @@ impl MediaPack {
             Ok(offset)
         })
         .await?
+    }
+
+    /// An untitled draft's first save: commits its index in the draft's own pack, which already
+    /// holds its media, clears what the draft let go of, and moves that pack to `path` (a rename
+    /// where it can, a copy across filesystems). The caller holds `save_serial` and `saving`.
+    async fn first_save(&self, path: &Path) -> Result<()> {
+        let staging = tempfile::Builder::new()
+            .prefix("pack-editor-save-as-")
+            .tempdir_in(&self.dir)?;
+        let runtime_path = staging.path().join("runtime.db");
+        let pool = self.db_pool.clone();
+        let export = runtime_path.clone();
+        let generation = Uuid::new_v4().to_string();
+        spawn_blocking(move || -> Result<()> {
+            let connection = pool.get()?;
+            // A draft's first commit: the index carries a generation from now on.
+            working_copy::label_committed(&connection, &generation)?;
+            editor_db::export_runtime(&connection, &export)
+        })
+        .await??;
+        let ranges = spawn_blocking({
+            let runtime_path = runtime_path.clone();
+            move || garbage::index_file_media_ranges(&runtime_path)
+        })
+        .await??;
+        let index = tokio::fs::read(&runtime_path).await?;
+        self.commit_at_tail(&index).await?;
+        self.note_committed(Some(ranges), false);
+        // Media the draft imported and then let go of would otherwise leave with the pack.
+        self.clear_garbage().await;
+        let (from, to) = (self.file.clone(), path.to_path_buf());
+        spawn_blocking(move || move_file(&from, &to)).await??;
+        self.mark_saved().await
     }
 
     pub async fn save_as(
@@ -636,18 +447,18 @@ impl MediaPack {
         self.check_offsets_current()?;
         let _handle = self.saving.write().await;
 
-        let mut file = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .create(true)
-            .open(path)
-            .await?;
-
-        let first_save = self.path.is_none();
-        if self.saved.load(Ordering::Relaxed) && !first_save {
+        if self.path.is_none() {
+            self.first_save(path).await?;
+        } else if self.saved.load(Ordering::Relaxed) {
             // Nothing to save, so the copy is the pack as committed, given a new `id`. That's in
             // the trailer too (it's what a torn header is rebuilt from), so both are rewritten.
-            tokio::fs::copy(self.path.as_ref().unwrap(), path).await?;
+            let mut file = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .create(true)
+                .open(path)
+                .await?;
+            tokio::fs::copy(&self.file, path).await?;
             let header = self.header.read().unwrap().make_clone();
             let trailer_at = header.index_offset + header.index_length;
             file.set_len(header.index_end()).await?;
@@ -671,6 +482,12 @@ impl MediaPack {
             file.write_all(&header.to_buf()).await?;
             file.sync_data().await?;
         } else {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .create(true)
+                .open(path)
+                .await?;
             let on_progress = Arc::new(on_progress);
             let offset = self.write_files(path.to_path_buf(), on_progress).await?;
 
@@ -687,14 +504,7 @@ impl MediaPack {
             .await??;
 
             let index = tokio::fs::read(&runtime_path).await?;
-            let previous = {
-                let current = self.header.read().unwrap();
-                if first_save {
-                    current.clone()
-                } else {
-                    current.make_clone()
-                }
-            };
+            let previous = self.header.read().unwrap().make_clone();
             commit_index(&mut file, &previous, offset, &index, path).await?;
             self.mark_saved().await?;
         }
@@ -748,7 +558,8 @@ impl MediaPack {
         })
         .await??;
 
-        self.sweep_loose_files().await?;
+        // What the discarded changes imported is garbage now.
+        self.discard_uncommitted_locked(false).await;
 
         self.reload_metadata_from_db().await?;
         let final_meta = self.metadata.read().unwrap().clone();
@@ -756,6 +567,29 @@ impl MediaPack {
         self.mark_saved().await?;
         Ok(final_meta)
     }
+}
+
+/// Moves the pack at `from` to `to`: a rename on the same filesystem, otherwise a copy into a
+/// temporary file beside `to`, synced and renamed over it.
+fn move_file(from: &Path, to: &Path) -> Result<()> {
+    match fs::rename(from, to) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+            let parent = to
+                .parent()
+                .ok_or_else(|| anyhow!("pack destination has no parent directory"))?;
+            let temporary = tempfile::Builder::new()
+                .prefix(&rewrite_prefix(to))
+                .tempfile_in(parent)?;
+            fs::copy(from, temporary.path())?;
+            temporary.as_file().sync_all()?;
+            replace_file(temporary, to)?;
+            let _ = fs::remove_file(from);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    sync_parent_directory(to)?;
+    Ok(())
 }
 
 /// Commits `index` at `offset`, one `seq` after `previous`, and returns the new header: writes the
@@ -804,167 +638,10 @@ pub(super) fn committed_end(header: &Header) -> u64 {
     }
 }
 
-pub(super) async fn process_pending_file_deletions(
-    pool: Pool<SqliteConnectionManager>,
-    media_dir: PathBuf,
-) -> Result<()> {
-    let started = Instant::now();
-    let (deleted, failed, scan_time, unlink_time, queue_time) =
-        spawn_blocking(move || -> Result<_> {
-            let mut conn = pool.get()?;
-            let scan_started = Instant::now();
-            let paths = {
-                let mut statement = conn.prepare("SELECT path FROM pending_file_deletions")?;
-                let paths = statement
-                    .query_map([], |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                paths
-            };
-            let scan_time = scan_started.elapsed();
-            let unlink_started = Instant::now();
-            let mut deleted_paths = Vec::with_capacity(paths.len());
-            let mut failed = 0;
-            for stored in paths {
-                let path = PathBuf::from(&stored);
-                let full_path = if path.is_absolute() {
-                    path
-                } else {
-                    media_dir.join(path)
-                };
-                match fs::remove_file(full_path) {
-                    Ok(()) => deleted_paths.push(stored),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        deleted_paths.push(stored)
-                    }
-                    Err(error) => {
-                        failed += 1;
-                        tracing::error!("could not delete loose media {stored}: {error}");
-                    }
-                }
-            }
-            let unlink_time = unlink_started.elapsed();
-
-            // Keep the durable queue entry until its file has actually gone. Clearing all successful
-            // entries in one transaction avoids an fsync-backed SQLite commit for every loose file;
-            // after a crash, already-unlinked paths are harmless and are cleared on the next pass.
-            let queue_started = Instant::now();
-            if !deleted_paths.is_empty() {
-                let selected: Array =
-                    Rc::new(deleted_paths.iter().cloned().map(Value::Text).collect());
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                tx.execute(
-                    "DELETE FROM pending_file_deletions
-                 WHERE path IN (SELECT value FROM rarray(?))",
-                    params![&selected],
-                )?;
-                tx.commit()?;
-            }
-            let queue_time = queue_started.elapsed();
-            Ok((
-                deleted_paths.len(),
-                failed,
-                scan_time,
-                unlink_time,
-                queue_time,
-            ))
-        })
-        .await??;
-    tracing::info!(
-        phase = "delete_loose_files",
-        elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
-        deleted,
-        failed,
-        scan_ms = scan_time.as_secs_f64() * 1000.0,
-        unlink_ms = unlink_time.as_secs_f64() * 1000.0,
-        queue_commit_ms = queue_time.as_secs_f64() * 1000.0,
-        "save phase completed"
-    );
-    Ok(())
-}
-
-/// A staged file: live, and still a loose file in the working copy.
-struct Staged {
-    id: i64,
-    hash: Vec<u8>,
-    path: String,
-    length: u64,
-}
-
 /// The working copy as a save's export saw it.
 struct Pinned {
     /// [`MediaPack::revision`] then: an edit since bumps it.
     revision: u64,
     state_id: String,
     pending_history: bool,
-    /// Every live file was in the export. Not when imports kept staging files faster than the
-    /// save could append them; the save commits what it has, and the pack stays unsaved.
-    complete: bool,
-}
-
-/// Copies staged files into `out_path` at their `dest_offset`s, in parallel batches, reporting
-/// `(done, total)` as batches finish.
-fn copy_staged(
-    out_path: &Path,
-    jobs: &[&NewFileJob],
-    on_progress: &(dyn Fn(usize, usize) + Send + Sync),
-) -> Result<()> {
-    if jobs.is_empty() {
-        return Ok(());
-    }
-    // Several batches per worker keeps progress moving on a long save; each batch writes its
-    // files through one handle, since reopening the destination per small file costs more than
-    // the copy.
-    let target_batches = rayon::current_num_threads().saturating_mul(4).max(1);
-    let target_batch_files = jobs.len().div_ceil(target_batches).max(1);
-    const MAX_BATCH_BYTES: u64 = 64 * 1024 * 1024;
-    let mut batches = Vec::new();
-    let (mut batch_start, mut batch_bytes) = (0, 0u64);
-    for (index, job) in jobs.iter().enumerate() {
-        let exceeds_file_target = index - batch_start >= target_batch_files;
-        let exceeds_byte_limit = index > batch_start
-            && batch_bytes.saturating_add(job.expected_length) > MAX_BATCH_BYTES;
-        if exceeds_file_target || exceeds_byte_limit {
-            batches.push((batch_start, index));
-            batch_start = index;
-            batch_bytes = 0;
-        }
-        batch_bytes = batch_bytes.saturating_add(job.expected_length);
-    }
-    batches.push((batch_start, jobs.len()));
-
-    let started = Instant::now();
-    let completed = AtomicUsize::new(0);
-    batches
-        .par_iter()
-        .try_for_each(|&(start, end)| -> Result<()> {
-            let mut destination = fs::OpenOptions::new().write(true).open(out_path)?;
-            for job in &jobs[start..end] {
-                let source = fs::File::open(&job.full_path).map_err(|error| {
-                    anyhow!(
-                        "could not open staged media {}: {error}",
-                        job.full_path.display()
-                    )
-                })?;
-                destination.seek(SeekFrom::Start(job.dest_offset))?;
-                let copied = io::copy(&mut source.take(job.expected_length), &mut destination)?;
-                if copied != job.expected_length {
-                    bail!(
-                        "staged media changed size while saving: {}",
-                        job.full_path.display()
-                    );
-                }
-            }
-            let done = completed.fetch_add(end - start, Ordering::Relaxed) + (end - start);
-            on_progress(done, jobs.len());
-            Ok(())
-        })?;
-    tracing::info!(
-        phase = "write_staged_media_batches",
-        elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
-        files = jobs.len(),
-        bytes = jobs.iter().map(|job| job.expected_length).sum::<u64>(),
-        batches = batches.len(),
-        "save phase completed"
-    );
-    Ok(())
 }

@@ -39,9 +39,11 @@ async fn large_pack(dir: &Path) -> MediaPack {
                 ],
                 |row| row.get(0),
             )?;
+            // One byte each, back to back after the header (set below).
             tx.execute(
-                "INSERT INTO loose_media (media_id, path, length) VALUES (?, ?, 1)",
-                params![id, format!("file-{media}")],
+                "INSERT INTO pack_media (media_id, generation_id, \"offset\", length)
+                 VALUES (?, '', ?, 1)",
+                params![id, 64 + media],
             )?;
             for k in 0..TAGS_PER_FILE {
                 tx.execute(
@@ -55,6 +57,14 @@ async fn large_pack(dir: &Path) -> MediaPack {
     })
     .await
     .unwrap();
+    let end = 64 + MEDIA;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(pack.path().unwrap())
+        .unwrap()
+        .set_len(end)
+        .unwrap();
+    *pack.tail.lock().await = end;
 
     pack.behaviour_edit(BehaviourAction::new("Enable", |tx: &Transaction<'_>| {
         behaviour_editor::set_timeline_enabled(tx, true)
@@ -345,16 +355,16 @@ async fn save_timing() {
                     state as u8
                 })
                 .collect();
-            tx.execute("UPDATE media SET thumbnail = ? WHERE id = ?", params![thumb, id])?;
+            tx.execute(
+                "UPDATE media SET thumbnail = ? WHERE id = ?",
+                params![thumb, id],
+            )?;
         }
         tx.commit()?;
         Ok(())
     })
     .await
     .unwrap();
-    for name in 0..MEDIA {
-        std::fs::write(pack.dir.join("media").join(format!("file-{name}")), b"x").unwrap();
-    }
     pack.mark_unsaved_now().unwrap();
     let start = Instant::now();
     pack.save(|_, _| {}).await.unwrap();
@@ -381,6 +391,9 @@ async fn save_timing() {
     println!(
         "index {:.1} MB, pack {:.1} MB",
         header.index_length as f64 / 1e6,
-        std::fs::metadata(pack.path.as_ref().unwrap()).unwrap().len() as f64 / 1e6
+        std::fs::metadata(pack.path.as_ref().unwrap())
+            .unwrap()
+            .len() as f64
+            / 1e6
     );
 }

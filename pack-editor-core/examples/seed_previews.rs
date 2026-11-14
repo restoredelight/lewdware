@@ -30,16 +30,11 @@ async fn main() -> Result<()> {
     for (n, fixture) in fixtures.iter().enumerate() {
         let bytes = std::fs::read(&fixture.path)?;
         let name = fixture.path.file_name().unwrap().to_string_lossy();
-        let staged = format!("preview-{n}");
-        std::fs::write(pack.dir().join("media").join(&staged), &bytes)?;
         let p = fixture.info.to_parts();
         let id: u64 = conn.query_row(
             "INSERT INTO media (file_name,file_type,width,height,transparent,duration,audio,hash) VALUES (?,?,?,?,?,?,?,?) RETURNING id",
             params![format!("{n:02} {name}"),p.file_type.as_str(),p.width,p.height,p.transparent,p.duration,p.audio,blake3::hash(&bytes).as_bytes()], |r| r.get(0))?;
-        conn.execute(
-            "INSERT INTO loose_media (media_id,path,length) VALUES (?,?,?)",
-            params![id, staged, bytes.len()],
-        )?;
+        pack.append_raw_media(id, bytes).await?;
     }
     drop(conn);
     if let Some(path) = destination {

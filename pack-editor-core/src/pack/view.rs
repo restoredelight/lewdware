@@ -1,5 +1,6 @@
-//! A read-only handle onto a saved pack, used by the media server to stream byte ranges
-//! straight out of the archive while the editor keeps writing to its working copy.
+//! A read-only handle onto the pack, used by the media server to stream byte ranges straight out
+//! of it while the editor keeps editing. Every media file in the working copy is a range of the
+//! pack, committed or not (an untitled draft's pack is in its folder).
 
 use super::*;
 
@@ -34,27 +35,22 @@ impl MediaPackView {
     }
 
     pub(super) async fn open_read(&self) -> io::Result<File> {
-        let path = self.path.as_ref().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "pack has not been saved yet")
-        })?;
-        OpenOptions::new().read(true).open(path).await
+        OpenOptions::new().read(true).open(&self.file).await
     }
 
-    pub(super) async fn get_raw_file(&self, id: u64) -> Result<(FileData, FileType, bool)> {
-        let (offset, length, path, file_type, transparent) = self
+    pub(super) async fn get_raw_file(&self, id: u64) -> Result<(Vec<u8>, FileType, bool)> {
+        let (offset, length, file_type, transparent) = self
             .db_execute(move |conn| {
                 conn.query_row_and_then(
-                    "SELECT p.\"offset\", p.length, l.path, m.file_type, m.transparent
+                    "SELECT p.\"offset\", p.length, m.file_type, m.transparent
                      FROM media m
                      LEFT JOIN pack_media p ON p.media_id = m.id
-                     LEFT JOIN loose_media l ON l.media_id = m.id
                      WHERE m.id = ?",
                     params![id],
                     |row| -> Result<_> {
                         Ok((
                             row.get::<_, Option<u64>>("offset")?,
                             row.get::<_, Option<usize>>("length")?,
-                            row.get::<_, Option<String>>("path")?,
                             row.get::<_, String>("file_type")?.parse()?,
                             row.get::<_, Option<bool>>("transparent")?.unwrap_or(false),
                         ))
@@ -62,20 +58,14 @@ impl MediaPackView {
                 )
             })
             .await?;
-
-        let file_data = match (offset, length, path) {
-            (Some(offset), Some(length), _) => {
-                let mut file = self.open_read().await?;
-                file.seek(SeekFrom::Start(offset)).await?;
-                let mut buf = vec![0u8; length];
-                file.read_exact(&mut buf).await?;
-                FileData::Data(buf)
-            }
-            (_, _, Some(path)) => FileData::Path(self.dir.join("media").join(path)),
-            _ => bail!("No offset, length or path"),
+        let (Some(offset), Some(length)) = (offset, length) else {
+            bail!("media {id} has no place in the pack");
         };
-
-        Ok((file_data, file_type, transparent))
+        let mut file = self.open_read().await?;
+        file.seek(SeekFrom::Start(offset)).await?;
+        let mut buf = vec![0u8; length];
+        file.read_exact(&mut buf).await?;
+        Ok((buf, file_type, transparent))
     }
 
     pub async fn get_thumbnail(&self, id: u64) -> Result<Vec<u8>> {
@@ -97,11 +87,7 @@ impl MediaPackView {
 
     pub async fn get_file_data(&self, id: u64) -> Result<(Vec<u8>, FileType)> {
         let _handle = self.archive_io.read().await;
-        let (file_data, file_type, _) = self.get_raw_file(id).await?;
-        let data = match file_data {
-            FileData::Path(path) => tokio::fs::read(path).await?,
-            FileData::Data(data) => data,
-        };
+        let (data, file_type, _) = self.get_raw_file(id).await?;
         Ok((data, file_type))
     }
 
@@ -119,21 +105,18 @@ impl MediaPackView {
     ) -> Result<(FileRangeStream, FileType)> {
         let _handle = self.archive_io.read().await;
 
-        let (offset, length, path, file_type, hash) = self
+        let (offset, length, file_type, hash) = self
             .db_execute(move |conn| {
                 conn.query_row_and_then(
-                    "SELECT p.\"offset\", COALESCE(p.length, l.length) AS length,
-                            l.path, m.file_type, m.hash
+                    "SELECT p.\"offset\", p.length, m.file_type, m.hash
                      FROM media m
                      LEFT JOIN pack_media p ON p.media_id = m.id
-                     LEFT JOIN loose_media l ON l.media_id = m.id
                      WHERE m.id = ?",
                     params![id],
                     |row| -> Result<_> {
                         Ok((
                             row.get::<_, Option<u64>>("offset")?,
                             row.get::<_, Option<u64>>("length")?,
-                            row.get::<_, Option<String>>("path")?,
                             row.get::<_, String>("file_type")?.parse()?,
                             row.get::<_, Vec<u8>>("hash")?,
                         ))
@@ -144,35 +127,18 @@ impl MediaPackView {
         // The content hash doubles as the entity tag: a media file's bytes never change under a
         // given id (an edit imports a new row), so it is as strong a validator as they come.
         let entity_tag = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-
-        let data_range = match (offset, length, path) {
-            (Some(offset), Some(length), _) => {
-                let mut file = self.open_read().await?;
-                let (start, end) = resolve_range(range, length)?;
-                file.seek(SeekFrom::Start(offset + start)).await?;
-                FileRangeStream {
-                    file,
-                    start,
-                    end,
-                    total_size: length,
-                    entity_tag,
-                }
-            }
-            (_, _, Some(path)) => {
-                let path = self.dir.join("media").join(path);
-                let mut file = tokio::fs::File::open(&path).await?;
-                let size = file.metadata().await?.len();
-                let (start, end) = resolve_range(range, size)?;
-                file.seek(SeekFrom::Start(start)).await?;
-                FileRangeStream {
-                    file,
-                    start,
-                    end,
-                    total_size: size,
-                    entity_tag,
-                }
-            }
-            _ => bail!("No offset, length or path"),
+        let (Some(offset), Some(length)) = (offset, length) else {
+            bail!("media {id} has no place in the pack");
+        };
+        let mut file = self.open_read().await?;
+        let (start, end) = resolve_range(range, length)?;
+        file.seek(SeekFrom::Start(offset + start)).await?;
+        let data_range = FileRangeStream {
+            file,
+            start,
+            end,
+            total_size: length,
+            entity_tag,
         };
 
         Ok((data_range, file_type))

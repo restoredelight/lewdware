@@ -242,8 +242,8 @@ async fn crash_at(step: Step, expect: Expect) {
 ///
 /// - a reader sees the saved pack, at its old offsets or its new ones, never anything else;
 /// - the editor reopens the crashed state with the draft intact (after the rename, its working
-///   copy records the old offsets, which reopening rebuilds from the new index), and saving it
-///   commits the draft;
+///   copy still records the old offsets, and reopening takes in the ones the compaction stashed),
+///   and saving it commits the draft;
 /// - before the rename, the process that hit the failure carries on and compacts again.
 async fn compaction_crash_at(step: Step, expect: Expect) {
     let scenario = Scenario::new().await;
@@ -281,7 +281,12 @@ async fn compaction_crash_at(step: Step, expect: Expect) {
     assert_eq!((header.seq, media), (seq, scenario.new_state()), "{label}");
     if matches!(expect, Expect::New) {
         assert_eq!(file_len(&crashed), header.index_end(), "{label}: compacted");
-        assert!(!file_contains(&crashed, B), "{label}: compacted");
+        // B, which undo could still bring back, was carried in after the committed media.
+        assert_eq!(
+            header.index_offset,
+            HEADER_SIZE as u64 + (A.len() + C.len() + B.len()) as u64,
+            "{label}: compacted"
+        );
     }
 
     let reopened = MediaPack::open(crashed.clone(), &image.path().join("data"))
@@ -381,13 +386,19 @@ async fn undoing_a_deletion_after_an_append_reads_the_bytes_from_the_pack() {
     scenario.pack.close().await;
 }
 
-/// A compaction drops deleted media from the pack, so it copies out what undo can still restore.
+/// Deleted media undo can still restore isn't committed, but the working copy needs it, so a
+/// compaction carries it into the new file after the committed media.
 #[tokio::test]
-async fn a_compaction_copies_out_deleted_media_that_undo_can_still_restore() {
+async fn a_compaction_carries_deleted_media_that_undo_can_still_restore() {
     let scenario = Scenario::new().await;
     scenario.pack.save(|_, _| {}).await.unwrap();
     compact(&scenario.pack).await;
-    assert!(!file_contains(&scenario.path, B), "the compaction drops it");
+    let header = engine_view(&scenario.path).unwrap().0;
+    assert_eq!(
+        header.index_offset,
+        HEADER_SIZE as u64 + (A.len() + C.len() + B.len()) as u64,
+        "committed media, then B, then the index"
+    );
     assert_eq!(engine_view(&scenario.path).unwrap().1, scenario.new_state());
 
     scenario.pack.undo().await.unwrap();
@@ -418,7 +429,8 @@ async fn a_reader_keeps_its_view_through_appends_and_a_compaction() {
     assert_eq!(read_b(&mut reader), B, "after an append");
 
     compact(&scenario.pack).await;
-    assert!(!file_contains(&scenario.path, B));
+    let mut replaced = fs::File::open(&scenario.path).unwrap();
+    assert_ne!(read_b(&mut replaced), B, "the compacted file has moved B");
     assert_eq!(read_b(&mut reader), B, "after a compaction");
     scenario.pack.close().await;
 }
@@ -450,9 +462,15 @@ async fn saves_append_and_idle_compaction_waits_for_enough_garbage() {
     );
     assert_eq!(pack.header.read().unwrap().seq, 2);
 
-    // Half the media deleted: the save still appends, and now idle compaction is worth it.
+    // Half the media deleted: the save still appends. While undo can bring it back, it isn't
+    // garbage; once history goes, idle compaction is worth it.
     pack.remove_files(vec![ids[0], ids[1]]).await.unwrap();
     pack.save(|_, _| {}).await.unwrap();
+    assert_eq!(
+        pack.compact(CompactWhen::Idle, |_, _| {}).await.unwrap(),
+        Compacted::NotNeeded
+    );
+    drop_history(&pack).await;
     let header = pack.header.read().unwrap().clone();
     assert_eq!(header.seq, 3);
     assert_eq!(
@@ -475,23 +493,23 @@ async fn saves_append_and_idle_compaction_waits_for_enough_garbage() {
         view.keys().copied().collect::<Vec<_>>(),
         vec![ids[2], ids[3]]
     );
-    // Undo still brings the deleted media back: the compaction copied it out first.
-    pack.undo().await.unwrap();
-    let restored = pack.get_view().unwrap();
-    assert_eq!(
-        restored.get_file_data(ids[0]).await.unwrap().0,
-        vec![0; SIZE]
-    );
-    pack.save(|_, _| {}).await.unwrap();
-    assert_eq!(engine_view(&path).unwrap().1.len(), 4);
     pack.close().await;
 }
 
 /// A torn header is repaired on open. Garbage is worked out afresh from the index each time, so
 /// nothing about the repair needs special handling: the next save appends as usual.
+///
+/// Saved first: a header only tears while a commit writes it, and the file ends with that
+/// commit's trailer then, which is what the repair reads.
 #[tokio::test]
 async fn a_repaired_header_still_saves_by_appending() {
     let scenario = Scenario::new().await;
+    scenario.pack.save(|_, _| {}).await.unwrap();
+    scenario
+        .pack
+        .set_metadata_name("Draft".into(), "Rename".into())
+        .await
+        .unwrap();
     scenario.pack.close().await;
     let Scenario {
         _tmp,
@@ -658,8 +676,10 @@ async fn compacting_after_close_leaves_only_the_live_pack() {
     );
 }
 
+/// A failed save cuts off only the index it wrote, at the end of the last append: the media
+/// imported since the last commit, which is past the committed end, stays.
 #[tokio::test]
-async fn a_failed_append_is_cut_off_and_the_next_save_starts_from_the_committed_end() {
+async fn a_failed_save_is_cut_off_at_the_tail_and_keeps_uncommitted_media() {
     let scenario = Scenario::new().await;
     let committed = scenario.pack.header.read().unwrap().clone();
     failpoints::arm(&scenario.path, Step::IndexSynced, || {});
@@ -668,9 +688,11 @@ async fn a_failed_append_is_cut_off_and_the_next_save_starts_from_the_committed_
     assert_eq!(*scenario.pack.header.read().unwrap(), committed);
     assert_eq!(
         file_len(&scenario.path),
-        committed.index_end(),
-        "what the failed save appended is cut off"
+        committed.index_end() + C.len() as u64,
+        "what the failed save appended is cut off, and C is kept"
     );
+    let view = scenario.pack.get_view().unwrap();
+    assert_eq!(view.get_file_data(scenario.c).await.unwrap().0, C);
     assert!(!scenario.pack.is_saved().await);
 
     scenario.pack.save(|_, _| {}).await.unwrap();
@@ -878,4 +900,298 @@ async fn the_first_commit_of_a_session_clears_older_garbage() {
     ));
     assert_eq!(engine_view(&scenario.path).unwrap().1, expected);
     reopened.close().await;
+}
+
+// ── Imports straight into the pack (`design/pack-storage.md`, plan step 7) ──────────────────
+
+/// Imports `bytes` the way the import pipeline does: an encoded file handed to the pack.
+async fn import(pack: &MediaPack, name: &str, bytes: &[u8]) -> Result<u64> {
+    let path = pack.dir().join(format!("encoded-{name}"));
+    fs::write(&path, bytes).unwrap();
+    let encoded = shared::encode::EncodedFile {
+        info: FileInfo::Audio { duration: 1.0 },
+        thumbnail: None,
+        path: path.clone(),
+        artists: vec![],
+        source_url: None,
+    };
+    let added = pack
+        .add_file(encoded, Path::new(name), blake3::hash(bytes))
+        .await?;
+    assert!(
+        !path.exists(),
+        "the encoded copy goes once it's in the pack"
+    );
+    Ok(added.expect("new content").id)
+}
+
+/// Where the working copy has media `id` in the pack.
+async fn place(pack: &MediaPack, id: u64) -> (u64, u64) {
+    pack.db_execute(move |conn| {
+        Ok(conn.query_row(
+            "SELECT \"offset\", length FROM pack_media WHERE media_id = ?",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    })
+    .await
+    .unwrap()
+}
+
+const D: &[u8] = &[0xd4; 6000];
+const E: &[u8] = &[0xe5; 4000];
+
+#[tokio::test]
+async fn an_import_goes_into_the_pack_at_once_and_a_save_leaves_it_there() {
+    let scenario = Scenario::new().await;
+    scenario.pack.save(|_, _| {}).await.unwrap();
+    let end = committed_end(&scenario.pack.header.read().unwrap());
+
+    let d = import(&scenario.pack, "d.opus", D).await.unwrap();
+    assert_eq!(place(&scenario.pack, d).await, (end, D.len() as u64));
+    assert_eq!(file_len(&scenario.path), end + D.len() as u64);
+    assert!(!engine_view(&scenario.path).unwrap().1.contains_key(&d));
+    let view = scenario.pack.get_view().unwrap();
+    assert_eq!(view.get_file_data(d).await.unwrap().0, D);
+
+    scenario.pack.save(|_, _| {}).await.unwrap();
+    assert_eq!(offsets(&scenario.path)[&d], end, "the save didn't move it");
+    assert_eq!(engine_view(&scenario.path).unwrap().1[&d], D);
+    scenario.pack.close().await;
+}
+
+/// The bytes are appended and synced before the working copy records them. A crash between the
+/// two loses that one import and nothing else, and the next append writes over its bytes.
+#[tokio::test]
+async fn a_crash_between_an_imports_bytes_and_its_row_loses_only_that_import() {
+    let scenario = Scenario::new().await;
+    scenario.pack.save(|_, _| {}).await.unwrap();
+    let image = tempdir().unwrap();
+    failpoints::arm(&scenario.path, Step::MediaAppended, {
+        let (pack, data, into) = (
+            scenario.path.clone(),
+            scenario.data.path().to_path_buf(),
+            image.path().to_path_buf(),
+        );
+        move || crash_image(&pack, &data, &into)
+    });
+    let error = import(&scenario.pack, "d.opus", D).await.unwrap_err();
+    assert!(format!("{error:#}").contains("failpoint"), "{error:#}");
+
+    let crashed = image.path().join("pack.lwpack");
+    let reopened = MediaPack::open(crashed.clone(), &image.path().join("data"))
+        .await
+        .unwrap();
+    let ids: Vec<u64> = reopened
+        .get_files()
+        .await
+        .unwrap()
+        .iter()
+        .map(|f| f.id)
+        .collect();
+    assert_eq!(ids, vec![scenario.a, scenario.c]);
+    let end = committed_end(&reopened.header.read().unwrap());
+    let e = import(&reopened, "e.opus", E).await.unwrap();
+    assert_eq!(
+        place(&reopened, e).await.0,
+        end,
+        "written over the lost import"
+    );
+    reopened.save(|_, _| {}).await.unwrap();
+    let mut expected = scenario.new_state();
+    expected.insert(e, E.to_vec());
+    assert_eq!(engine_view(&crashed).unwrap().1, expected);
+    reopened.close().await;
+
+    // The process that hit the failure carries on the same way.
+    let e = import(&scenario.pack, "e.opus", E).await.unwrap();
+    assert_eq!(
+        place(&scenario.pack, e).await.0,
+        committed_end(&scenario.pack.header.read().unwrap())
+    );
+    scenario.pack.close().await;
+}
+
+/// An import that isn't saved yet is in the pack, so a compaction carries it into the new file.
+/// If the editor stops between the rename and taking in the new offsets, reopening applies the
+/// ones the compaction stashed.
+#[tokio::test]
+async fn a_compaction_carries_unsaved_imports_even_through_a_crash_after_its_rename() {
+    for crash in [false, true] {
+        let scenario = Scenario::new().await;
+        scenario.pack.save(|_, _| {}).await.unwrap();
+        let d = import(&scenario.pack, "d.opus", D).await.unwrap();
+        let image = tempdir().unwrap();
+        if crash {
+            failpoints::arm(&scenario.path, Step::Renamed, {
+                let (pack, data, into) = (
+                    scenario.path.clone(),
+                    scenario.data.path().to_path_buf(),
+                    image.path().to_path_buf(),
+                );
+                move || crash_image(&pack, &data, &into)
+            });
+            scenario
+                .pack
+                .compact(CompactWhen::Always, |_, _| {})
+                .await
+                .unwrap_err();
+        } else {
+            compact(&scenario.pack).await;
+        }
+        let (pack, owned) = if crash {
+            let crashed = image.path().join("pack.lwpack");
+            let reopened = MediaPack::open(crashed, &image.path().join("data"))
+                .await
+                .unwrap();
+            (None, Some(reopened))
+        } else {
+            (Some(&scenario.pack), None)
+        };
+        let pack = pack.or(owned.as_ref()).unwrap();
+        let header = pack.header.read().unwrap().clone();
+        assert_eq!(header.seq, 3, "crash {crash}");
+        // Committed A and C, then the uncommitted B (undo can restore it) and D, then the index.
+        assert_eq!(
+            header.index_offset,
+            HEADER_SIZE as u64 + (A.len() + C.len() + B.len() + D.len()) as u64,
+            "crash {crash}"
+        );
+        let view = pack.get_view().unwrap();
+        assert_eq!(view.get_file_data(d).await.unwrap().0, D, "crash {crash}");
+        pack.save(|_, _| {}).await.unwrap();
+        let path = pack.path().unwrap().to_path_buf();
+        assert_eq!(engine_view(&path).unwrap().1[&d], D, "crash {crash}");
+        pack.close().await;
+        if let Some(owned) = owned {
+            drop(owned);
+            scenario.pack.close().await;
+        }
+    }
+}
+
+/// A commit whose header landed but whose working-copy update didn't (a crash right after the
+/// header write) leaves rows for media imported while it ran, which its index doesn't have.
+/// Reopening takes the commit in without losing them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_made_during_a_save_survives_a_crash_after_its_header() {
+    let tmp = tempdir().unwrap();
+    let data = tempdir().unwrap();
+    let path = tmp.path().join("during.lwpack");
+    let pack = Arc::new(new_test_pack(&path, data.path(), "During").await);
+    let a = import(&pack, "a.opus", A).await.unwrap();
+    pack.save(|_, _| {}).await.unwrap();
+    pack.set_metadata_name("Renamed".into(), "Rename".into())
+        .await
+        .unwrap();
+
+    let (exported_tx, exported_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    failpoints::observe(&path, Step::MediaWritten, move || {
+        exported_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+    });
+    let image = tempdir().unwrap();
+    failpoints::arm(&path, Step::HeaderWritten, {
+        let (pack, data, into) = (
+            path.clone(),
+            data.path().to_path_buf(),
+            image.path().to_path_buf(),
+        );
+        move || crash_image(&pack, &data, &into)
+    });
+    let save = tokio::spawn({
+        let pack = pack.clone();
+        async move { pack.save(|_, _| {}).await }
+    });
+    tokio::task::spawn_blocking(move || exported_rx.recv().unwrap())
+        .await
+        .unwrap();
+    let e = import(&pack, "e.opus", E).await.unwrap();
+    release_tx.send(()).unwrap();
+    save.await.unwrap().unwrap_err();
+
+    let crashed = image.path().join("pack.lwpack");
+    let (header, committed) = engine_view(&crashed).unwrap();
+    assert_eq!(header.seq, 2);
+    assert_eq!(committed.keys().copied().collect::<Vec<_>>(), vec![a]);
+    let reopened = MediaPack::open(crashed.clone(), &image.path().join("data"))
+        .await
+        .unwrap();
+    assert!(!reopened.discarded_stale_draft());
+    let view = reopened.get_view().unwrap();
+    assert_eq!(view.get_file_data(e).await.unwrap().0, E);
+    reopened.save(|_, _| {}).await.unwrap();
+    assert_eq!(engine_view(&crashed).unwrap().1[&e], E);
+    reopened.close().await;
+    pack.close().await;
+}
+
+/// Throwing a draft away throws away what it imported: cut off past the committed end.
+#[tokio::test]
+async fn discarding_a_draft_cuts_off_what_it_imported() {
+    for close in [false, true] {
+        let scenario = Scenario::new().await;
+        scenario.pack.save(|_, _| {}).await.unwrap();
+        let committed = scenario.pack.header.read().unwrap().clone();
+        import(&scenario.pack, "d.opus", D).await.unwrap();
+        assert!(file_contains(&scenario.path, D));
+        if close {
+            scenario.pack.close_and_discard().await;
+        } else {
+            scenario.pack.discard_changes().await.unwrap();
+        }
+        assert_eq!(
+            file_len(&scenario.path),
+            committed.index_end(),
+            "close {close}"
+        );
+        assert!(!file_contains(&scenario.path, D), "close {close}");
+        assert_eq!(engine_view(&scenario.path).unwrap().0, committed);
+        if !close {
+            // Imports carry on from the committed end.
+            let e = import(&scenario.pack, "e.opus", E).await.unwrap();
+            assert_eq!(place(&scenario.pack, e).await.0, committed.index_end());
+            scenario.pack.close().await;
+        }
+    }
+}
+
+/// An untitled draft has a pack of its own in its folder, which imports go into and recovery
+/// reads from. Its first save commits there and moves that file into place.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untitled_draft_imports_into_its_own_pack_and_its_first_save_moves_it() {
+    let (tmp, data) = (tempdir().unwrap(), tempdir().unwrap());
+    let draft = MediaPack::new_unsaved(data.path(), "Untitled")
+        .await
+        .unwrap();
+    let id = draft.id();
+    let d = import(&draft, "d.opus", D).await.unwrap();
+    assert_eq!(place(&draft, d).await, (HEADER_SIZE as u64, D.len() as u64));
+    let draft_file = draft.dir().join("draft.lwpack");
+    assert!(file_contains(&draft_file, D));
+    draft.close().await;
+    drop(draft);
+
+    let recovered = MediaPack::recover_unsaved(data.path(), id).await.unwrap();
+    let view = recovered.get_view().unwrap();
+    assert_eq!(view.get_file_data(d).await.unwrap().0, D);
+    let e = import(&recovered, "e.opus", E).await.unwrap();
+    assert_eq!(
+        place(&recovered, e).await.0,
+        HEADER_SIZE as u64 + D.len() as u64
+    );
+
+    let path = tmp.path().join("first.lwpack");
+    let saved = recovered.save_as(&path, |_, _| {}).await.unwrap().unwrap();
+    recovered.close().await;
+    drop(recovered);
+    assert!(!draft_file.exists(), "moved, not copied");
+    let (header, media) = engine_view(&path).unwrap();
+    assert_eq!((header.seq, header.id), (1, id));
+    assert_eq!(offsets(&path)[&d], HEADER_SIZE as u64, "nothing moved");
+    assert_eq!(media[&d], D);
+    assert_eq!(media[&e], E);
+    assert!(saved.is_saved().await);
+    saved.close().await;
 }

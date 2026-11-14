@@ -24,16 +24,14 @@ async fn main() -> Result<()> {
 
     let data_dir = dirs::data_dir().expect("a data directory");
     let pack = MediaPack::new_unsaved(&data_dir, &name).await?;
-    let media_dir = pack.dir().join("media");
     let connection = pack.connection()?;
     let tx = connection.unchecked_transaction()?;
     for tag in TAGS {
         tx.execute("INSERT OR IGNORE INTO tags (name) VALUES (?)", params![tag])?;
     }
+    let mut placeholders = Vec::with_capacity(count);
     for n in 0..count {
-        let file_name = format!("seeded-{n:04}");
         let bytes = format!("placeholder {n}");
-        std::fs::write(media_dir.join(&file_name), &bytes)?;
         let (kind, duration, audio) = match n % 5 {
             0 => ("video", Some(4.0), Some(true)),
             4 => ("audio", Some(30.0), None),
@@ -65,10 +63,7 @@ async fn main() -> Result<()> {
             ],
             |row| row.get(0),
         )?;
-        tx.execute(
-            "INSERT INTO loose_media (media_id, path, length) VALUES (?, ?, ?)",
-            params![id, file_name, bytes.len()],
-        )?;
+        placeholders.push((id, bytes.clone().into_bytes()));
         for k in 0..(n % 3) {
             tx.execute(
                 "INSERT OR IGNORE INTO media_tags (media_id, tag_id)
@@ -79,6 +74,9 @@ async fn main() -> Result<()> {
     }
     tx.commit()?;
     drop(connection);
+    for (id, bytes) in placeholders {
+        pack.append_raw_media(id, bytes).await?;
+    }
 
     recents::remember_draft(pack.id(), pack.name())?;
     pack.close().await;

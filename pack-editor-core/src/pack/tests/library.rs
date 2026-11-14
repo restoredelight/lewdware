@@ -43,14 +43,11 @@ async fn session_with(files: &[(&str, &str)]) -> (tempfile::TempDir, Session, Ve
                     ],
                     |row| row.get(0),
                 )?;
-                conn.execute(
-                    "INSERT INTO loose_media (media_id, path, length) VALUES (?, ?, 1)",
-                    params![id, format!("f{n}")],
-                )?;
                 Ok(id)
             })
             .await
             .unwrap();
+        pack.append_raw_media(id, vec![n as u8]).await.unwrap();
         ids.push(id);
     }
     let session = tokio::task::spawn_blocking(move || Session::open(Arc::new(pack)))

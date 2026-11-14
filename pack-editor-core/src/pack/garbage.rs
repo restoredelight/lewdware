@@ -1,19 +1,19 @@
 //! Clearing garbage out of the pack file (`design/pack-storage.md`, "Garbage").
 //!
-//! Garbage is every byte the committed index doesn't reference: replaced indexes and trailers,
-//! deleted media, media from failed saves. It keeps its content until something removes it, so
+//! Garbage is every byte the committed index doesn't reference, other than media the working copy
+//! has that isn't committed yet: replaced indexes and trailers, deleted media, discarded imports. It keeps its content until something removes it, so
 //! a pack would otherwise carry every file its author ever deleted. After each commit, and at
 //! close, the editor works out which garbage nothing needs any more and clears it: punches a hole
 //! where the filesystem can, and writes zeros where it can't.
 //!
 //! What's still needed, besides the header and the committed index and trailer:
 //! - the media the committed index references, which readers may be using;
-//! - every range the working copy's `pack_media` still points at: live media, and deleted media
-//!   that undo can bring back. Close drops history (and the deleted media only it kept) first,
+//! - every range the working copy's `pack_media` still points at: live media (imported straight
+//!   into the pack, so committed or not), and deleted media that undo can bring back. Close drops history (and the deleted media only it kept) first,
 //!   so what that media held is cleared then.
 //!
-//! Between compactions, garbage only grows: appends go at the committed end, past all of it, and
-//! nothing that becomes garbage is referenced again (deleted media that leaves the working copy
+//! Between compactions, garbage only grows: appends go at the end of the last append, past all of
+//! it, and nothing that becomes garbage is referenced again (deleted media that leaves the working copy
 //! can't come back). So clearing tracks what it has already cleared, and each pass only touches
 //! what's new. A compaction starts a new file, and the tracking with it.
 
@@ -94,9 +94,9 @@ pub(super) struct GarbageState {
     pub committed: Option<RangeSet>,
     /// What this session has already cleared, in the current file.
     pub cleared: RangeSet,
-    /// Something was committed this session, so there may be garbage to clear at close. A pack
-    /// that was only looked at is left exactly as it was.
-    pub committed_this_session: bool,
+    /// Something was committed or imported this session, so there may be garbage to clear at
+    /// close. A pack that was only looked at is left exactly as it was.
+    pub wrote_this_session: bool,
 }
 
 /// The media ranges in a runtime index (the database embedded in a pack).
@@ -389,15 +389,49 @@ impl MediaPack {
     /// failure is logged, not returned: the pack is correct either way, and the next pass tries
     /// again.
     pub(super) async fn clear_garbage(&self) {
-        if let Err(error) = self.try_clear_garbage().await {
+        if let Err(error) = self.try_clear_garbage(false).await {
             tracing::warn!("could not clear garbage from the pack: {error:#}");
         }
     }
 
-    async fn try_clear_garbage(&self) -> Result<()> {
-        let Some(path) = self.path.clone() else {
-            return Ok(());
-        };
+    /// Throws away whatever the pack holds past its last commit: cuts the file off at the
+    /// committed end, and clears everything before it the committed index doesn't reference.
+    /// `ignore_working`: the working copy is being discarded, so what it points at doesn't count
+    /// as needed. The caller holds `save_serial`.
+    pub(super) async fn discard_uncommitted_locked(&self, ignore_working: bool) {
+        let end = save::committed_end(&self.header.read().unwrap());
+        {
+            let mut tail = self.tail.lock().await;
+            let file = self.file.clone();
+            let cut = spawn_blocking(move || -> io::Result<()> {
+                let file = fs::OpenOptions::new().write(true).open(&file)?;
+                if file.metadata()?.len() > end {
+                    file.set_len(end)?;
+                    file.sync_all()?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(io::Error::other)
+            .and_then(|result| result);
+            match cut {
+                Ok(()) => *tail = end,
+                Err(error) => tracing::warn!("could not cut off discarded media: {error}"),
+            }
+        }
+        if let Err(error) = self.try_clear_garbage(ignore_working).await {
+            tracing::warn!("could not clear discarded media from the pack: {error:#}");
+        }
+    }
+
+    /// [`discard_uncommitted_locked`](Self::discard_uncommitted_locked), taking `save_serial`.
+    pub(super) async fn discard_uncommitted_media(&self, ignore_working: bool) {
+        let _save = self.save_serial.lock().await;
+        self.discard_uncommitted_locked(ignore_working).await;
+    }
+
+    async fn try_clear_garbage(&self, ignore_working: bool) -> Result<()> {
+        let path = self.file.clone();
         let (committed, cleared) = {
             let state = self.garbage.lock().unwrap();
             match &state.committed {
@@ -410,7 +444,10 @@ impl MediaPack {
         let started = Instant::now();
         let (newly_cleared, bytes, result) =
             spawn_blocking(move || -> Result<(RangeSet, u64, io::Result<()>)> {
-                let working = working_media_ranges(&*pool.get()?)?;
+                let working = match ignore_working {
+                    true => RangeSet::default(),
+                    false => working_media_ranges(&*pool.get()?)?,
+                };
                 let to_clear = garbage(&header, &committed.union(&working)).subtract(&cleared);
                 if to_clear.is_empty() {
                     return Ok((to_clear, 0, Ok(())));
@@ -435,12 +472,17 @@ impl MediaPack {
         Ok(result?)
     }
 
+    /// After media is appended to the pack: there's something for close to clear if it's let go.
+    pub(super) fn note_appended(&self) {
+        self.garbage.lock().unwrap().wrote_this_session = true;
+    }
+
     /// After a commit: records what the new index references, and for a compaction, that the
     /// file is new (nothing in it cleared yet, and nothing in it garbage but what changed since).
     pub(super) fn note_committed(&self, committed: Option<RangeSet>, rewritten: bool) {
         let mut state = self.garbage.lock().unwrap();
         state.committed = committed;
-        state.committed_this_session = true;
+        state.wrote_this_session = true;
         if rewritten {
             state.cleared = RangeSet::default();
         }

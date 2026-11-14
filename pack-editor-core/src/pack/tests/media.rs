@@ -28,7 +28,7 @@ async fn embedded_modes_roundtrip_through_database_history() {
 }
 
 #[tokio::test]
-async fn imported_media_undo_keeps_its_loose_source_for_redo() {
+async fn imported_media_undo_keeps_its_bytes_in_the_pack_for_redo() {
     let output = tempdir().unwrap();
     let data = tempdir().unwrap();
     let pack = new_test_pack(
@@ -38,7 +38,7 @@ async fn imported_media_undo_keeps_its_loose_source_for_redo() {
     )
     .await;
     let bytes = b"backend-owned import history";
-    let staged = pack.dir.join("media").join("import-history.opus");
+    let staged = pack.dir.join("import-history.opus");
     tokio::fs::write(&staged, bytes).await.unwrap();
     let history_id = pack.begin_media_import().await.unwrap();
     let media = pack
@@ -60,9 +60,10 @@ async fn imported_media_undo_keeps_its_loose_source_for_redo() {
     let status = pack.finish_media_import(history_id, None).await.unwrap();
     assert!(status.can_undo);
 
+    // The encoded file went into the pack; the copy the encoder wrote is gone.
+    assert!(!staged.exists());
     pack.undo().await.unwrap();
     assert!(pack.get_files().await.unwrap().is_empty());
-    assert!(staged.exists());
     pack.redo().await.unwrap();
     let restored = pack.get_files().await.unwrap();
     assert_eq!(restored[0].id, media.file().id);
@@ -88,7 +89,7 @@ async fn reimporting_soft_deleted_content_restores_its_existing_media_row() {
     )
     .await;
     let bytes = b"same encoded media";
-    let first_path = pack.dir.join("media").join("first.opus");
+    let first_path = pack.dir.join("first.opus");
     tokio::fs::write(&first_path, bytes).await.unwrap();
     let first_history = pack.begin_media_import().await.unwrap();
     let first = pack
@@ -110,7 +111,7 @@ async fn reimporting_soft_deleted_content_restores_its_existing_media_row() {
     pack.finish_media_import(first_history, None).await.unwrap();
     pack.remove_files(vec![first.file().id]).await.unwrap();
 
-    let redundant_path = pack.dir.join("media").join("second.opus");
+    let redundant_path = pack.dir.join("second.opus");
     tokio::fs::write(&redundant_path, bytes).await.unwrap();
     let second_history = pack.begin_media_import().await.unwrap();
     let restored = pack
@@ -259,7 +260,7 @@ async fn undo_does_not_resurrect_garbage_from_a_discarded_redo_branch() {
     )
     .await;
     let bytes = b"discarded redo bytes";
-    let staged = pack.dir.join("media").join("redo-garbage.opus");
+    let staged = pack.dir.join("redo-garbage.opus");
     tokio::fs::write(&staged, bytes).await.unwrap();
     let history_id = pack.begin_media_import().await.unwrap();
     pack.add_file_to_import(
@@ -402,18 +403,18 @@ async fn removed_media_can_be_restored_with_its_row_tags_and_bytes_after_save() 
 }
 
 #[tokio::test]
-async fn purging_evicted_media_history_removes_only_staged_rows_and_bytes() {
+async fn purging_evicted_media_history_removes_only_its_rows_and_clears_its_bytes() {
     let tmp = tempdir().unwrap();
     let data_dir = tempdir().unwrap();
     let pack = new_test_pack(&tmp.path().join("purge.lwpack"), data_dir.path(), "Purge").await;
     let staged = insert_staged_audio(&pack, b"staged").await;
     let active = insert_staged_audio(&pack, b"active").await;
-    let staged_path: String = pack
+    let (offset, length): (u64, u64) = pack
         .db_execute(move |conn| {
             conn.query_row(
-                "SELECT path FROM loose_media WHERE media_id = ?",
+                "SELECT \"offset\", length FROM pack_media WHERE media_id = ?",
                 params![staged],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(Into::into)
         })
@@ -427,8 +428,11 @@ async fn purging_evicted_media_history_removes_only_staged_rows_and_bytes() {
     .await
     .unwrap();
     pack.purge_history_files(vec![staged]).await.unwrap();
-
-    assert!(!pack.dir().join("media").join(staged_path).exists());
+    // Its bytes are garbage now, cleared once a commit says what's committed.
+    pack.save(|_, _| {}).await.unwrap();
+    let file = fs::read(pack.path().unwrap()).unwrap();
+    let range = offset as usize..(offset + length) as usize;
+    assert!(file[range].iter().all(|&byte| byte == 0));
     assert_eq!(
         pack.get_files()
             .await
@@ -450,7 +454,7 @@ async fn purging_evicted_media_history_removes_only_staged_rows_and_bytes() {
 }
 
 #[tokio::test]
-async fn closing_a_saved_pack_removes_staged_history_files() {
+async fn closing_a_saved_pack_removes_its_working_copy() {
     let tmp = tempdir().unwrap();
     let data_dir = tempdir().unwrap();
     let pack = new_test_pack(
@@ -484,7 +488,7 @@ async fn duplicate_hash_upload_is_rejected_by_constraint() {
     let content = b"identical content, uploaded twice";
     let hash = blake3::hash(content);
 
-    let encoded_path_1 = pack.dir.join("media").join("upload-1");
+    let encoded_path_1 = pack.dir.join("upload-1");
     tokio::fs::write(&encoded_path_1, content).await.unwrap();
     let encoded_1 = EncodedFile {
         info: FileInfo::Audio { duration: 1.0 },
@@ -494,7 +498,7 @@ async fn duplicate_hash_upload_is_rejected_by_constraint() {
         path: encoded_path_1,
     };
 
-    let encoded_path_2 = pack.dir.join("media").join("upload-2");
+    let encoded_path_2 = pack.dir.join("upload-2");
     tokio::fs::write(&encoded_path_2, content).await.unwrap();
     let encoded_2 = EncodedFile {
         info: FileInfo::Audio { duration: 1.0 },
@@ -522,7 +526,7 @@ async fn duplicate_hash_upload_is_rejected_by_constraint() {
         "duplicate hash should be rejected, not inserted"
     );
     assert!(
-        !pack.dir.join("media").join("upload-2").exists(),
+        !pack.dir.join("upload-2").exists(),
         "an unreferenced encoded file should be deleted on final drop"
     );
 
@@ -544,7 +548,7 @@ async fn colliding_file_name_on_add_is_renamed_not_rejected() {
 
     let pack = new_test_pack(&pack_path, data_dir.path(), "Names").await;
 
-    let encoded_path_1 = pack.dir.join("media").join("upload-1");
+    let encoded_path_1 = pack.dir.join("upload-1");
     tokio::fs::write(&encoded_path_1, b"first").await.unwrap();
     let encoded_1 = EncodedFile {
         info: FileInfo::Audio { duration: 1.0 },
@@ -554,7 +558,7 @@ async fn colliding_file_name_on_add_is_renamed_not_rejected() {
         path: encoded_path_1,
     };
 
-    let encoded_path_2 = pack.dir.join("media").join("upload-2");
+    let encoded_path_2 = pack.dir.join("upload-2");
     tokio::fs::write(&encoded_path_2, b"second").await.unwrap();
     let encoded_2 = EncodedFile {
         info: FileInfo::Audio { duration: 1.0 },
@@ -564,7 +568,7 @@ async fn colliding_file_name_on_add_is_renamed_not_rejected() {
         path: encoded_path_2,
     };
 
-    let encoded_path_3 = pack.dir.join("media").join("upload-3");
+    let encoded_path_3 = pack.dir.join("upload-3");
     tokio::fs::write(&encoded_path_3, b"third").await.unwrap();
     let encoded_3 = EncodedFile {
         info: FileInfo::Audio { duration: 1.0 },
@@ -608,7 +612,7 @@ async fn set_title_rejects_a_colliding_name() {
 
     let pack = new_test_pack(&pack_path, data_dir.path(), "Rename").await;
 
-    let encoded_path_1 = pack.dir.join("media").join("upload-1");
+    let encoded_path_1 = pack.dir.join("upload-1");
     tokio::fs::write(&encoded_path_1, b"first").await.unwrap();
     let encoded_1 = EncodedFile {
         info: FileInfo::Audio { duration: 1.0 },
@@ -623,7 +627,7 @@ async fn set_title_rejects_a_colliding_name() {
         .unwrap()
         .unwrap();
 
-    let encoded_path_2 = pack.dir.join("media").join("upload-2");
+    let encoded_path_2 = pack.dir.join("upload-2");
     tokio::fs::write(&encoded_path_2, b"second").await.unwrap();
     let encoded_2 = EncodedFile {
         info: FileInfo::Audio { duration: 1.0 },

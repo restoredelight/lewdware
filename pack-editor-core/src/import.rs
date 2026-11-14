@@ -122,9 +122,7 @@ pub async fn run_import(
         async move {
             let source_path = item.source_path.clone();
             let suggested_name = item.suggested_name.clone();
-            match import_one_media(&pack_state, pack_id, source, item, &dir, &staging, encoder)
-                .await
-            {
+            match import_one_media(&pack_state, pack_id, source, item, &staging, encoder).await {
                 Ok(Some(media_file)) => {
                     let slots = pending
                         .lock()
@@ -211,7 +209,6 @@ async fn import_one_media(
     pack_id: Uuid,
     source: Arc<ZipSource>,
     media: ConvertedMedia,
-    dir: &Path,
     staging: &Arc<TempDir>,
     encoder: HardwareEncoder,
 ) -> Result<Option<MediaFile>, ImportErrorKind> {
@@ -283,7 +280,7 @@ async fn import_one_media(
         .await
         .map_err(|e| ImportErrorKind::Other(e.into()))?
         .map_err(ImportErrorKind::EncodeError)?;
-    let mut encoded = match encoded {
+    let encoded = match encoded {
         Some(e) => e,
         None => return Err(ImportErrorKind::Unrecognized),
     };
@@ -293,16 +290,6 @@ async fn import_one_media(
         .as_mut()
         .filter(|pack| pack.id() == pack_id)
         .ok_or_else(|| ImportErrorKind::Other(anyhow!("The pack was closed while encoding")))?;
-    let final_path = dir.join("media").join(
-        encoded
-            .path
-            .file_name()
-            .ok_or_else(|| ImportErrorKind::Other(anyhow!("Encoded file has no name")))?,
-    );
-    tokio::fs::rename(&encoded.path, &final_path)
-        .await
-        .map_err(|e| ImportErrorKind::Other(e.into()))?;
-    encoded.path = final_path;
     let added = pack
         .add_file_to_import(encoded, Path::new(&media.suggested_name), hash, None)
         .await

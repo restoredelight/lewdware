@@ -7,12 +7,14 @@
 //! new offsets) there, and renames it over the pack.
 //!
 //! It works from the **committed** pack, not the working copy: unsaved edits stay unsaved, and
-//! the pack says exactly what it said before, only smaller. That makes it optional in the
+//! the pack says exactly what it said before, only smaller. Media the working copy has that isn't
+//! committed (imports since the last save, deleted media undo can bring back) is carried into the
+//! new file after the committed media, still uncommitted. That makes it optional in the
 //! strongest sense. It never runs inside a save, a save cancels it rather than wait for it, and if
 //! it fails or is cancelled, the pack is the last save, untouched.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
     sync::atomic::Ordering,
@@ -67,16 +69,24 @@ pub(super) struct Footprint {
     pub committed_end: u64,
     /// The bytes of media the committed index references.
     pub live_media: u64,
+    /// The bytes of uncommitted media the working copy has before the committed end: compaction
+    /// keeps it, so it isn't garbage.
+    pub uncommitted: u64,
     /// The committed index's size.
     pub index: u64,
 }
 
 impl Footprint {
-    /// Everything compaction would drop: the file, less its header, live media, index and
-    /// trailer.
+    /// Everything compaction would drop: the file up to the committed end, less its header, the
+    /// media it keeps, the index and the trailer.
     pub fn garbage(&self) -> u64 {
-        self.committed_end
-            .saturating_sub(HEADER_SIZE as u64 + self.live_media + self.index + TRAILER_SIZE as u64)
+        self.committed_end.saturating_sub(
+            HEADER_SIZE as u64
+                + self.live_media
+                + self.uncommitted
+                + self.index
+                + TRAILER_SIZE as u64,
+        )
     }
 }
 
@@ -146,6 +156,12 @@ impl MediaPack {
         if cancelled() {
             return Ok(Compacted::Cancelled);
         }
+        // Held throughout: nothing is appended to the file being copied. An import cancels the
+        // compaction before it waits for this.
+        let mut tail = self.tail.lock().await;
+        if cancelled() {
+            return Ok(Compacted::Cancelled);
+        }
         self.check_offsets_current()?;
         let header = self.header.read().unwrap().clone();
         if header.is_default() {
@@ -158,9 +174,19 @@ impl MediaPack {
             move || read_committed_index(&pack, &dir, &header)
         })
         .await??;
+        let uncommitted = {
+            let pool = self.db_pool.clone();
+            let committed: HashSet<u64> = index.media.iter().map(|media| media.offset).collect();
+            spawn_blocking(move || uncommitted_ranges(&*pool.get()?, &committed)).await??
+        };
+        let end = committed_end(&header);
         let footprint = Footprint {
-            committed_end: committed_end(&header),
+            committed_end: end,
             live_media: index.media.iter().map(|media| media.length).sum(),
+            uncommitted: uncommitted
+                .iter()
+                .map(|&(offset, length)| (offset + length).min(end).saturating_sub(offset))
+                .sum(),
             index: header.index_length,
         };
         let wanted = should_compact(&footprint, when);
@@ -169,40 +195,53 @@ impl MediaPack {
             return Ok(Compacted::NotNeeded);
         }
 
-        // Media the working copy points at in the pack that the committed index doesn't
-        // reference won't be in the new file, so it's copied out to the working copy first.
-        self.materialize_uncommitted_media(&index.media).await?;
-        if cancelled() {
-            return Ok(Compacted::Cancelled);
-        }
-
         let file = spawn_blocking({
             let pack = pack.clone();
             move || rewrite_file(&pack)
         })
         .await??;
         let generation = Uuid::new_v4().to_string();
+        // The committed media first, then the uncommitted, then the index, so the file still
+        // ends with the committed index's trailer.
+        let ranges_to_copy: Vec<(u64, u64)> = index
+            .media
+            .iter()
+            .map(|media| (media.offset, media.length))
+            .chain(uncommitted.iter().copied())
+            .collect();
         let copied = spawn_blocking({
             let pack = pack.clone();
             let rewrite_path = file.path().to_path_buf();
-            let media = index.media.clone();
             let cancelled = cancelled.clone();
-            move || copy_media(&pack, &rewrite_path, &media, &cancelled, &on_progress)
+            move || {
+                copy_media(
+                    &pack,
+                    &rewrite_path,
+                    &ranges_to_copy,
+                    &cancelled,
+                    &on_progress,
+                )
+            }
         })
         .await??;
-        let Some(moved) = copied else {
+        let Some((moved, index_offset)) = copied else {
             return Ok(Compacted::Cancelled);
         };
         failpoints::hit(&pack, Step::MediaWritten)?;
 
         // The committed index, with the media where it now is.
         let (index_bytes, ranges) = spawn_blocking({
-            let (path, moved, generation) = (index.path.clone(), moved.clone(), generation.clone());
+            let (path, generation) = (index.path.clone(), generation.clone());
+            let committed: Vec<(u64, u64)> = index
+                .media
+                .iter()
+                .map(|media| (media.id, moved[&media.offset]))
+                .collect();
             move || -> Result<(Vec<u8>, RangeSet)> {
                 let mut connection = rusqlite::Connection::open(&path)?;
                 connection.pragma_update(None, "journal_mode", "DELETE")?;
                 let tx = connection.transaction()?;
-                for (id, (_, offset)) in &moved {
+                for (id, offset) in &committed {
                     tx.execute(
                         "UPDATE media SET \"offset\" = ? WHERE id = ?",
                         params![offset, id],
@@ -217,13 +256,16 @@ impl MediaPack {
         })
         .await??;
         // Before the rename can make it the pack: a crash after that has to find the working
-        // copy a draft of the compacted pack.
-        self.record_pending(Commit {
+        // copy a draft of the compacted pack, with where its media went.
+        let pending = Commit {
             seq: header.seq + 1,
             generation: Some(generation.clone()),
+        };
+        spawn_blocking({
+            let (pool, pending, moved) = (self.db_pool.clone(), pending.clone(), moved.clone());
+            move || working_copy::record_pending_compaction(&mut *pool.get()?, &pending, &moved)
         })
-        .await?;
-        let index_offset = HEADER_SIZE as u64 + footprint.live_media;
+        .await??;
         let mut out = File::from_std(fs::OpenOptions::new().write(true).open(file.path())?);
         let new_header = commit_index(&mut out, &header, index_offset, &index_bytes, &pack).await?;
         drop(out);
@@ -250,36 +292,15 @@ impl MediaPack {
             }
         })
         .await??;
-        let new_seq = new_header.seq;
+        *tail = new_header.index_end();
         *self.header.write().unwrap() = new_header;
         self.note_committed(Some(ranges), true);
         let pool = self.db_pool.clone();
         let caught_up = spawn_blocking(move || -> Result<()> {
             let mut connection = pool.get()?;
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            for (id, (old, new)) in &moved {
-                tx.execute(
-                    "UPDATE pack_media SET \"offset\" = ?, generation_id = ?
-                     WHERE media_id = ? AND \"offset\" = ?",
-                    params![new, generation, id, old],
-                )?;
-            }
-            // What's left was copied out to loose files before the rename.
-            tx.execute(
-                "DELETE FROM pack_media WHERE generation_id <> ?",
-                [&generation],
-            )?;
-            tx.execute(
-                "UPDATE editor_state SET archive_generation = ? WHERE singleton = 1",
-                [&generation],
-            )?;
-            working_copy::advance_base(
-                &tx,
-                &Commit {
-                    seq: new_seq,
-                    generation: Some(generation.clone()),
-                },
-            )?;
+            working_copy::apply_stashed_offsets(&tx, &generation)?;
+            working_copy::advance_base(&tx, &pending)?;
             tx.commit()?;
             Ok(())
         })
@@ -289,7 +310,7 @@ impl MediaPack {
         if let Err(error) = caught_up {
             // The pack is fine, but the working copy's offsets are the old file's. Saving from
             // them would commit an index pointing at the wrong bytes, so nothing more is written
-            // until a reopen rebuilds them from the new index (its generation won't match).
+            // until a reopen takes in the offsets stashed for it.
             self.stale_offsets.store(true, Ordering::SeqCst);
             return Err(error.context("the pack was compacted, but the editor must reopen it"));
         }
@@ -303,83 +324,24 @@ impl MediaPack {
         synced?;
         Ok(Compacted::Done)
     }
+}
 
-    /// Copies media the working copy points at in the pack, but that the committed index
-    /// doesn't reference, out to loose files: deleted media that undo can restore, and media
-    /// that undo restored but isn't saved yet. Compaction leaves it out of the new file.
-    async fn materialize_uncommitted_media(&self, committed: &[Committed]) -> Result<()> {
-        let Some(pack) = self.path.clone() else {
-            return Ok(());
-        };
-        let committed: HashMap<u64, (u64, u64)> = committed
-            .iter()
-            .map(|media| (media.id, (media.offset, media.length)))
-            .collect();
-        let pool = self.db_pool.clone();
-        let media_dir = self.dir.join("media");
-        spawn_blocking(move || -> Result<()> {
-            let rows = {
-                let connection = pool.get()?;
-                let mut statement = connection.prepare(
-                    "SELECT m.id, m.hash, p.\"offset\", p.length
-                     FROM media m JOIN pack_media p ON p.media_id = m.id
-                     LEFT JOIN loose_media l ON l.media_id = m.id
-                     WHERE l.media_id IS NULL",
-                )?;
-                let rows = statement
-                    .query_map([], |row| {
-                        Ok((
-                            row.get::<_, u64>(0)?,
-                            row.get::<_, Vec<u8>>(1)?,
-                            row.get::<_, u64>(2)?,
-                            row.get::<_, u64>(3)?,
-                        ))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                rows
-            };
-            let mut source = None;
-            for (id, hash, offset, length) in rows {
-                if committed.get(&id) == Some(&(offset, length)) {
-                    continue;
-                }
-                let source = match &mut source {
-                    Some(source) => source,
-                    None => source.insert(fs::File::open(&pack)?),
-                };
-                let stored = format!("history-{}", Uuid::new_v4());
-                let full_path = media_dir.join(&stored);
-                let mut destination = fs::File::create(&full_path)?;
-                source.seek(SeekFrom::Start(offset))?;
-                io::copy(&mut (&mut *source).take(length), &mut destination)?;
-                destination.sync_data()?;
-
-                let mut live = pool.get()?;
-                let tx = live.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let exists: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM media WHERE id = ? AND hash = ?)",
-                    params![id, hash],
-                    |row| row.get(0),
-                )?;
-                if exists {
-                    tx.execute(
-                        "INSERT INTO loose_media(media_id, path, length) VALUES (?, ?, ?)
-                         ON CONFLICT(media_id) DO NOTHING",
-                        params![id, stored, length],
-                    )?;
-                } else {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO pending_file_deletions(path) VALUES (?)",
-                        [&stored],
-                    )?;
-                }
-                tx.commit()?;
-            }
-            Ok(())
-        })
-        .await??;
-        Ok(())
-    }
+/// The ranges the working copy's media has in the pack that the committed index doesn't (by
+/// offset, in `committed`): imports not saved yet, and deleted media undo can bring back. In pack
+/// order.
+fn uncommitted_ranges(
+    connection: &rusqlite::Connection,
+    committed: &HashSet<u64>,
+) -> Result<Vec<(u64, u64)>> {
+    let mut statement = connection
+        .prepare("SELECT DISTINCT \"offset\", length FROM pack_media ORDER BY \"offset\"")?;
+    let rows = statement
+        .query_map([], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter(|(offset, _)| !committed.contains(offset))
+        .collect())
 }
 
 /// Reads the committed index out of `pack` into a staging folder in the working copy `dir`,
@@ -419,29 +381,30 @@ fn read_committed_index(pack: &Path, dir: &Path, header: &Header) -> Result<Comm
     })
 }
 
-/// Copies `media` from `pack` into `out`, contiguously from the header, and returns each one's
-/// old and new offset. `None` if cancelled part-way.
+/// Copies each `(offset, length)` range from `pack` into `out`, back to back from the header, and
+/// returns where each one went (old offset to new) and the end of the last. `None` if cancelled
+/// part-way.
 fn copy_media(
     pack: &Path,
     out: &Path,
-    media: &[Committed],
+    ranges: &[(u64, u64)],
     cancelled: &impl Fn() -> bool,
     on_progress: &impl Fn(u64, u64),
-) -> Result<Option<HashMap<u64, (u64, u64)>>> {
+) -> Result<Option<(HashMap<u64, u64>, u64)>> {
     const CHUNK: usize = 4 * 1024 * 1024;
-    let total: u64 = media.iter().map(|media| media.length).sum();
+    let total: u64 = ranges.iter().map(|(_, length)| length).sum();
     let mut source = fs::File::open(pack)?;
     let mut destination = fs::OpenOptions::new().write(true).open(out)?;
     // The header goes in last, when the index is committed.
     destination.seek(SeekFrom::Start(HEADER_SIZE as u64))?;
     let mut buffer = vec![0u8; CHUNK];
-    let mut moved = HashMap::with_capacity(media.len());
+    let mut moved = HashMap::with_capacity(ranges.len());
     let mut at = HEADER_SIZE as u64;
     let mut done = 0u64;
     on_progress(0, total);
-    for item in media {
-        source.seek(SeekFrom::Start(item.offset))?;
-        let mut remaining = item.length;
+    for &(offset, length) in ranges {
+        source.seek(SeekFrom::Start(offset))?;
+        let mut remaining = length;
         while remaining > 0 {
             if cancelled() {
                 return Ok(None);
@@ -453,11 +416,11 @@ fn copy_media(
             done += amount as u64;
             on_progress(done, total);
         }
-        moved.insert(item.id, (item.offset, at));
-        at += item.length;
+        moved.insert(offset, at);
+        at += length;
     }
     destination.flush()?;
-    Ok(Some(moved))
+    Ok(Some((moved, at)))
 }
 
 #[cfg(test)]
@@ -468,6 +431,7 @@ mod tests {
         Footprint {
             committed_end,
             live_media,
+            uncommitted: 0,
             index: 1000,
         }
     }

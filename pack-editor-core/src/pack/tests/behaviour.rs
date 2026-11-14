@@ -57,7 +57,7 @@ async fn conversion_initialization_does_not_occupy_undo_history() {
         .unwrap();
 
     let bytes = b"converted scenery";
-    let staged = pack.dir.join("media").join("converted.opus");
+    let staged = pack.dir.join("converted.opus");
     tokio::fs::write(&staged, bytes).await.unwrap();
     let media = pack
         .add_file_to_import(
@@ -108,7 +108,7 @@ async fn importing_into_a_slot_undoes_and_redoes_as_one_step() {
     let pack = new_test_pack(&tmp.path().join("fold.lwpack"), data_dir.path(), "Fold").await;
 
     let bytes = b"scenery bytes";
-    let staged = pack.dir.join("media").join("wallpaper.opus");
+    let staged = pack.dir.join("wallpaper.opus");
     tokio::fs::write(&staged, bytes).await.unwrap();
     let history_id = pack.begin_media_import().await.unwrap();
     let media = pack
@@ -141,12 +141,12 @@ async fn importing_into_a_slot_undoes_and_redoes_as_one_step() {
     let stored = || async { pack.get_behaviour().await.unwrap() };
     assert_eq!(stored().await.content.wallpaper, Some(id));
 
-    // One undo takes the slot *and* the file -- and leaves the bytes on disk, so redo can
+    // One undo takes the slot *and* the file -- and leaves the bytes in the pack, so redo can
     // bring them back (the reason the import half stays a visibility entry).
     pack.undo().await.unwrap();
     assert!(pack.get_files().await.unwrap().is_empty());
     assert_eq!(stored().await.content.wallpaper, None);
-    assert!(staged.exists());
+    assert!(!staged.exists());
     assert!(!pack.history_status().await.unwrap().can_undo);
 
     pack.redo().await.unwrap();

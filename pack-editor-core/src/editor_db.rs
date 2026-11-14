@@ -22,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0002_lookup_indexes.sql"),
     include_str!("migrations/0003_working_copy_base.sql"),
     include_str!("migrations/0004_drop_save_snapshots.sql"),
+    include_str!("migrations/0005_media_only_in_the_pack.sql"),
 ];
 
 /// The behaviour document's structural half (see `shared::behaviour::Behaviour`), in an order that
@@ -498,12 +499,7 @@ pub fn drop_history(tx: &rusqlite::Transaction<'_>) -> Result<()> {
         "UPDATE history_state SET cursor = 0 WHERE singleton = 1",
         [],
     )?;
-    tx.execute(
-        "INSERT OR IGNORE INTO pending_file_deletions(path)
-         SELECT l.path FROM loose_media l JOIN media m ON m.id = l.media_id
-         WHERE m.deleted = TRUE",
-        [],
-    )?;
+    // Their bytes in the pack lose their `pack_media` rows with them, which makes them garbage.
     tx.execute("DELETE FROM media WHERE deleted = TRUE", [])?;
     Ok(())
 }

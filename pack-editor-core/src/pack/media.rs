@@ -62,6 +62,14 @@ impl MediaPack {
         .await
     }
 
+    /// Adds an encoded file to the pack: appends it at the end of the last append, syncs it, and
+    /// records it and its place in the pack in one transaction (`design/pack-storage.md`,
+    /// "Imports straight into the pack"). The encoded file is deleted either way. A file the pack
+    /// already has (live, or deleted and still in undo history) isn't appended at all.
+    /// Adds an encoded file to the pack: appends it at the end of the last append, syncs it, and
+    /// records it and its place in the pack in one transaction (`design/pack-storage.md`,
+    /// "Imports straight into the pack"). The encoded file is deleted either way. A file the pack
+    /// already has (live, or deleted and still in undo history) isn't appended at all.
     pub async fn add_file_to_import(
         &self,
         encoded_file: EncodedFile,
@@ -70,123 +78,29 @@ impl MediaPack {
         history_id: Option<i64>,
     ) -> Result<Option<AddOutcome>> {
         let handle = self.saving.read().await;
-
-        let FileInfoParts {
-            file_type,
-            width,
-            height,
-            transparent,
-            duration,
-            audio,
-        } = encoded_file.info.to_parts();
-
-        let mut file_name = file_name(path);
-        let file_path = encoded_file
-            .path
-            .strip_prefix(self.dir.join("media"))
-            .unwrap_or(&encoded_file.path)
-            .to_string_lossy()
-            .to_string();
-        let file_info = encoded_file.info.clone();
-        let file_type_str = file_type.as_str();
-        let thumbnail = encoded_file.thumbnail.clone();
-        let hash_bytes = *hash.as_bytes();
-        let size = tokio::fs::metadata(&encoded_file.path).await?.len();
-        let source_url = encoded_file.source_url.clone();
-        let encoded_path = encoded_file.path.clone();
-
-        let add_result = loop {
-            let file_name_clone = file_name.clone();
-            let file_path = file_path.clone();
-            let thumbnail = thumbnail.clone();
-            let source_url = source_url.clone();
-
-            let insert_result = self
-                .db_execute(move |mut conn| {
-                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                    let existing: Option<(u64, bool, u64)> = tx
-                        .query_row(
-                            "SELECT m.id, m.deleted, COALESCE(l.length, p.length, 0) AS existing_size
-                             FROM media m
-                             LEFT JOIN loose_media l ON l.media_id = m.id
-                             LEFT JOIN pack_media p ON p.media_id = m.id
-                             WHERE m.hash = ?",
-                            [hash_bytes],
-                            |row| {
-                                Ok((
-                                    row.get("id")?,
-                                    row.get("deleted")?,
-                                    row.get("existing_size")?,
-                                ))
-                            },
-                        )
-                        .optional()?;
-                    if let Some((id, deleted, existing_size)) = existing {
-                        if !deleted {
-                            tx.commit()?;
-                            return Ok(AddFileResult::Duplicate(id));
-                        }
-                        tx.execute("UPDATE media SET deleted = FALSE WHERE id = ?", [id])?;
-                        if let Some(history_id) = history_id {
-                            history::add_imported_media(&tx, history_id, id, existing_size)?;
-                        }
-                        tx.commit()?;
-                        return Ok(AddFileResult::Restored(id));
-                    }
-                    let id = tx.query_row(
-                        "INSERT INTO media (file_name, file_type, width, height, transparent, duration, audio, hash, thumbnail, source_url)
-                        VALUES (:file_name, :file_type, :width, :height, :transparent, :duration, :audio, :hash, :thumbnail, :source_url) RETURNING id",
-                        named_params! {
-                            ":file_name": file_name_clone,
-                            ":file_type": file_type_str,
-                            ":width": width,
-                            ":height": height,
-                            ":transparent": transparent,
-                            ":duration": duration,
-                            ":audio": audio,
-                            ":hash": hash_bytes,
-                            ":thumbnail": thumbnail,
-                            ":source_url": source_url,
-                        },
-                        |row| row.get::<_, u64>("id"),
-                    )?;
-                    tx.execute(
-                        "INSERT INTO loose_media(media_id, path, length) VALUES (?, ?, ?)",
-                        params![id, file_path, size],
-                    )?;
-                    if let Some(history_id) = history_id {
-                        history::add_imported_media(&tx, history_id, id, size)?;
-                    }
-                    tx.commit()?;
-                    Ok(AddFileResult::Inserted(id))
-                })
-                .await;
-
-            match insert_result {
-                Ok(result) => break result,
-                Err(err) if violates_unique_constraint(&err, "hash") => {
-                    match tokio::fs::remove_file(&encoded_path).await {
-                        Ok(()) => {}
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(error.into()),
-                    }
-                    return Ok(None);
-                }
-                Err(err) if violates_unique_constraint(&err, "file_name") => {
-                    file_name = next_candidate_name(&file_name);
-                }
-                Err(err) => return Err(err),
-            }
+        self.note_appended();
+        // On a blocking thread from start to finish, so cancelling the upload can't stop it
+        // between recording the file and moving the tail past it.
+        let adding = Adding {
+            pool: self.db_pool.clone(),
+            pack: self.file.clone(),
+            tail: self.tail.clone(),
+            compaction_epoch: self.compaction_epoch.clone(),
+            source: encoded_file.path.clone(),
+            file_name: file_name(path),
+            info: encoded_file.info.clone(),
+            thumbnail: encoded_file.thumbnail.clone(),
+            source_url: encoded_file.source_url.clone(),
+            hash,
+            history_id,
         };
-
+        let (add_result, file_name, size) = match spawn_blocking(move || adding.run()).await?? {
+            Some(added) => added,
+            None => return Ok(None),
+        };
         let id = match add_result {
             AddFileResult::Inserted(id) => id,
             AddFileResult::Restored(id) => {
-                match tokio::fs::remove_file(&encoded_path).await {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
                 self.mark_unsaved_now()?;
                 drop(handle);
                 return self
@@ -198,11 +112,6 @@ impl MediaPack {
                     .ok_or_else(|| anyhow!("restored media {id} is not active"));
             }
             AddFileResult::Duplicate(existing) => {
-                match tokio::fs::remove_file(&encoded_path).await {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
                 drop(handle);
                 // The bytes are already here under some other name. A bulk import treats that as
                 // a skip, but a media slot needs to know *which* file it was so it can point at
@@ -222,6 +131,7 @@ impl MediaPack {
             self.add_artists(id, encoded_file.artists.clone()).await?;
         }
 
+        let file_info = encoded_file.info.clone();
         Ok(Some(AddOutcome::Added(MediaFile {
             id,
             file_name,
@@ -236,6 +146,214 @@ impl MediaPack {
                 .then(|| "background".to_string()),
             file_info,
         })))
+    }
+}
+
+/// One encoded file on its way into the pack (see [`MediaPack::add_file_to_import`]).
+struct Adding {
+    pool: Pool<SqliteConnectionManager>,
+    pack: PathBuf,
+    tail: Arc<AsyncMutex<u64>>,
+    compaction_epoch: Arc<AtomicU64>,
+    source: PathBuf,
+    file_name: String,
+    info: FileInfo,
+    thumbnail: Option<Vec<u8>>,
+    source_url: Option<String>,
+    hash: blake3::Hash,
+    history_id: Option<i64>,
+}
+
+impl Adding {
+    /// Adds the file and deletes the encoded copy. Returns what the add came to, under which
+    /// name, and the file's size; `None` if a race let an identical file in first.
+    fn run(self) -> Result<Option<(AddFileResult, String, u64)>> {
+        let result = self.add();
+        match fs::remove_file(&self.source) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => tracing::warn!(
+                "could not delete encoded file {}: {error}",
+                self.source.display()
+            ),
+        }
+        result
+    }
+
+    fn add(&self) -> Result<Option<(AddFileResult, String, u64)>> {
+        let size = fs::metadata(&self.source)?.len();
+        let mut file_name = self.file_name.clone();
+        // Held from the append until the file's row is in: the tail only moves past a file the
+        // working copy records.
+        let mut appended: Option<(tokio::sync::OwnedMutexGuard<u64>, u64)> = None;
+        let outcome = loop {
+            let offset = appended.as_ref().map(|(_, offset)| *offset);
+            match self.record(&file_name, offset, size) {
+                Ok(Some(result)) => break Ok(Some(result)),
+                Ok(None) => {
+                    let tail = self.append(size)?;
+                    let offset = *tail;
+                    appended = Some((tail, offset));
+                }
+                Err(err) if violates_unique_constraint(&err, "hash") => break Ok(None),
+                Err(err) if violates_unique_constraint(&err, "file_name") => {
+                    file_name = next_candidate_name(&file_name);
+                }
+                Err(err) => break Err(err),
+            }
+        };
+        if let Some((mut tail, offset)) = appended {
+            if matches!(outcome, Ok(Some(AddFileResult::Inserted(_)))) {
+                *tail = offset + size;
+            } else {
+                // Nothing records those bytes, and they're past the tail: cut them off.
+                let cut = fs::OpenOptions::new()
+                    .write(true)
+                    .open(&self.pack)
+                    .and_then(|file| file.set_len(offset));
+                if let Err(error) = cut {
+                    tracing::warn!("could not cut off an import that didn't go in: {error}");
+                }
+            }
+        }
+        Ok(outcome?.map(|result| (result, file_name, size)))
+    }
+
+    /// One try at recording the file: a duplicate or a restore if the pack has its hash,
+    /// otherwise a new row at `offset`. `Ok(None)` when it's new and `offset` is `None`: its bytes
+    /// have to be appended first.
+    fn record(
+        &self,
+        file_name: &str,
+        offset: Option<u64>,
+        size: u64,
+    ) -> Result<Option<AddFileResult>> {
+        let FileInfoParts {
+            file_type,
+            width,
+            height,
+            transparent,
+            duration,
+            audio,
+        } = self.info.to_parts();
+        let hash_bytes = *self.hash.as_bytes();
+        let mut conn = self.pool.get()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<(u64, bool, u64)> = tx
+            .query_row(
+                "SELECT m.id, m.deleted, COALESCE(p.length, 0) AS existing_size
+                 FROM media m
+                 LEFT JOIN pack_media p ON p.media_id = m.id
+                 WHERE m.hash = ?",
+                [hash_bytes],
+                |row| {
+                    Ok((
+                        row.get("id")?,
+                        row.get("deleted")?,
+                        row.get("existing_size")?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((id, deleted, existing_size)) = existing {
+            if !deleted {
+                tx.commit()?;
+                return Ok(Some(AddFileResult::Duplicate(id)));
+            }
+            tx.execute("UPDATE media SET deleted = FALSE WHERE id = ?", [id])?;
+            if let Some(history_id) = self.history_id {
+                history::add_imported_media(&tx, history_id, id, existing_size)?;
+            }
+            tx.commit()?;
+            return Ok(Some(AddFileResult::Restored(id)));
+        }
+        let Some(offset) = offset else {
+            return Ok(None);
+        };
+        let id = tx.query_row(
+            "INSERT INTO media (file_name, file_type, width, height, transparent, duration, audio,
+                                hash, thumbnail, source_url)
+             VALUES (:file_name, :file_type, :width, :height, :transparent, :duration, :audio,
+                     :hash, :thumbnail, :source_url) RETURNING id",
+            named_params! {
+                ":file_name": file_name,
+                ":file_type": file_type.as_str(),
+                ":width": width,
+                ":height": height,
+                ":transparent": transparent,
+                ":duration": duration,
+                ":audio": audio,
+                ":hash": hash_bytes,
+                ":thumbnail": self.thumbnail,
+                ":source_url": self.source_url,
+            },
+            |row| row.get::<_, u64>("id"),
+        )?;
+        tx.execute(
+            "INSERT INTO pack_media(media_id, generation_id, \"offset\", length)
+             SELECT ?, COALESCE(archive_generation, ''), ?, ?
+             FROM editor_state WHERE singleton = 1",
+            params![id, offset, size],
+        )?;
+        if let Some(history_id) = self.history_id {
+            history::add_imported_media(&tx, history_id, id, size)?;
+        }
+        tx.commit()?;
+        Ok(Some(AddFileResult::Inserted(id)))
+    }
+
+    /// Appends the encoded file (`length` bytes) at the tail of the pack and syncs it. Returns
+    /// the append lock with the tail where it was, which is where the file went.
+    fn append(&self, length: u64) -> Result<tokio::sync::OwnedMutexGuard<u64>> {
+        use std::io::{Read, Seek, SeekFrom};
+        // A compaction holds the append lock for as long as it copies.
+        self.compaction_epoch.fetch_add(1, Ordering::SeqCst);
+        let tail = self.tail.clone().blocking_lock_owned();
+        let started = Instant::now();
+        let mut input = fs::File::open(&self.source)?;
+        let mut output = fs::OpenOptions::new().write(true).open(&self.pack)?;
+        output.seek(SeekFrom::Start(*tail))?;
+        let copied = io::copy(&mut (&mut input).take(length), &mut output)?;
+        if copied != length {
+            bail!(
+                "{} changed size while it was being added",
+                self.source.display()
+            );
+        }
+        output.sync_data()?;
+        failpoints::hit(&self.pack, failpoints::Step::MediaAppended)?;
+        log_save_phase("append_imported_media", started);
+        Ok(tail)
+    }
+}
+
+impl MediaPack {
+    /// Appends `content` at the tail of the pack as the bytes of media `id`, which already has a
+    /// row but no place in the pack, the way an import does. For tests and the seeding examples,
+    /// which make media rows directly rather than encode files.
+    #[doc(hidden)]
+    pub async fn append_raw_media(&self, id: u64, content: Vec<u8>) -> Result<()> {
+        self.note_appended();
+        let (pool, pack, tail) = (self.db_pool.clone(), self.file.clone(), self.tail.clone());
+        self.cancel_compaction();
+        spawn_blocking(move || -> Result<()> {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut tail = tail.blocking_lock_owned();
+            let offset = *tail;
+            let mut output = fs::OpenOptions::new().write(true).open(&pack)?;
+            output.seek(SeekFrom::Start(offset))?;
+            output.write_all(&content)?;
+            output.sync_data()?;
+            pool.get()?.execute(
+                "INSERT INTO pack_media(media_id, generation_id, \"offset\", length)
+                 SELECT ?, COALESCE(archive_generation, ''), ?, ?
+                 FROM editor_state WHERE singleton = 1",
+                params![id, offset, content.len() as u64],
+            )?;
+            *tail = offset + content.len() as u64;
+            Ok(())
+        })
+        .await?
     }
 
     pub async fn remove_files(&self, ids: Vec<u64>) -> Result<()> {
@@ -292,13 +410,6 @@ impl MediaPack {
             let selected = media_id_array(&db_ids)?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute(
-                "INSERT OR IGNORE INTO pending_file_deletions(path)
-                 SELECT l.path FROM loose_media l JOIN media m ON m.id = l.media_id
-                 WHERE m.deleted = TRUE AND m.id IN (SELECT value FROM rarray(?))
-                   AND NOT EXISTS (SELECT 1 FROM history_media_refs h WHERE h.media_id = m.id)",
-                params![&selected],
-            )?;
-            tx.execute(
                 "DELETE FROM media WHERE deleted = TRUE
                  AND id IN (SELECT value FROM rarray(?))
                  AND NOT EXISTS (SELECT 1 FROM history_media_refs h WHERE h.media_id = media.id)",
@@ -308,7 +419,6 @@ impl MediaPack {
             Ok(())
         })
         .await?;
-        self.process_pending_file_deletions().await?;
         Ok(())
     }
 
@@ -636,10 +746,9 @@ pub fn read_files(conn: &rusqlite::Connection, ids: Option<&[u64]>) -> Result<Ve
     };
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.file_type, m.file_name, m.width, m.height, m.transparent,
-                m.duration, m.audio, m.hash, COALESCE(l.length, p.length) AS length,
+                m.duration, m.audio, m.hash, p.length AS length,
                 m.source_url
          FROM media m
-         LEFT JOIN loose_media l ON l.media_id = m.id
          LEFT JOIN pack_media p ON p.media_id = m.id
          WHERE m.deleted = FALSE AND {}",
         filter("m.id")

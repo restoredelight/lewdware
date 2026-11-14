@@ -92,7 +92,7 @@ pub fn record_with_media_refs<T>(
 
     // Redo-branch disposal and its garbage collection are bookkeeping for the new branch,
     // not part of the user's command. Recording them would make undo resurrect garbage rows
-    // after their loose sources had already been released.
+    // after their bytes in the pack had already been let go.
     session.set_enabled(true);
     let (value, media_refs) = operation(&tx)?;
     let mut forward = Vec::new();
@@ -220,9 +220,8 @@ pub fn record_media_visibility<T>(
         |row| row.get(0),
     )?;
     let storage_bytes: i64 = tx.query_row(
-        "SELECT COALESCE(SUM(COALESCE(l.length, p.length, 0)), 0)
-         FROM media m LEFT JOIN loose_media l ON l.media_id = m.id
-         LEFT JOIN pack_media p ON p.media_id = m.id
+        "SELECT COALESCE(SUM(COALESCE(p.length, 0)), 0)
+         FROM media m LEFT JOIN pack_media p ON p.media_id = m.id
          WHERE m.id IN (SELECT value FROM rarray(?))",
         params![&selected],
         |row| row.get(0),
@@ -307,8 +306,8 @@ pub fn add_imported_media(
 /// Importing a file and pointing a media slot at it is one action to the author ("set the
 /// wallpaper"), and two undo steps for it would be a lie about what they did. The import half
 /// can't be a changeset -- undoing an import soft-deletes the media row so its bytes survive for
-/// redo (see `collect_garbage`), where an inverted changeset would hard-delete it and orphan the
-/// loose file. So the other half rides along instead: the operation's changeset is stored on the
+/// redo (see `collect_garbage`), where an inverted changeset would hard-delete it and drop its
+/// bytes from the pack. So the other half rides along instead: the operation's changeset is stored on the
 /// visibility entry and applied beside it (see `apply_at_cursor`).
 ///
 /// Call once per pending entry, before `finish_media_import`.
@@ -626,14 +625,9 @@ fn trim(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Drops deleted media no history entry can bring back. Its bytes in the pack lose their
+/// `pack_media` row with it, so they're garbage, cleared after the next commit (`garbage.rs`).
 fn collect_garbage(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute(
-        "INSERT OR IGNORE INTO pending_file_deletions(path)
-         SELECT l.path FROM loose_media l JOIN media m ON m.id = l.media_id
-         WHERE m.deleted = TRUE
-           AND NOT EXISTS (SELECT 1 FROM history_media_refs h WHERE h.media_id = m.id)",
-        [],
-    )?;
     tx.execute(
         "DELETE FROM media WHERE deleted = TRUE
            AND NOT EXISTS (SELECT 1 FROM history_media_refs h WHERE h.media_id = media.id)",

@@ -17,7 +17,6 @@ pub use compact::{CompactWhen, Compacted};
 pub use labels::MediaUsage;
 pub use media::read_files;
 
-use save::process_pending_file_deletions;
 #[cfg(test)]
 use view::resolve_range;
 
@@ -39,14 +38,14 @@ use rusqlite::{params, vtab::array};
 use serde::{Deserialize, Serialize};
 use shared::{
     encode::FileInfo,
-    pack::{Header, Metadata, ReadError},
+    pack::{Header, Metadata, ReadError, HEADER_SIZE},
     tags,
 };
 use tokio::{
     fs::{File, OpenOptions},
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
-    sync::{mpsc, oneshot, Mutex as AsyncMutex, RwLock},
-    task::{spawn_blocking, JoinHandle},
+    sync::{Mutex as AsyncMutex, RwLock},
+    task::spawn_blocking,
 };
 use uuid::Uuid;
 
@@ -373,18 +372,24 @@ impl Drop for Lock {
 }
 
 pub struct MediaPack {
+    /// Where the author keeps the pack. `None` for an untitled draft.
     path: Option<PathBuf>,
+    /// The pack file media is appended to and indexes are committed in: `path`, or for an
+    /// untitled draft, a pack of its own in the draft's folder ([`draft_file`]).
+    file: PathBuf,
     data_dir: PathBuf,
     saving: Arc<RwLock<()>>,
     archive_io: Arc<RwLock<()>>,
     save_serial: Arc<AsyncMutex<()>>,
-    /// Held (shared) while a save reads loose files, and exclusively by the collector that
-    /// deletes them, so a save never loses a file it's copying.
-    loose_files: Arc<RwLock<()>>,
+    /// The append lock, guarding the end of the last append (`design/pack-storage.md`,
+    /// "Concurrency"). Imports hold it while they append media, a commit while it writes its
+    /// index and header there, and a compaction for as long as it copies. Nothing past it is
+    /// needed, so a failed commit cuts the file off here. Taken after `saving` and
+    /// `save_serial`, never before.
+    tail: Arc<AsyncMutex<u64>>,
     /// Makes "saved" and "unsaved" (the flag, `revision` and the `UNSAVED` marker) change as
     /// one, so a save marking the pack saved and an edit marking it unsaved can't interleave.
     saved_state: std::sync::Mutex<()>,
-    garbage_collection: GarbageCollector,
     header: StdRwLock<Header>,
     dir: PathBuf,
     metadata: StdRwLock<Metadata>,
@@ -408,9 +413,8 @@ pub struct MediaPack {
 }
 
 pub struct MediaPackView {
-    path: Option<PathBuf>,
+    file: PathBuf,
     archive_io: Arc<RwLock<()>>,
-    dir: PathBuf,
     db_pool: Pool<SqliteConnectionManager>,
 }
 
@@ -473,116 +477,6 @@ impl MetadataEdit {
     }
 }
 
-enum GarbageCollectorCommand {
-    Collect,
-    CollectAndWait(oneshot::Sender<Result<()>>),
-    Shutdown(oneshot::Sender<()>),
-}
-
-struct GarbageCollector {
-    sender: mpsc::Sender<GarbageCollectorCommand>,
-    handle: AsyncMutex<Option<JoinHandle<()>>>,
-    _pool: Arc<Pool<SqliteConnectionManager>>,
-}
-
-impl GarbageCollector {
-    fn start(
-        pool: Pool<SqliteConnectionManager>,
-        media_dir: PathBuf,
-        loose_files: Arc<RwLock<()>>,
-    ) -> Self {
-        let (sender, mut receiver) = mpsc::channel(1);
-        // An idle task must not keep database handles (and the working-copy lock)
-        // alive until the runtime gets around to processing its cancellation.
-        let pool = Arc::new(pool);
-        let weak_pool = Arc::downgrade(&pool);
-        let handle = tokio::spawn(async move {
-            while let Some(command) = receiver.recv().await {
-                let Some(pool) = weak_pool.upgrade() else {
-                    break;
-                };
-                // A save copying loose files into the pack holds this until it's done with them.
-                let _loose_files = match command {
-                    GarbageCollectorCommand::Shutdown(_) => None,
-                    _ => Some(loose_files.write().await),
-                };
-                match command {
-                    GarbageCollectorCommand::Collect => {
-                        if let Err(error) =
-                            process_pending_file_deletions(pool.as_ref().clone(), media_dir.clone())
-                                .await
-                        {
-                            tracing::error!("loose-media garbage collection failed: {error}");
-                        }
-                    }
-                    GarbageCollectorCommand::CollectAndWait(reply) => {
-                        let result = process_pending_file_deletions(
-                            pool.as_ref().clone(),
-                            media_dir.clone(),
-                        )
-                        .await;
-                        let _ = reply.send(result);
-                    }
-                    GarbageCollectorCommand::Shutdown(reply) => {
-                        let _ = reply.send(());
-                        break;
-                    }
-                }
-            }
-        });
-        Self {
-            sender,
-            handle: AsyncMutex::new(Some(handle)),
-            _pool: pool,
-        }
-    }
-
-    fn wake(&self) {
-        match self.sender.try_send(GarbageCollectorCommand::Collect) {
-            Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                tracing::debug!("garbage collector is already shut down");
-            }
-        }
-    }
-
-    async fn collect(&self) -> Result<()> {
-        let (reply, response) = oneshot::channel();
-        self.sender
-            .send(GarbageCollectorCommand::CollectAndWait(reply))
-            .await
-            .map_err(|_| anyhow!("garbage collector is shut down"))?;
-        response
-            .await
-            .map_err(|_| anyhow!("garbage collector stopped without replying"))?
-    }
-
-    async fn shutdown(&self) {
-        let (reply, response) = oneshot::channel();
-        if self
-            .sender
-            .send(GarbageCollectorCommand::Shutdown(reply))
-            .await
-            .is_ok()
-        {
-            let _ = response.await;
-        }
-        if let Some(handle) = self.handle.lock().await.take() {
-            let _ = handle.await;
-        }
-    }
-}
-
-impl Drop for GarbageCollector {
-    fn drop(&mut self) {
-        if let Ok(mut handle) = self.handle.try_lock() {
-            if let Some(handle) = handle.take() {
-                handle.abort();
-            }
-        }
-    }
-}
-
 fn log_save_phase(phase: &'static str, started: Instant) {
     tracing::info!(
         phase,
@@ -604,24 +498,6 @@ struct CopyRun {
     dest_offset: u64,
     length: u64,
     media_ids: Vec<i64>,
-}
-
-/// A newly-staged file (still a loose file under `dir/media/`) that needs
-/// appending into the pack file at `dest_offset`. `expected_length` comes from
-/// the DB (recorded when the file was staged) and is used to size the file
-/// upfront via `set_len`, bounding this job's copy so it can never overrun into
-/// a neighboring job's region even if the on-disk file were somehow larger.
-#[derive(Debug)]
-struct NewFileJob {
-    id: i64,
-    full_path: PathBuf,
-    dest_offset: u64,
-    expected_length: u64,
-}
-
-pub enum FileData {
-    Path(PathBuf),
-    Data(Vec<u8>),
 }
 
 /// A byte range of one media file, opened and positioned but not yet read -- the body of a
@@ -753,51 +629,52 @@ impl MediaPack {
         if !db_path.is_file() {
             bail!("draft database is missing");
         }
+        let file = draft_file(&dir);
+        let header = {
+            let file = file.clone();
+            spawn_blocking(move || -> Result<Header> {
+                if !file.is_file() {
+                    // A draft from a build before imports went into a pack of its own.
+                    let mut header = Header::new();
+                    header.id = id;
+                    fs::write(&file, header.to_buf())?;
+                    return Ok(header);
+                }
+                let mut opened = fs::OpenOptions::new().read(true).write(true).open(&file)?;
+                Ok(shared::pack::open_for_writing(&mut opened)?.header)
+            })
+            .await??
+        };
+        // Committed only by a first save that stopped before moving the pack to its location.
+        // What it committed isn't worth reading here: clearing waits for the next commit.
+        let committed = header.is_default().then(garbage::RangeSet::default);
         let working_copy = Arc::new(WorkingCopy::new(dir.clone(), Some(lock)));
-        let manager = sqlite_connection_manager(&db_path).with_working_copy(working_copy.clone());
-        let db_pool = Pool::builder().build(manager)?;
-        let loose_files = Arc::new(RwLock::new(()));
+        let db_pool = pool_for(&db_path, working_copy.clone())?;
         let pool = db_pool.clone();
-        let metadata = spawn_blocking(move || -> Result<_> {
+        let committed_end = save::committed_end(&header);
+        let (metadata, tail) = spawn_blocking(move || -> Result<_> {
             let conn = pool.get()?;
             conn.pragma_update(None, "journal_mode", "WAL")?;
             editor_db::initialize(&conn)?;
-            Ok(Metadata::read(&conn)?)
+            Ok((Metadata::read(&conn)?, working_tail(&conn, committed_end)?))
         })
         .await??;
-        let mut header = Header::new();
-        header.id = id;
-        let pack = Self {
+        let pack = Self::assemble(Assembled {
             path: None,
+            file,
             data_dir: data_dir.to_path_buf(),
-            saving: Arc::new(RwLock::new(())),
-            archive_io: Arc::new(RwLock::new(())),
-            save_serial: Arc::new(AsyncMutex::new(())),
-            loose_files: loose_files.clone(),
-            saved_state: std::sync::Mutex::new(()),
-            garbage_collection: GarbageCollector::start(
-                db_pool.clone(),
-                dir.join("media"),
-                loose_files,
-            ),
-            header: StdRwLock::new(header),
+            header,
             dir,
-            metadata: StdRwLock::new(metadata),
+            metadata,
             db_pool,
             db_path,
-            saved: AtomicBool::new(false),
-            revision: AtomicU64::new(0),
-            closing: AtomicBool::new(false),
-            compaction_epoch: Arc::new(AtomicU64::new(0)),
-            stale_offsets: AtomicBool::new(false),
-            garbage: std::sync::Mutex::new(garbage::GarbageState {
-                committed: Some(garbage::RangeSet::default()),
-                ..Default::default()
-            }),
+            saved: false,
+            tail,
+            committed,
             working_copy,
             discarded_stale_draft: false,
-        };
-        pack.sweep_loose_files().await?;
+        });
+        pack.sweep_staging().await?;
         Ok(pack)
     }
 
@@ -843,19 +720,24 @@ impl MediaPack {
         };
 
         create_dir_all(&dir)?;
-        create_dir_all(dir.join("media"))?;
         // Saved packs are protected by their adjacent pack-file lock. Drafts have no pack
         // path, so use a sibling lock keyed by their working directory identity.
         let lock = match lock {
             Some(lock) => Some(lock),
             None => Some(Lock::new(draft_lock_path(data_dir, header.id))?),
         };
+        let file = match &path {
+            Some(path) => path.clone(),
+            None => {
+                let file = draft_file(&dir);
+                fs::write(&file, header.to_buf())?;
+                file
+            }
+        };
 
         let db_path = dir.join("index.db");
         let working_copy = Arc::new(WorkingCopy::new(dir.clone(), lock));
-        let manager = sqlite_connection_manager(&db_path).with_working_copy(working_copy.clone());
-        let db_pool = Pool::builder().build(manager)?;
-        let loose_files = Arc::new(RwLock::new(()));
+        let db_pool = pool_for(&db_path, working_copy.clone())?;
 
         let pool = db_pool.clone();
         let metadata_for_db = metadata.clone();
@@ -874,38 +756,52 @@ impl MediaPack {
 
         File::create(dir.join("UNSAVED")).await?;
 
-        let pack = Self {
+        let pack = Self::assemble(Assembled {
             path,
+            file,
             data_dir: data_dir.to_path_buf(),
+            header,
+            dir,
+            metadata,
+            db_pool,
+            db_path,
+            saved: false,
+            tail: HEADER_SIZE as u64,
+            committed: Some(garbage::RangeSet::default()),
+            working_copy,
+            discarded_stale_draft: false,
+        });
+        pack.sweep_staging().await?;
+        Ok(pack)
+    }
+
+    fn assemble(parts: Assembled) -> Self {
+        Self {
+            path: parts.path,
+            file: parts.file,
+            data_dir: parts.data_dir,
             saving: Arc::new(RwLock::new(())),
             archive_io: Arc::new(RwLock::new(())),
             save_serial: Arc::new(AsyncMutex::new(())),
-            loose_files: loose_files.clone(),
+            tail: Arc::new(AsyncMutex::new(parts.tail)),
             saved_state: std::sync::Mutex::new(()),
-            garbage_collection: GarbageCollector::start(
-                db_pool.clone(),
-                dir.join("media"),
-                loose_files,
-            ),
-            header: StdRwLock::new(header),
-            dir,
-            metadata: StdRwLock::new(metadata),
-            db_pool,
-            saved: AtomicBool::new(false),
+            header: StdRwLock::new(parts.header),
+            dir: parts.dir,
+            metadata: StdRwLock::new(parts.metadata),
+            db_pool: parts.db_pool,
+            db_path: parts.db_path,
+            saved: AtomicBool::new(parts.saved),
             revision: AtomicU64::new(0),
             closing: AtomicBool::new(false),
             compaction_epoch: Arc::new(AtomicU64::new(0)),
             stale_offsets: AtomicBool::new(false),
             garbage: std::sync::Mutex::new(garbage::GarbageState {
-                committed: Some(garbage::RangeSet::default()),
+                committed: parts.committed,
                 ..Default::default()
             }),
-            working_copy,
-            db_path,
-            discarded_stale_draft: false,
-        };
-        pack.sweep_loose_files().await?;
-        Ok(pack)
+            working_copy: parts.working_copy,
+            discarded_stale_draft: parts.discarded_stale_draft,
+        }
     }
 
     pub async fn open(path: PathBuf, data_dir: &Path) -> Result<Self> {
@@ -1005,7 +901,6 @@ impl MediaPack {
         }
 
         create_dir_all(&dir)?;
-        create_dir_all(dir.join("media"))?;
 
         let db_path = dir.join("index.db");
         let has_unsaved = fs::exists(dir.join("UNSAVED"))? && fs::exists(&db_path)?;
@@ -1032,19 +927,13 @@ impl MediaPack {
         }
 
         let working_copy = Arc::new(WorkingCopy::new(dir.clone(), Some(lock)));
-        let manager = sqlite_connection_manager(&db_path).with_working_copy(working_copy.clone());
-        // Sized to comfortably cover the parallel-copy worker count in write_files,
-        // so workers grabbing a connection to record their offset never queue on
-        // the pool itself (they may still briefly serialize on SQLite's own write
-        // lock, which rusqlite's default 5s busy_timeout already handles).
-        let pool_size = available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
-        let db_pool = Pool::builder().max_size(pool_size).build(manager)?;
-        let loose_files = Arc::new(RwLock::new(()));
+        let db_pool = pool_for(&db_path, working_copy.clone())?;
 
         let pool = db_pool.clone();
         let runtime = has_archive_db.then_some(runtime_path.clone());
         let (id, pack_path) = (header.id, path.clone());
-        let (metadata, committed) = spawn_blocking(move || -> Result<_> {
+        let committed_end = save::committed_end(&header);
+        let (metadata, committed, tail) = spawn_blocking(move || -> Result<_> {
             // What the committed index references, for clearing garbage. Unknown when the index
             // was damaged, which keeps clearing off until the next commit.
             let committed = match &runtime {
@@ -1061,16 +950,10 @@ impl MediaPack {
                 editor_db::import_runtime(&mut conn, runtime)?;
             } else {
                 editor_db::initialize(&conn)?;
-                // A save that stopped before its commit landed left offsets past the committed
-                // end. Its files still have their loose copies.
+                // A commit the editor stopped in the middle of: if it landed, the working copy
+                // takes it in now (a compaction's new offsets with it).
                 let record = working_copy::Record::read(&conn)?;
-                if record
-                    .pending
-                    .as_ref()
-                    .is_some_and(|pending| *pending != on_disk)
-                {
-                    working_copy::drop_uncommitted_offsets(&conn, &record)?;
-                }
+                working_copy::settle_pending(&mut conn, &record, &on_disk)?;
                 if let Some(runtime) = &runtime {
                     if let Err(error) = editor_db::reconcile_archive(&mut conn, runtime) {
                         if has_unsaved && editor_db::is_corrupt_database_error(&error) {
@@ -1086,53 +969,37 @@ impl MediaPack {
                 editor_db::reset_session(&mut conn, has_unsaved)?;
             }
             working_copy::record_base(&conn, id, Some(&pack_path), &on_disk)?;
-            Ok((Metadata::read(&conn)?, committed))
+            let tail = working_tail(&conn, committed_end)?;
+            Ok((Metadata::read(&conn)?, committed, tail))
         })
         .await??;
         drop(staging);
 
-        let pack = Self {
+        let pack = Self::assemble(Assembled {
+            file: path.clone(),
             path: Some(path),
             data_dir: data_dir.to_path_buf(),
-            saving: Arc::new(RwLock::new(())),
-            archive_io: Arc::new(RwLock::new(())),
-            save_serial: Arc::new(AsyncMutex::new(())),
-            loose_files: loose_files.clone(),
-            saved_state: std::sync::Mutex::new(()),
-            garbage_collection: GarbageCollector::start(
-                db_pool.clone(),
-                dir.join("media"),
-                loose_files,
-            ),
-            header: StdRwLock::new(header),
+            header,
             dir,
-            metadata: StdRwLock::new(metadata),
+            metadata,
             db_pool,
-            saved: AtomicBool::new(!has_unsaved),
-            revision: AtomicU64::new(0),
-            closing: AtomicBool::new(false),
-            compaction_epoch: Arc::new(AtomicU64::new(0)),
-            stale_offsets: AtomicBool::new(false),
-            garbage: std::sync::Mutex::new(garbage::GarbageState {
-                committed,
-                ..Default::default()
-            }),
-            working_copy,
             db_path,
+            saved: !has_unsaved,
+            tail,
+            committed,
+            working_copy,
             discarded_stale_draft,
-        };
+        });
         if !fresh {
-            pack.sweep_loose_files().await?;
+            pack.sweep_staging().await?;
         }
-        pack.process_pending_file_deletions().await?;
         Ok(pack)
     }
 
     pub fn get_view(&self) -> Result<MediaPackView> {
         Ok(MediaPackView {
-            path: self.path.clone(),
+            file: self.file.clone(),
             archive_io: self.archive_io.clone(),
-            dir: self.dir.clone(),
             db_pool: self.db_pool.clone(),
         })
     }
@@ -1159,42 +1026,26 @@ impl MediaPack {
         self.discarded_stale_draft
     }
 
-    /// Remove physical media files that have no durable loose-source row.
-    async fn sweep_loose_files(&self) -> Result<()> {
-        let pool = self.db_pool.clone();
-        let referenced = spawn_blocking(move || -> Result<_> {
-            let conn = pool.get()?;
-            let mut stmt = conn.prepare("SELECT path FROM loose_media")?;
-            let paths = stmt
-                .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))?
-                .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
-            Ok(paths)
-        })
-        .await??;
-        let media_dir = self.dir.join("media");
+    /// Removes what an earlier session left in the working copy: the staging folders of imports
+    /// and saves, and the loose-media folder of builds before imports went straight into the
+    /// pack.
+    async fn sweep_staging(&self) -> Result<()> {
+        let dir = self.dir.clone();
         spawn_blocking(move || -> Result<()> {
-            for entry in fs::read_dir(&media_dir)? {
+            remove_dir_if_exists(&dir.join("media"))?;
+            for entry in fs::read_dir(&dir)? {
                 let entry = entry?;
-                let relative = PathBuf::from(entry.file_name());
-                if entry.file_type()?.is_file() && !referenced.contains(&relative) {
-                    fs::remove_file(entry.path())?;
-                }
-            }
-            if let Some(pack_dir) = media_dir.parent() {
-                for entry in fs::read_dir(pack_dir)? {
-                    let entry = entry?;
-                    let name = entry.file_name();
-                    let name = name.to_string_lossy();
-                    if entry.file_type()?.is_dir()
-                        && (name.starts_with("pack-editor-upload-")
-                            || name.starts_with("pack-editor-import-")
-                            || name.starts_with("pack-editor-save-")
-                            || name.starts_with("pack-editor-save-as-")
-                            || name.starts_with("pack-editor-compact-")
-                            || name.starts_with("pack-editor-restore-"))
-                    {
-                        fs::remove_dir_all(entry.path())?;
-                    }
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if entry.file_type()?.is_dir()
+                    && (name.starts_with("pack-editor-upload-")
+                        || name.starts_with("pack-editor-import-")
+                        || name.starts_with("pack-editor-save-")
+                        || name.starts_with("pack-editor-save-as-")
+                        || name.starts_with("pack-editor-compact-")
+                        || name.starts_with("pack-editor-restore-"))
+                {
+                    fs::remove_dir_all(entry.path())?;
                 }
             }
             Ok(())
@@ -1213,14 +1064,6 @@ impl MediaPack {
             }
         }
         Ok(())
-    }
-
-    async fn process_pending_file_deletions(&self) -> Result<()> {
-        self.garbage_collection.collect().await
-    }
-
-    fn schedule_pending_file_deletions(&self) {
-        self.garbage_collection.wake();
     }
 
     pub fn is_untitled(&self) -> bool {
@@ -1262,21 +1105,23 @@ impl MediaPack {
         if let Err(error) = dropped {
             tracing::warn!("could not drop history on close: {error:#}");
         }
-        if self.garbage.lock().unwrap().committed_this_session {
+        if self.garbage.lock().unwrap().wrote_this_session {
             self.clear_garbage().await;
         }
-        self.garbage_collection.shutdown().await;
     }
 
+    /// Closes the pack and throws its draft away. What the draft had appended to the pack goes
+    /// with it: cut off, and cleared where it lies before the committed index.
     pub async fn close_and_discard(&self) {
         self.close().await;
         self.working_copy.delete.store(true, Ordering::SeqCst);
+        if self.path.is_some() {
+            self.discard_uncommitted_media(true).await;
+        }
     }
 
     pub async fn mark_unsaved(&self) -> Result<()> {
-        self.mark_unsaved_now()?;
-        self.schedule_pending_file_deletions();
-        Ok(())
+        self.mark_unsaved_now()
     }
 
     fn mark_unsaved_now(&self) -> Result<()> {
@@ -1338,12 +1183,9 @@ impl MediaPack {
             .map_err(|_| anyhow!("The pack is being saved. Try again in a moment."))
     }
 
-    /// After a recorded edit that changed something: the pack has unsaved work, and the edit may
-    /// have released files for the garbage collector.
+    /// After a recorded edit that changed something: the pack has unsaved work.
     pub fn note_edited(&self) -> Result<()> {
-        self.mark_unsaved_now()?;
-        self.schedule_pending_file_deletions();
-        Ok(())
+        self.mark_unsaved_now()
     }
 
     /// After an undo or redo: metadata may have moved with it, and the pack is saved exactly when
@@ -1375,10 +1217,7 @@ impl MediaPack {
     }
 
     async fn open_read(&self) -> io::Result<File> {
-        let path = self.path.as_ref().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "pack has not been saved yet")
-        })?;
-        OpenOptions::new().read(true).open(path).await
+        OpenOptions::new().read(true).open(&self.file).await
     }
 
     pub fn metadata(&self) -> Metadata {
@@ -1688,6 +1527,51 @@ fn sqlite_connection_manager(path: &Path) -> SqliteConnectionManager {
             "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;",
         )
     })
+}
+
+/// Everything [`MediaPack::assemble`] puts together.
+struct Assembled {
+    path: Option<PathBuf>,
+    file: PathBuf,
+    data_dir: PathBuf,
+    header: Header,
+    dir: PathBuf,
+    metadata: Metadata,
+    db_pool: Pool<SqliteConnectionManager>,
+    db_path: PathBuf,
+    saved: bool,
+    tail: u64,
+    committed: Option<garbage::RangeSet>,
+    working_copy: Arc<WorkingCopy>,
+    discarded_stale_draft: bool,
+}
+
+fn pool_for(
+    db_path: &Path,
+    working_copy: Arc<WorkingCopy>,
+) -> Result<Pool<SqliteConnectionManager>> {
+    let manager = sqlite_connection_manager(db_path).with_working_copy(working_copy);
+    let size = available_parallelism()
+        .map_or(4, |n| n.get() as u32)
+        .max(10);
+    Ok(Pool::builder().max_size(size).build(manager)?)
+}
+
+/// An untitled draft's pack, in its folder. Imports are appended to it as to any other pack, and
+/// the first save moves it to the location the author picks.
+fn draft_file(dir: &Path) -> PathBuf {
+    dir.join("draft.lwpack")
+}
+
+/// Where the next append goes: past the committed index, and past every range the working copy
+/// has media in (committed or not).
+fn working_tail(connection: &rusqlite::Connection, committed_end: u64) -> Result<u64> {
+    let end: Option<u64> = connection.query_row(
+        "SELECT MAX(\"offset\" + length) FROM pack_media",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(end.unwrap_or(0).max(committed_end))
 }
 
 #[cfg(test)]
