@@ -1,0 +1,44 @@
+{
+  "pack_metadata": [
+    {
+      "singleton": 1,
+      "name": "GUI saved baseline",
+      "creator": null,
+      "description": null,
+      "version": null,
+      "recommended_mode_kind": null,
+      "recommended_mode_id": null
+    }
+  ],
+  "behaviour_content": [
+    {
+      "singleton": 1,
+      "wallpaper": 3,
+      "splash": null
+    }
+  ],
+  "media": [
+    {
+      "id": 1,
+      "file_name": "picker-1.png",
+      "file_type": "image"
+    },
+    {
+      "id": 2,
+      "file_name": "folder-image.png",
+      "file_type": "image"
+    },
+    {
+      "id": 3,
+      "file_name": "picker-2.png",
+      "file_type": "image"
+    },
+    {
+      "id": 4,
+      "file_name": "picker-3.png",
+      "file_type": "image"
+    }
+  ],
+  "mode_count": 1,
+  "sha256": "d4eac5241860d71b167f21c0ef9a162eac113495183281ba3581ba3664652d65"
+}

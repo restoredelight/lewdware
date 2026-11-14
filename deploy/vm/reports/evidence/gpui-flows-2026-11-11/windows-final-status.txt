@@ -1,0 +1,6 @@
+Final all-current Windows session:
+Engine PID 7028 and supervisor PID 1360 started 2026-11-11 21:05:30.
+Config Stop removed gallery windows.
+Post-stop process query: supervisor PID 1360 present, engine absent.
+Saved schedule_enabled=False; HKLM Run Lewdware value absent.
+VM left running for viewer at spice://localhost:5931.

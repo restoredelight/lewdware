@@ -1,0 +1,27 @@
+{
+  "pack_metadata": [
+    {
+      "singleton": 1,
+      "name": "Untitled Pack",
+      "creator": null,
+      "description": null,
+      "version": null,
+      "recommended_mode_kind": null,
+      "recommended_mode_id": null
+    }
+  ],
+  "behaviour_content": [
+    {
+      "singleton": 1,
+      "wallpaper": 1,
+      "splash": null
+    }
+  ],
+  "media": [
+    {
+      "id": 1,
+      "file_name": "picker-2.png",
+      "file_type": "image"
+    }
+  ]
+}

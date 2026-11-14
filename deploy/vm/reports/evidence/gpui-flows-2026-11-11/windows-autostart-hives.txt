@@ -1,0 +1,9 @@
+HKCU Run:
+HKLM Run:
+   Compiling rusqlite v0.40.1
+   Compiling gpui-base v0.9.0
+   Compiling tracing-subscriber v0.3.23
+   Compiling notify v8.2.0
+   Compiling cipher v0.5.2
+   Compiling resvg v0.45.1
+

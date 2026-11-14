@@ -1,0 +1,10 @@
+Windows config UI audio-device probe timed out on initial open and retry.
+Direct baseline engine invocation over SSH returned the actual WASAPI output:
+Speakers (2- High Definition Audio Device), is_default=true.
+Direct probe elapsed: 420 ms.
+System.Diagnostics.Process with stdout/stderr captured returned the same device in 186 ms.
+No Windows Test sound pass is claimed from these direct device-list probes.
+
+Final scheduling cleanup after the activation test:
+schedule_enabled=False
+HKLM Run Lewdware value absent.

@@ -1,0 +1,23 @@
+working_copy_root=C:\Users\Quickemu\AppData\Roaming\Lewdware Pack Editor
+directory=082ea93f-9048-440a-898b-96027afcbb5d
+
+Name         Length
+----         ------
+media              
+index.db     4096  
+index.db-shm 32768 
+index.db-wal 589192
+directory=c894f8cb-24d0-406e-b2fd-babd0b0c2614
+media              
+index.db     831488
+directory=da34e01a-5c86-4deb-812e-557b05d184c2
+media              
+index.db     36864 
+Metadata     14    
+UNSAVED      0     
+directory=e6b8f66c-a131-49e0-8cae-ef29594c453a
+media              
+index.db     303104
+
+
+

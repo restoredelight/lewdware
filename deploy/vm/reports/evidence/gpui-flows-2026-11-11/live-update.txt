@@ -1,0 +1,7 @@
+Command: cargo run -p lewdware-config --example live_update_check
+Temporary probe imported config-gpui/src/backend/updates.rs directly and called updates::check() on a Tokio runtime. Probe source removed after execution.
+Initial sandbox attempt: DNS blocked.
+Outside-sandbox retry: exit 0
+current_version=0.0.2
+live_backend_result=None
+The actual backend fetched and deserialized https://lewdware.net/download/latest.json and found no newer release. No mocked manifest or forced banner.

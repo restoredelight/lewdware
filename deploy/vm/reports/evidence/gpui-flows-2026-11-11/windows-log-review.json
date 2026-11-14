@@ -1,0 +1,233 @@
+[
+  {
+    "file": "config.jsonl.2026-11-11",
+    "level": "error",
+    "target": "",
+    "message": "The application requested an operation that depends on an SDK component that is missing or mismatched. (0x887A002D)",
+    "timestamp": "2026-11-11T20:27:47.579770300Z"
+  },
+  {
+    "file": "config.jsonl.2026-11-11",
+    "level": "warn",
+    "target": "gpui_windows::directx_devices",
+    "message": "Failed to get DXGI debug interface. DirectX debugging features will be disabled.",
+    "timestamp": "2026-11-11T20:27:47.583237100Z"
+  },
+  {
+    "file": "config.jsonl.2026-11-11",
+    "level": "error",
+    "target": "",
+    "message": "Invalid window handle. (0x80070578)",
+    "timestamp": "2026-11-11T20:56:57.091948600Z"
+  },
+  {
+    "file": "config.jsonl.2026-11-11",
+    "level": "error",
+    "target": "",
+    "message": "Invalid window handle. (0x80070578)",
+    "timestamp": "2026-11-11T20:56:57.092000400Z"
+  },
+  {
+    "file": "config.jsonl.2026-11-11",
+    "level": "error",
+    "target": "",
+    "message": "Invalid window handle. (0x80070578)",
+    "timestamp": "2026-11-11T20:56:57.134745200Z"
+  },
+  {
+    "file": "config.jsonl.2026-11-11",
+    "level": "error",
+    "target": "",
+    "message": "Invalid window handle (0x80040102)",
+    "timestamp": "2026-11-11T20:56:57.174164500Z"
+  },
+  {
+    "file": "config.jsonl.2026-11-11",
+    "level": "error",
+    "target": "",
+    "message": "Invalid window handle. (0x80070578)",
+    "timestamp": "2026-11-11T20:56:57.174688400Z"
+  },
+  {
+    "file": "config.jsonl.2026-11-11",
+    "level": "error",
+    "target": "",
+    "message": "Invalid window handle. (0x80070578)",
+    "timestamp": "2026-11-11T20:56:57.211953600Z"
+  },
+  {
+    "file": "config.jsonl.2026-11-11",
+    "level": "error",
+    "target": "",
+    "message": "The application requested an operation that depends on an SDK component that is missing or mismatched. (0x887A002D)",
+    "timestamp": "2026-11-11T20:57:02.168801600Z"
+  },
+  {
+    "file": "config.jsonl.2026-11-11",
+    "level": "warn",
+    "target": "gpui_windows::directx_devices",
+    "message": "Failed to get DXGI debug interface. DirectX debugging features will be disabled.",
+    "timestamp": "2026-11-11T20:57:02.169434300Z"
+  },
+  {
+    "file": "config.jsonl.2026-11-11",
+    "level": "error",
+    "target": "",
+    "message": "The application requested an operation that depends on an SDK component that is missing or mismatched. (0x887A002D)",
+    "timestamp": "2026-11-11T21:04:54.423384Z"
+  },
+  {
+    "file": "config.jsonl.2026-11-11",
+    "level": "warn",
+    "target": "gpui_windows::directx_devices",
+    "message": "Failed to get DXGI debug interface. DirectX debugging features will be disabled.",
+    "timestamp": "2026-11-11T21:04:54.425963Z"
+  },
+  {
+    "file": "lewdware.jsonl.2026-11-11",
+    "level": "warn",
+    "target": "wgpu_hal::vulkan::instance",
+    "message": "GENERAL [Loader Message (0x0)]\n\twindows_read_data_files_in_registry: Registry lookup failed to get layer manifest files.",
+    "timestamp": "2026-11-11T20:35:05.606822300Z"
+  },
+  {
+    "file": "lewdware.jsonl.2026-11-11",
+    "level": "warn",
+    "target": "wgpu_hal::vulkan::instance",
+    "message": "\tobjects: (type: INSTANCE, hndl: 0x179963b42f0, name: ?)",
+    "timestamp": "2026-11-11T20:35:05.607753600Z"
+  },
+  {
+    "file": "lewdware.jsonl.2026-11-11",
+    "level": "error",
+    "target": "wgpu_hal::vulkan::instance",
+    "message": "GENERAL [Loader Message (0x0)]\n\twindows_read_data_files_in_registry: Registry lookup failed to get ICD manifest files.  Possibly missing Vulkan driver?",
+    "timestamp": "2026-11-11T20:35:05.608791200Z"
+  },
+  {
+    "file": "lewdware.jsonl.2026-11-11",
+    "level": "error",
+    "target": "wgpu_hal::vulkan::instance",
+    "message": "\tobjects: (type: INSTANCE, hndl: 0x179963b42f0, name: ?)",
+    "timestamp": "2026-11-11T20:35:05.608907900Z"
+  },
+  {
+    "file": "lewdware.jsonl.2026-11-11",
+    "level": "error",
+    "target": "wgpu_hal::vulkan::instance",
+    "message": "GENERAL [Loader Message (0x0)]\n\tvkCreateInstance: Found no drivers!",
+    "timestamp": "2026-11-11T20:35:05.608986800Z"
+  },
+  {
+    "file": "lewdware.jsonl.2026-11-11",
+    "level": "error",
+    "target": "wgpu_hal::vulkan::instance",
+    "message": "\tobjects: (type: INSTANCE, hndl: 0x179963b42f0, name: ?)",
+    "timestamp": "2026-11-11T20:35:05.609049500Z"
+  },
+  {
+    "file": "lewdware.jsonl.2026-11-11",
+    "level": "warn",
+    "target": "wgpu_hal::vulkan::instance",
+    "message": "GENERAL [Loader Message (0x0)]\n\twindows_read_data_files_in_registry: Registry lookup failed to get layer manifest files.",
+    "timestamp": "2026-11-11T21:05:32.118146600Z"
+  },
+  {
+    "file": "lewdware.jsonl.2026-11-11",
+    "level": "warn",
+    "target": "wgpu_hal::vulkan::instance",
+    "message": "\tobjects: (type: INSTANCE, hndl: 0x2216f986b60, name: ?)",
+    "timestamp": "2026-11-11T21:05:32.119177800Z"
+  },
+  {
+    "file": "lewdware.jsonl.2026-11-11",
+    "level": "error",
+    "target": "wgpu_hal::vulkan::instance",
+    "message": "GENERAL [Loader Message (0x0)]\n\twindows_read_data_files_in_registry: Registry lookup failed to get ICD manifest files.  Possibly missing Vulkan driver?",
+    "timestamp": "2026-11-11T21:05:32.121459Z"
+  },
+  {
+    "file": "lewdware.jsonl.2026-11-11",
+    "level": "error",
+    "target": "wgpu_hal::vulkan::instance",
+    "message": "\tobjects: (type: INSTANCE, hndl: 0x2216f986b60, name: ?)",
+    "timestamp": "2026-11-11T21:05:32.121748800Z"
+  },
+  {
+    "file": "lewdware.jsonl.2026-11-11",
+    "level": "error",
+    "target": "wgpu_hal::vulkan::instance",
+    "message": "GENERAL [Loader Message (0x0)]\n\tvkCreateInstance: Found no drivers!",
+    "timestamp": "2026-11-11T21:05:32.122078800Z"
+  },
+  {
+    "file": "lewdware.jsonl.2026-11-11",
+    "level": "error",
+    "target": "wgpu_hal::vulkan::instance",
+    "message": "\tobjects: (type: INSTANCE, hndl: 0x2216f986b60, name: ?)",
+    "timestamp": "2026-11-11T21:05:32.122226200Z"
+  },
+  {
+    "file": "pack-editor.jsonl.2026-11-11",
+    "level": "error",
+    "target": "",
+    "message": "The application requested an operation that depends on an SDK component that is missing or mismatched. (0x887A002D)",
+    "timestamp": "2026-11-11T20:45:23.078520200Z"
+  },
+  {
+    "file": "pack-editor.jsonl.2026-11-11",
+    "level": "warn",
+    "target": "gpui_windows::directx_devices",
+    "message": "Failed to get DXGI debug interface. DirectX debugging features will be disabled.",
+    "timestamp": "2026-11-11T20:45:23.080859200Z"
+  },
+  {
+    "file": "pack-editor.jsonl.2026-11-11",
+    "level": "error",
+    "target": "pack_editor_core::pack",
+    "message": "The process cannot access the file because it is being used by another process. (os error 32)",
+    "timestamp": "2026-11-11T20:49:26.630619700Z"
+  },
+  {
+    "file": "pack-editor.jsonl.2026-11-11",
+    "level": "error",
+    "target": "pack_editor_core::pack",
+    "message": "The process cannot access the file because it is being used by another process. (os error 32)",
+    "timestamp": "2026-11-11T20:50:27.016977900Z"
+  },
+  {
+    "file": "pack-editor.jsonl.2026-11-11",
+    "level": "error",
+    "target": "",
+    "message": "The application requested an operation that depends on an SDK component that is missing or mismatched. (0x887A002D)",
+    "timestamp": "2026-11-11T20:50:36.453986700Z"
+  },
+  {
+    "file": "pack-editor.jsonl.2026-11-11",
+    "level": "warn",
+    "target": "gpui_windows::directx_devices",
+    "message": "Failed to get DXGI debug interface. DirectX debugging features will be disabled.",
+    "timestamp": "2026-11-11T20:50:36.455708400Z"
+  },
+  {
+    "file": "pack-editor.jsonl.2026-11-11",
+    "level": "error",
+    "target": "pack_editor_core::pack",
+    "message": "The process cannot access the file because it is being used by another process. (os error 32)",
+    "timestamp": "2026-11-11T20:54:31.542212600Z"
+  },
+  {
+    "file": "pack-editor.jsonl.2026-11-11",
+    "level": "error",
+    "target": "",
+    "message": "The application requested an operation that depends on an SDK component that is missing or mismatched. (0x887A002D)",
+    "timestamp": "2026-11-11T20:54:37.749662700Z"
+  },
+  {
+    "file": "pack-editor.jsonl.2026-11-11",
+    "level": "warn",
+    "target": "gpui_windows::directx_devices",
+    "message": "Failed to get DXGI debug interface. DirectX debugging features will be disabled.",
+    "timestamp": "2026-11-11T20:54:37.753552600Z"
+  }
+]

@@ -1,0 +1,32 @@
+[
+    {
+        "sha256":  "f72350e02e2de2634af9946f0cb077d3d603d0eb4d92764f2bccd28852199e40",
+        "name":  "lewdware-engine.exe",
+        "bytes":  98122240,
+        "modified":  "2026-11-11T20:53:14.4046431Z"
+    },
+    {
+        "sha256":  "4a982a8a0efacb496150aff92fef7f96b15fee5291bd74c66f4541a345c6f36b",
+        "name":  "lewdware-pack-editor.exe",
+        "bytes":  72178688,
+        "modified":  "2026-11-11T20:44:09.4930803Z"
+    },
+    {
+        "sha256":  "ce884c723f41dc8b4602bf6fff865a80af433ed4a9d0189c4a2c850c7ea25dc5",
+        "name":  "lewdware-supervisor.exe",
+        "bytes":  12900864,
+        "modified":  "2026-11-11T20:59:06.5208127Z"
+    },
+    {
+        "sha256":  "b65126b6016f5fdcae8b33df01bba96e3e243b4608d2a02245f84203fe37931b",
+        "name":  "lewdware.exe",
+        "bytes":  70534144,
+        "modified":  "2026-11-11T20:26:50.0094904Z"
+    },
+    {
+        "sha256":  "b0523b3a336955e716ccf456b0bc4a83bb19e03ac506b91575aab931d4f05712",
+        "name":  "lw.exe",
+        "bytes":  10583040,
+        "modified":  "2026-11-11T21:01:09.3857925Z"
+    }
+]
