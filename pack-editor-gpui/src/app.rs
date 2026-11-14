@@ -15,7 +15,7 @@ use gpui_kit::{
     actions, div, px, AsyncApp, Context, Entity, FocusHandle, FontWeight, SharedString, WeakEntity,
     Window,
 };
-use pack_editor_core::pack::MediaPack;
+use pack_editor_core::pack::{CompactWhen, Compacted, MediaPack};
 use pack_editor_core::recents::{self, RecentPack};
 use pack_editor_core::session::lifecycle::{
     create_from_edgeware, ConversionWarning, EdgewareMedia,
@@ -66,7 +66,16 @@ enum Screen {
         editor: Entity<Editor>,
         shell: Entity<Shell>,
     },
+    /// Closed, and dropping the pack's garbage before it's shared: `done` of `total` bytes copied.
+    Compacting {
+        pack: Arc<MediaPack>,
+        done: u64,
+        total: u64,
+    },
 }
+
+/// How long after a save the editor waits before compacting, if nothing else has saved since.
+const IDLE_COMPACTION_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What to open.
 enum Source {
@@ -106,6 +115,10 @@ pub struct Root {
     confirm_discard: bool,
     /// What the window title was last set to.
     title: String,
+    /// Bumped by every save, so an idle compaction only runs for the latest one.
+    idle_compaction: u64,
+    /// The window was closed while closing the pack: quit when that's done, whatever it was for.
+    quit_after_close: bool,
     focus: FocusHandle,
     dialog_focus: FocusHandle,
 }
@@ -128,6 +141,8 @@ impl Root {
             confirm_close: None,
             confirm_discard: false,
             title: APP_TITLE.to_string(),
+            idle_compaction: 0,
+            quit_after_close: false,
             focus,
             dialog_focus: cx.focus_handle(),
         };
@@ -434,11 +449,12 @@ impl Root {
         let pack = editor.read(cx).pack().clone();
         let imports_done = editor.read(cx).imports().exclusive();
         cx.spawn(async move |this, cx| {
+            let weak = Arc::downgrade(&pack);
             let saved = save_pack(pack, save_as, imports_done, &editor, cx).await;
             let _ = this.update(cx, |this, cx| {
                 match saved {
                     Ok(Saved::Cancelled) => return,
-                    Ok(Saved::InPlace) => {}
+                    Ok(Saved::InPlace) => this.schedule_idle_compaction(weak, cx),
                     // Save As opened the copy: edits from here on go to it.
                     Ok(Saved::As(session)) => this.replace_editor(*session, cx),
                     Err(error) => {
@@ -457,6 +473,37 @@ impl Root {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Compacts the pack a while after a save, if no other save has come along since and there's
+    /// enough garbage to be worth it. Holds only a weak reference while it waits, so it never
+    /// keeps a closed pack (and its lock) alive. Edits carry on while it runs, and a save cancels
+    /// it.
+    fn schedule_idle_compaction(
+        &mut self,
+        pack: std::sync::Weak<MediaPack>,
+        cx: &mut Context<Self>,
+    ) {
+        self.idle_compaction += 1;
+        let scheduled = self.idle_compaction;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(IDLE_COMPACTION_DELAY).await;
+            let latest = this
+                .update(cx, |this, _| this.idle_compaction == scheduled)
+                .unwrap_or(false);
+            let Some(pack) = pack.upgrade().filter(|_| latest) else {
+                return;
+            };
+            let compacted =
+                runtime::run(async move { pack.compact(CompactWhen::Idle, |_, _| {}).await }).await;
+            match compacted {
+                Ok(Ok(outcome)) => tracing::debug!(?outcome, "idle compaction"),
+                Ok(Err(error)) | Err(error) => {
+                    tracing::warn!("couldn't compact the pack: {error:#}")
+                }
+            }
         })
         .detach();
     }
@@ -494,6 +541,12 @@ impl Root {
             self.resolve_recovered(None, window, cx);
             return true;
         }
+        if let Screen::Compacting { pack, .. } = &self.screen {
+            // Stop the compaction (the pack is already saved) and quit once it has.
+            pack.cancel_compaction();
+            self.quit_after_close = true;
+            return false;
+        }
         if self.editor().is_none() {
             return true;
         }
@@ -517,27 +570,58 @@ impl Root {
         drop(editor);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let closed = runtime::run(async move {
-                imports_closed.await;
-                let draft = pack.is_untitled().then(|| pack.id());
-                let saved = pack.is_saved().await;
-                if discard {
-                    pack.close_and_discard().await;
-                } else {
-                    pack.close().await;
+            let (sender, mut progress) = futures::channel::mpsc::unbounded::<(u64, u64)>();
+            let work = runtime::run({
+                let pack = pack.clone();
+                async move {
+                    imports_closed.await;
+                    let draft = pack.is_untitled().then(|| pack.id());
+                    let saved = pack.is_saved().await;
+                    if discard {
+                        pack.close_and_discard().await;
+                    } else {
+                        pack.close().await;
+                    }
+                    // A draft leaves the recent list when it's discarded, or when it was saved
+                    // elsewhere and this copy has nothing new.
+                    if let Some(id) = draft.filter(|_| discard || saved) {
+                        let _ = recents::forget_draft(id);
+                    }
+                    // Closing is usually the step before a pack is shared, so the space its saves
+                    // left behind goes now. Optional: skipping or failing leaves the saved pack.
+                    let _awake = keep_awake::acquire("Compacting a pack").await;
+                    let on_progress = move |done, total| {
+                        let _ = sender.unbounded_send((done, total));
+                    };
+                    match pack.compact(CompactWhen::Closing, on_progress).await {
+                        Ok(Compacted::Cancelled) => tracing::info!("compaction on close skipped"),
+                        Ok(outcome) => tracing::debug!(?outcome, "compaction on close"),
+                        Err(error) => {
+                            tracing::warn!("couldn't compact the pack on close: {error:#}")
+                        }
+                    }
                 }
-                // A draft leaves the recent list when it's discarded, or when it was saved
-                // elsewhere and this copy has nothing new.
-                if let Some(id) = draft.filter(|_| discard || saved) {
-                    let _ = recents::forget_draft(id);
+            });
+            let mut work = Box::pin(work).fuse();
+            let closed = loop {
+                futures::select_biased! {
+                    result = work => break result,
+                    update = progress.next() => {
+                        if let Some((done, total)) = update {
+                            let pack = pack.clone();
+                            let _ = this.update(cx, |this, cx| {
+                                this.screen = Screen::Compacting { pack, done, total };
+                                cx.notify();
+                            });
+                        }
+                    }
                 }
-            })
-            .await;
+            };
             if let Err(error) = closed {
                 tracing::warn!("closing the pack failed: {error:#}");
             }
             let _ = this.update(cx, |this, cx| {
-                if intent == CloseIntent::Window {
+                if intent == CloseIntent::Window || this.quit_after_close {
                     cx.quit();
                     return;
                 }
@@ -881,6 +965,26 @@ impl Render for Root {
                 .into_any_element(),
             Screen::Recovered(_) => div().size_full().into_any_element(),
             Screen::Editor { shell, .. } => shell.clone().into_any_element(),
+            Screen::Compacting { pack, done, total } => {
+                let percent = (*done * 100).checked_div(*total).unwrap_or(0);
+                let pack = pack.clone();
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .items_center()
+                    .justify_center()
+                    .child(ui::readout(format!(
+                        "Removing unused space from the pack... {percent}%"
+                    )))
+                    .child(
+                        Button::new("skip-compaction", "Skip")
+                            .variant(Variant::Secondary)
+                            .on_click(move |_, _, _| pack.cancel_compaction()),
+                    )
+                    .into_any_element()
+            }
         };
         self.update_title(window, cx);
         let dialog = self.close_dialog(window, cx);
@@ -1122,10 +1226,7 @@ async fn save_pack<Guard: Send + 'static>(
             let _awake = keep_awake::acquire("Saving a pack").await;
             match destination {
                 Some(path) => pack.save_as(&path, on_progress).await,
-                None => pack
-                    .save_with_in_place_notification(on_progress, || {})
-                    .await
-                    .map(|()| None),
+                None => pack.save(on_progress).await.map(|()| None),
             }
         })
     };

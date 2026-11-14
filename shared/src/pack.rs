@@ -423,11 +423,26 @@ fn read_header(file: &mut (impl Read + Seek)) -> Result<Header, ReadError> {
 
 /// For readers (the engine, the config app): the header and the index it names, both checked.
 /// A damaged header is an error here, not something to repair: only a writer may do that.
+///
+/// An index that fails its check is retried once if the header has changed in the meantime: the
+/// editor clears the previous index as soon as the next commit is durable, so a reader that read
+/// the old header just before that sees the old index's bytes go to zeros.
 pub fn read_index(mut file: impl Read + Seek) -> Result<(Header, Vec<u8>), ReadError> {
     let header = read_header(&mut file)?;
     let file_len = file.seek(SeekFrom::End(0))?;
-    let index = read_checked_index(&mut file, &header, file_len)?;
-    Ok((header, index))
+    match read_checked_index(&mut file, &header, file_len) {
+        Ok(index) => Ok((header, index)),
+        Err(ReadError::DamagedIndex) => {
+            let current = read_header(&mut file)?;
+            if current == header {
+                return Err(ReadError::DamagedIndex);
+            }
+            let file_len = file.seek(SeekFrom::End(0))?;
+            let index = read_checked_index(&mut file, &current, file_len)?;
+            Ok((current, index))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// What a writer found on opening a pack: a good header, and what became of the index it names.
@@ -751,6 +766,60 @@ mod tests {
             read_index(pack_file(&bytes)),
             Err(ReadError::DamagedIndex)
         ));
+    }
+
+    /// A reader that took the first commit's header just before the second committed and the
+    /// first index was cleared: it reads zeros where that index was, so it tries the new header.
+    #[test]
+    fn a_reader_whose_index_was_cleared_under_it_retries_with_the_new_header() {
+        struct ChangesAfterHeader {
+            before: io::Cursor<Vec<u8>>,
+            after: Vec<u8>,
+            header_read: bool,
+        }
+        impl Read for ChangesAfterHeader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let read = self.before.read(buf)?;
+                if !self.header_read {
+                    // The commit and the clearing land between the header read and the rest.
+                    self.header_read = true;
+                    let at = self.before.position();
+                    self.before = io::Cursor::new(std::mem::take(&mut self.after));
+                    self.before.set_position(at);
+                }
+                Ok(read)
+            }
+        }
+        impl Seek for ChangesAfterHeader {
+            fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+                self.before.seek(pos)
+            }
+        }
+
+        let (mut after, second) = two_commit_pack();
+        let first_index = HEADER_SIZE + MEDIA.len();
+        after[first_index..first_index + INDEX.len() + TRAILER_SIZE].fill(0);
+        let mut before = after.clone();
+        before.truncate(first_index);
+        before.extend_from_slice(&build_pack(Uuid::nil(), MEDIA, INDEX)[first_index..]);
+        let first = Header {
+            seq: second.seq - 1,
+            index_offset: first_index as u64,
+            index_length: INDEX.len() as u64,
+            id: second.id,
+        };
+        before[..HEADER_SIZE].copy_from_slice(&first.to_buf());
+        before[first_index + INDEX.len()..first_index + INDEX.len() + TRAILER_SIZE]
+            .copy_from_slice(&first.trailer(INDEX).to_buf());
+
+        let reader = ChangesAfterHeader {
+            before: io::Cursor::new(before),
+            after,
+            header_read: false,
+        };
+        let (header, index) = read_index(reader).unwrap();
+        assert_eq!(header, second);
+        assert_eq!(index, b"index 2");
     }
 
     #[test]

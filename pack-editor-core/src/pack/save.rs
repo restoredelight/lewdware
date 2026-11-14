@@ -1,5 +1,11 @@
-//! The save pipeline: snapshotting the working database, streaming media into a new archive
-//! generation (or compacting the existing one in place), and committing the result.
+//! The save pipeline: snapshotting the working database, appending media and a new index, and
+//! committing the result (`design/pack-storage.md`).
+//!
+//! A save always **appends**: new media goes after the committed end of the pack, then the index
+//! and its trailer, then the header that commits them. Nothing committed is moved or written
+//! over, so a crash at any point leaves either the old pack or the new one, and a running
+//! session's offsets stay valid. The garbage that leaves behind is cleared after each save
+//! (`garbage.rs`) and dropped by compaction (`compact.rs`), which is never part of a save.
 
 use super::view::copy_range_forward;
 use super::*;
@@ -28,7 +34,9 @@ use rusqlite::{
     vtab::array::Array,
     OpenFlags, TransactionBehavior,
 };
-use shared::pack::{check_index, Header, Metadata, Trailer, HEADER_SIZE, TRAILER_SIZE};
+use shared::pack::{check_index, Header, Metadata, ReadError, Trailer, HEADER_SIZE, TRAILER_SIZE};
+
+use super::failpoints::{self, Step};
 use tokio::{
     fs::{File, OpenOptions},
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
@@ -211,10 +219,10 @@ impl MediaPack {
                  (SELECT media_id FROM pack_media WHERE generation_id = ?)",
                 [&generation_id],
             )?;
-            tx.execute(
-                "DELETE FROM pack_media WHERE generation_id <> ?",
-                [&generation_id],
-            )?;
+            // Everything the pack held is still where it was, including deleted media that undo can
+            // bring back, so those rows stay valid. They're now part of this generation: it's the
+            // same file, with more appended.
+            tx.execute("UPDATE pack_media SET generation_id = ?", [&generation_id])?;
             tx.execute(
                 "UPDATE editor_state SET archive_generation = ?, saved_state_id = ?
                  WHERE singleton = 1",
@@ -253,7 +261,7 @@ impl MediaPack {
         snapshot: &SaveSnapshot,
         archive_path: &Path,
         offset: u64,
-    ) -> Result<Header> {
+    ) -> Result<(Header, garbage::RangeSet)> {
         let export_started = Instant::now();
         let snapshot_pool = snapshot.db_pool.clone();
         let runtime_path = snapshot.runtime_path.clone();
@@ -265,256 +273,102 @@ impl MediaPack {
         .await??;
         log_save_phase("export_runtime_database", export_started);
 
+        let committed = spawn_blocking({
+            let runtime_path = snapshot.runtime_path.clone();
+            move || garbage::index_file_media_ranges(&runtime_path)
+        })
+        .await??;
         let tail_started = Instant::now();
         let index = tokio::fs::read(&snapshot.runtime_path).await?;
         let mut file = OpenOptions::new().write(true).open(archive_path).await?;
         let previous = self.header.read().unwrap().clone();
-        let header = commit_index(&mut file, &previous, offset, &index).await?;
-        log_save_phase("commit_index_and_header", tail_started);
-        Ok(header)
-    }
-
-    pub(super) async fn prepare_generation(
-        &self,
-        snapshot: &SaveSnapshot,
-        on_progress: Arc<dyn Fn(usize, usize) + Send + Sync>,
-    ) -> Result<PreparedGeneration> {
-        let materialize_started = Instant::now();
-        self.materialize_deleted_snapshot_media(snapshot).await?;
-        log_save_phase("materialize_deleted_snapshot_media", materialize_started);
-        let source = self
+        let pack = self
             .path
-            .as_ref()
-            .ok_or_else(|| anyhow!("pack has not been assigned a save location"))?
-            .clone();
-        let source_for_clone = source.clone();
-        let pack_id = self.id();
-        let clone_started = Instant::now();
-        let generation =
-            spawn_blocking(move || clone_archive(&source_for_clone, pack_id)).await??;
-        log_save_phase("clone_archive", clone_started);
-        let generation_path = generation.path().to_path_buf();
-        let write_started = Instant::now();
-        let offset = self
-            .write_files_from(
-                snapshot.db_pool.clone(),
-                Some(generation_path.clone()),
-                true,
-                snapshot.generation_id.clone(),
-                Some((self.db_pool.clone(), snapshot.save_id.clone())),
-                on_progress,
-            )
-            .await?;
-        log_save_phase("write_media_files", write_started);
-        let header = self
-            .write_snapshot_tail(snapshot, &generation_path, offset)
-            .await?;
-        Ok(PreparedGeneration {
-            file: generation,
-            header,
-        })
+            .clone()
+            .unwrap_or_else(|| archive_path.to_path_buf());
+        let header = commit_index(&mut file, &previous, offset, &index, &pack).await?;
+        log_save_phase("commit_index_and_header", tail_started);
+        Ok((header, committed))
     }
 
-    pub(super) async fn materialize_deleted_snapshot_media(
-        &self,
-        snapshot: &SaveSnapshot,
-    ) -> Result<()> {
-        let source_path = match &self.path {
-            Some(path) => path.clone(),
-            None => return Ok(()),
-        };
-        let snapshot_pool = snapshot.db_pool.clone();
-        let live_pool = self.db_pool.clone();
-        let media_dir = self.dir.join("media");
-        spawn_blocking(move || -> Result<()> {
-            let snapshot_connection = snapshot_pool.get()?;
-            let rows = {
-                let mut statement = snapshot_connection.prepare(
-                    "SELECT m.id, m.hash, p.\"offset\", p.length
-                     FROM media m JOIN pack_media p ON p.media_id = m.id
-                     LEFT JOIN loose_media l ON l.media_id = m.id
-                     WHERE m.deleted = TRUE AND l.media_id IS NULL",
-                )?;
-                let rows = statement
-                    .query_map([], |row| {
-                        Ok((
-                            row.get::<_, u64>("id")?,
-                            row.get::<_, Vec<u8>>("hash")?,
-                            row.get::<_, u64>("offset")?,
-                            row.get::<_, u64>("length")?,
-                        ))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                rows
-            };
-            if rows.is_empty() {
-                return Ok(());
-            }
-            let mut source = fs::File::open(source_path)?;
-            for (id, hash, offset, length) in rows {
-                let stored = format!("history-{}", Uuid::new_v4());
-                let full_path = media_dir.join(&stored);
-                let mut destination = fs::File::create(&full_path)?;
-                source.seek(SeekFrom::Start(offset))?;
-                io::copy(&mut (&mut source).take(length), &mut destination)?;
-                destination.sync_data()?;
-
-                let mut live = live_pool.get()?;
-                let tx = live.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let exists: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM media WHERE id = ? AND hash = ?)",
-                    params![id, hash],
-                    |row| row.get(0),
-                )?;
-                if exists {
-                    tx.execute(
-                        "INSERT INTO loose_media(media_id, path, length) VALUES (?, ?, ?)
-                         ON CONFLICT(media_id) DO NOTHING",
-                        params![id, stored, length],
-                    )?;
-                } else {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO pending_file_deletions(path) VALUES (?)",
-                        [&stored],
-                    )?;
-                }
-                tx.commit()?;
-            }
-            Ok(())
-        })
-        .await??;
-        Ok(())
-    }
-
-    pub(super) async fn commit_generation(
-        &self,
-        snapshot: &SaveSnapshot,
-        generation: PreparedGeneration,
-    ) -> Result<()> {
-        let mutation_wait_started = Instant::now();
-        let _mutation_guard = self.saving.write().await;
-        log_save_phase("wait_for_generation_commit_lock", mutation_wait_started);
-        let validation_started = Instant::now();
-        self.validate_generation_commit(snapshot).await?;
-        log_save_phase("validate_generation", validation_started);
-        let archive_wait_started = Instant::now();
-        let _archive_guard = self.archive_io.write().await;
-        log_save_phase("wait_for_archive_commit_lock", archive_wait_started);
-        let target = self.path.clone().unwrap();
-        let persistence = spawn_blocking(move || -> Result<GenerationPersistence> {
-            let persist_started = Instant::now();
-            let persisted = generation
-                .file
-                .persist(&target)
-                .map_err(|error| error.error)?;
-            log_save_phase("persist_generation", persist_started);
-            let sync_started = Instant::now();
-            let sync_result = persisted
-                .sync_all()
-                .and_then(|_| sync_parent_directory(&target));
-            log_save_phase("sync_persisted_generation", sync_started);
-            Ok(match sync_result {
-                Ok(()) => GenerationPersistence::Durable,
-                Err(error) => GenerationPersistence::ReplacedButNotSynced(error.into()),
-            })
-        })
-        .await??;
-        *self.header.write().unwrap() = generation.header;
-
-        let durable = matches!(persistence, GenerationPersistence::Durable);
-        let reconcile_started = Instant::now();
-        let snapshot_is_current = self.reconcile_save_snapshot(snapshot, durable).await?;
-        log_save_phase("reconcile_save_snapshot_total", reconcile_started);
-        match persistence {
-            GenerationPersistence::Durable => {
-                if snapshot_is_current {
-                    self.mark_saved().await?;
-                }
-                Ok(())
-            }
-            GenerationPersistence::ReplacedButNotSynced(error) => Err(error),
-        }
-    }
-
-    pub(super) async fn validate_generation_commit(&self, snapshot: &SaveSnapshot) -> Result<()> {
-        let snapshot_pool = snapshot.db_pool.clone();
-        let included =
-            spawn_blocking(move || -> Result<std::collections::HashMap<u64, Vec<u8>>> {
-                let connection = snapshot_pool.get()?;
-                let mut statement =
-                    connection.prepare("SELECT id, hash FROM media WHERE deleted = FALSE")?;
-                let rows = statement
-                    .query_map([], |row| Ok((row.get("id")?, row.get("hash")?)))?
-                    .collect::<rusqlite::Result<_>>()?;
-                Ok(rows)
-            })
-            .await??;
-        let pool = self.db_pool.clone();
-        spawn_blocking(move || -> Result<()> {
-            let connection = pool.get()?;
-            let mut statement = connection.prepare(
-                "SELECT m.id, m.hash FROM media m
-                 JOIN pack_media p ON p.media_id = m.id
-                 LEFT JOIN loose_media l ON l.media_id = m.id
-                 WHERE l.media_id IS NULL",
-            )?;
-            let rows = statement
-                .query_map([], |row| {
-                    Ok((row.get::<_, u64>("id")?, row.get::<_, Vec<u8>>("hash")?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (id, hash) in rows {
-                if included.get(&id) != Some(&hash) {
-                    bail!("media {id} would lose its only source during generation commit");
-                }
-            }
-            Ok(())
-        })
-        .await??;
-        Ok(())
-    }
-
-    pub(super) async fn save_in_place(
+    /// Appends the snapshot's new media and index to the live pack and commits them.
+    async fn append(
         &self,
         snapshot: &SaveSnapshot,
         on_progress: Arc<dyn Fn(usize, usize) + Send + Sync>,
     ) -> Result<()> {
-        // The fallback rewrites the live archive. Keep the editor fully quiescent until its
-        // header, embedded database and live source map agree again.
-        let _mutation_guard = self.saving.write().await;
-        let _archive_guard = self.archive_io.write().await;
-        let offset = self
-            .write_files_from(
-                snapshot.db_pool.clone(),
-                None,
-                false,
-                snapshot.generation_id.clone(),
-                Some((self.db_pool.clone(), snapshot.save_id.clone())),
-                on_progress,
-            )
-            .await?;
-        let path = self.path.as_ref().unwrap();
-        let header = self.write_snapshot_tail(snapshot, path, offset).await?;
-        *self.header.write().unwrap() = header;
+        let pack = self
+            .path
+            .clone()
+            .ok_or_else(|| anyhow!("pack has not been assigned a save location"))?;
+        let start = committed_end(&self.header.read().unwrap());
+        let (committed, ranges) = async {
+            let write_started = Instant::now();
+            let offset = self
+                .write_files_from(
+                    snapshot.db_pool.clone(),
+                    Destination::Append { start },
+                    snapshot.generation_id.clone(),
+                    Some((self.db_pool.clone(), snapshot.save_id.clone())),
+                    on_progress,
+                )
+                .await?;
+            log_save_phase("append_media_files", write_started);
+            failpoints::hit(&pack, Step::MediaWritten)?;
+            self.write_snapshot_tail(snapshot, &pack, offset).await
+        }
+        .await?;
 
+        let _mutation_guard = self.saving.write().await;
+        *self.header.write().unwrap() = committed;
+        self.note_committed(Some(ranges), false);
         if self.reconcile_save_snapshot(snapshot, true).await? {
             self.mark_saved().await?;
         }
         Ok(())
     }
 
+    /// After a save fails: makes the in-memory header match the pack on disk, and cuts off
+    /// whatever the save appended past the committed end.
+    ///
+    /// A failure before the header write leaves the previous commit in force, with the new media
+    /// and index as garbage after it. One during or after the header write may have committed.
+    /// Either way, the next append starts at the committed end, so the header it works that out
+    /// from has to be the one on disk: an append that started from a stale header would write over
+    /// the index the disk's header names.
+    async fn resync_header(&self) -> Result<()> {
+        let Some(path) = self.path.clone() else {
+            return Ok(());
+        };
+        let opened = spawn_blocking(move || -> Result<_> {
+            let mut file = fs::OpenOptions::new().read(true).write(true).open(&path)?;
+            let opened = shared::pack::open_for_writing(&mut file)?;
+            if matches!(opened.index, Ok(_) | Err(ReadError::NeverSaved)) {
+                file.set_len(committed_end(&opened.header))?;
+            }
+            Ok(opened)
+        })
+        .await??;
+        let mut header = self.header.write().unwrap();
+        if *header != opened.header {
+            tracing::warn!(
+                "a failed save's commit reached the disk; continuing from seq {}",
+                opened.header.seq
+            );
+            // What that commit references isn't known here, so clearing waits for the next one.
+            self.note_committed(None, false);
+        }
+        *header = opened.header;
+        Ok(())
+    }
+
+    /// Commits the working copy to the pack. Always an append (`design/pack-storage.md`, "An
+    /// append save"): the work is proportional to what changed, never to the pack's size.
+    /// Shedding the garbage appends leave is [`compact`](Self::compact)'s job, and a save cancels
+    /// one that's running rather than wait for it.
     pub async fn save(
         &self,
         on_progress: impl Fn(usize, usize) + Send + Sync + 'static,
-    ) -> Result<()> {
-        self.save_with_in_place_notification(on_progress, || {})
-            .await
-    }
-
-    pub async fn save_with_in_place_notification(
-        &self,
-        on_progress: impl Fn(usize, usize) + Send + Sync + 'static,
-        on_in_place: impl FnOnce() + Send + 'static,
     ) -> Result<()> {
         if self.closing.load(Ordering::SeqCst) {
             bail!("pack is closing");
@@ -525,36 +379,23 @@ impl MediaPack {
         if self.saved.load(Ordering::Relaxed) {
             return Ok(());
         }
+        self.cancel_compaction();
         let _save_guard = self.save_serial.lock().await;
+        self.check_offsets_current()?;
         // Another queued save may already have persisted the current revision.
         if self.saved.load(Ordering::Relaxed) {
             return Ok(());
         }
         let save_started = Instant::now();
-        let on_progress = Arc::new(on_progress);
+        let on_progress: Arc<dyn Fn(usize, usize) + Send + Sync> = Arc::new(on_progress);
         let snapshot = self.create_save_snapshot().await?;
-        let initial_save_id = snapshot.save_id.clone();
-        let generation_result = match self
-            .prepare_generation(&snapshot, on_progress.clone())
-            .await
-        {
-            Ok(generation) => self.commit_generation(&snapshot, generation).await,
-            Err(error) => Err(error),
-        };
-        let result = match generation_result {
-            Err(error) if is_storage_full(&error) => {
-                tracing::warn!("generation save ran out of space; falling back in place");
-                on_in_place();
-                self.clear_save_session(&snapshot.save_id).await?;
-                drop(snapshot);
-                let snapshot = self.create_save_snapshot().await?;
-                let result = self.save_in_place(&snapshot, on_progress).await;
-                let cleanup = self.clear_save_session(&snapshot.save_id).await;
-                result.and(cleanup)
-            }
-            result => result,
-        };
-        if let Err(cleanup) = self.clear_save_session(&initial_save_id).await {
+        let result = self.append(&snapshot, on_progress).await;
+        if result.is_ok() {
+            self.clear_garbage().await;
+        } else if let Err(error) = self.resync_header().await {
+            tracing::error!("could not re-read the pack header after a failed save: {error:#}");
+        }
+        if let Err(cleanup) = self.clear_save_session(&snapshot.save_id).await {
             if result.is_ok() {
                 return Err(cleanup);
             }
@@ -569,15 +410,15 @@ impl MediaPack {
         result
     }
 
+    /// Writes the working copy's live media into a fresh pack at `to_path`, for "Save as".
     pub(super) async fn write_files(
         &self,
-        to_path: Option<PathBuf>,
+        to_path: PathBuf,
         on_progress: Arc<dyn Fn(usize, usize) + Send + Sync>,
     ) -> Result<u64> {
         self.write_files_from(
             self.db_pool.clone(),
-            to_path,
-            false,
+            Destination::Rewrite(to_path),
             Uuid::new_v4().to_string(),
             None,
             on_progress,
@@ -585,11 +426,16 @@ impl MediaPack {
         .await
     }
 
+    /// Writes media to `destination` and records where each file now is in `db_pool`'s
+    /// `pack_media`, returning the offset just past the last file (where the index goes).
+    ///
+    /// For an append that's only the staged (loose) files, from the committed end. For a rewrite
+    /// it's every live file, embedded ones copied out of the current pack, contiguously from the
+    /// header.
     pub(super) async fn write_files_from(
         &self,
         db_pool: Pool<SqliteConnectionManager>,
-        to_path: Option<PathBuf>,
-        destination_is_clone: bool,
+        destination: Destination,
         generation_id: String,
         snapshot_tracking: Option<(Pool<SqliteConnectionManager>, String)>,
         on_progress: Arc<dyn Fn(usize, usize) + Send + Sync>,
@@ -598,11 +444,15 @@ impl MediaPack {
         let path = self.path.clone();
         spawn_blocking(move || -> Result<u64> {
             let mut conn = db_pool.get()?;
-            let out_path = to_path
-                .clone()
-                .or_else(|| path.clone())
-                .ok_or_else(|| anyhow!("pack has not been assigned a save location"))?;
-            let in_place = to_path.is_none();
+            let (out_path, mut offset, rewrite) = match destination {
+                Destination::Append { start } => (
+                    path.clone()
+                        .ok_or_else(|| anyhow!("pack has not been assigned a save location"))?,
+                    start,
+                    false,
+                ),
+                Destination::Rewrite(to_path) => (to_path, HEADER_SIZE as u64, true),
+            };
             let embedded = {
                 let mut statement = conn.prepare(
                     "SELECT m.id, p.\"offset\", p.length FROM media m
@@ -621,32 +471,31 @@ impl MediaPack {
                 rows
             };
 
-            let copy_every_embedded_file = to_path.is_some() && !destination_is_clone;
-            let mut offset = HEADER_SIZE as u64;
-            let mut embedded_offsets = Vec::with_capacity(embedded.len());
+            // An append leaves every embedded file where it is. A rewrite copies them all,
+            // merging neighbours that stay neighbours into one run.
+            let mut embedded_offsets = Vec::new();
             let mut runs: Vec<CopyRun> = Vec::new();
             let mut unchanged_ids = Vec::new();
             for media in embedded {
+                if !rewrite {
+                    unchanged_ids.push(media.id);
+                    continue;
+                }
                 let destination = offset;
                 embedded_offsets.push((media.id, destination));
-                if copy_every_embedded_file || media.offset != destination {
-                    if let Some(run) = runs.last_mut().filter(|run| {
-                        !in_place
-                            && run.source_offset + run.length == media.offset
-                            && run.dest_offset + run.length == destination
-                    }) {
-                        run.length += media.length;
-                        run.media_ids.push(media.id);
-                    } else {
-                        runs.push(CopyRun {
-                            source_offset: media.offset,
-                            dest_offset: destination,
-                            length: media.length,
-                            media_ids: vec![media.id],
-                        });
-                    }
+                if let Some(run) = runs.last_mut().filter(|run| {
+                    run.source_offset + run.length == media.offset
+                        && run.dest_offset + run.length == destination
+                }) {
+                    run.length += media.length;
+                    run.media_ids.push(media.id);
                 } else {
-                    unchanged_ids.push(media.id);
+                    runs.push(CopyRun {
+                        source_offset: media.offset,
+                        dest_offset: destination,
+                        length: media.length,
+                        media_ids: vec![media.id],
+                    });
                 }
                 offset += media.length;
             }
@@ -737,52 +586,10 @@ impl MediaPack {
                     on_progress(done, total);
                     Ok(())
                 };
-                if !in_place {
-                    runs.par_iter().try_for_each(copy_run)?;
-                } else {
-                    // In-place compaction writes earlier ranges over the same file that later
-                    // files still read. Move files in source order, then establish a durability
-                    // boundary before committing their new live offsets. The OS may write back
-                    // any subset before sync_data, so a crash can corrupt any file in the active
-                    // batch; completed batches remain durable and correctly indexed. Strictly
-                    // limiting this to one file would require an archive sync and DB commit per
-                    // file, which this bounded batching deliberately avoids.
-                    const MAX_BATCH_FILES: usize = 64;
-                    const MAX_BATCH_BYTES: u64 = 64 * 1024 * 1024;
-                    let (live_pool, save_id) = snapshot_tracking.as_ref().ok_or_else(|| {
-                        anyhow!("in-place compaction requires live snapshot tracking")
-                    })?;
-                    let mut source = fs::File::open(source_path)?;
-                    let mut destination =
-                        fs::OpenOptions::new().write(true).open(&out_path)?;
-                    let mut buffer = vec![0; 4 * 1024 * 1024];
-                    let mut batch = Vec::with_capacity(MAX_BATCH_FILES);
-                    let mut batch_bytes = 0u64;
-                    for run in &runs {
-                        debug_assert_eq!(run.media_ids.len(), 1);
-                        copy_range_forward(&mut source, &mut destination, run, &mut buffer)?;
-                        batch.push((run.media_ids[0], run.dest_offset));
-                        batch_bytes += run.length;
-                        if batch.len() >= MAX_BATCH_FILES || batch_bytes >= MAX_BATCH_BYTES {
-                            destination.sync_data()?;
-                            commit_in_place_media(live_pool, save_id, &batch)?;
-                            let done = completed.fetch_add(batch.len(), Ordering::Relaxed)
-                                + batch.len();
-                            on_progress(done, total);
-                            batch.clear();
-                            batch_bytes = 0;
-                        }
-                    }
-                    if !batch.is_empty() {
-                        destination.sync_data()?;
-                        commit_in_place_media(live_pool, save_id, &batch)?;
-                        let done =
-                            completed.fetch_add(batch.len(), Ordering::Relaxed) + batch.len();
-                        on_progress(done, total);
-                    }
-                }
+                runs.par_iter().try_for_each(copy_run)?;
             }
 
+            // For an append this also drops anything a failed save left past the committed end.
             fs::OpenOptions::new()
                 .write(true)
                 .open(&out_path)?
@@ -942,7 +749,9 @@ impl MediaPack {
             return Ok(None);
         }
 
+        self.cancel_compaction();
         let _save_guard = self.save_serial.lock().await;
+        self.check_offsets_current()?;
         let _handle = self.saving.write().await;
 
         let mut file = OpenOptions::new()
@@ -981,9 +790,7 @@ impl MediaPack {
             file.sync_data().await?;
         } else {
             let on_progress = Arc::new(on_progress);
-            let offset = self
-                .write_files(Some(path.to_path_buf()), on_progress)
-                .await?;
+            let offset = self.write_files(path.to_path_buf(), on_progress).await?;
 
             let export = tempfile::Builder::new()
                 .prefix("pack-editor-save-as-")
@@ -1006,7 +813,7 @@ impl MediaPack {
                     current.make_clone()
                 }
             };
-            commit_index(&mut file, &previous, offset, &index).await?;
+            commit_index(&mut file, &previous, offset, &index, path).await?;
             self.mark_saved().await?;
         }
 
@@ -1022,6 +829,7 @@ impl MediaPack {
             return Ok(self.metadata.read().unwrap().clone());
         }
 
+        self.cancel_compaction();
         let _save_guard = self.save_serial.lock().await;
         let _handle = self.saving.write().await;
         let _archive_guard = self.archive_io.write().await;
@@ -1073,12 +881,13 @@ impl MediaPack {
 /// index and its trailer, cuts the file off after them, syncs, then writes the header and syncs
 /// again. Until that header write lands, the file still commits whatever it did before, and the
 /// trailer is what lets a writer repair the header if the write tears
-/// (`design/pack-storage.md`, "The model").
+/// (`design/pack-storage.md`, "The model"). `pack` names the pack this is for, for failpoints.
 pub(super) async fn commit_index(
     file: &mut File,
     previous: &Header,
     offset: u64,
     index: &[u8],
+    pack: &Path,
 ) -> Result<Header> {
     let header = previous.next(offset, index.len() as u64);
     file.seek(SeekFrom::Start(header.index_offset)).await?;
@@ -1086,12 +895,32 @@ pub(super) async fn commit_index(
     file.write_all(&header.trailer(index).to_buf()).await?;
     file.flush().await?;
     file.set_len(header.index_end()).await?;
+    failpoints::hit(pack, Step::IndexWritten)?;
     file.sync_data().await?;
+    failpoints::hit(pack, Step::IndexSynced)?;
+    let buf = header.to_buf();
     file.seek(SeekFrom::Start(0)).await?;
-    file.write_all(&header.to_buf()).await?;
+    if failpoints::is_armed(pack, Step::HeaderTorn) {
+        file.write_all(&buf[..HEADER_SIZE / 2]).await?;
+        file.flush().await?;
+        file.sync_data().await?;
+        failpoints::hit(pack, Step::HeaderTorn)?;
+    }
+    file.write_all(&buf).await?;
     file.flush().await?;
     file.sync_data().await?;
+    failpoints::hit(pack, Step::HeaderWritten)?;
     Ok(header)
+}
+
+/// Where the next append goes: straight after the committed index's trailer, or after the header
+/// for a pack with nothing committed. Nothing committed lies beyond it.
+pub(super) fn committed_end(header: &Header) -> u64 {
+    if header.is_default() {
+        HEADER_SIZE as u64
+    } else {
+        header.index_end()
+    }
 }
 
 pub(super) async fn process_pending_file_deletions(
@@ -1213,27 +1042,5 @@ pub(super) fn release_snapshot_media_tx(
          AND NOT EXISTS (SELECT 1 FROM history_media_refs h WHERE h.media_id = media.id)",
         params![selected],
     )?;
-    Ok(())
-}
-
-pub(super) fn commit_in_place_media(
-    pool: &Pool<SqliteConnectionManager>,
-    save_id: &str,
-    offsets: &[(i64, u64)],
-) -> Result<()> {
-    if offsets.is_empty() {
-        return Ok(());
-    }
-    let selected: Array = Rc::new(offsets.iter().map(|&(id, _)| Value::Integer(id)).collect());
-    let mut connection = pool.get()?;
-    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    for &(id, offset) in offsets {
-        tx.execute(
-            "UPDATE pack_media SET \"offset\" = ? WHERE media_id = ?",
-            params![offset, id],
-        )?;
-    }
-    release_snapshot_media_tx(&tx, save_id, &selected)?;
-    tx.commit()?;
     Ok(())
 }

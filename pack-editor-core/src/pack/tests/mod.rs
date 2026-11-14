@@ -9,6 +9,7 @@ mod media;
 mod save_property;
 mod saving;
 mod session;
+mod storage;
 mod timeline;
 mod timing;
 mod view;
@@ -23,6 +24,52 @@ pub(super) async fn new_test_pack(pack_path: &Path, data_dir: &Path, name: &str)
     MediaPack::new(pack_path.to_path_buf(), data_dir, name)
         .await
         .unwrap()
+}
+
+/// What a reader sees: each media id in the committed index, with the bytes at its offset.
+pub(super) fn engine_view(
+    path: &Path,
+) -> Result<
+    (
+        shared::pack::Header,
+        std::collections::BTreeMap<u64, Vec<u8>>,
+    ),
+    shared::pack::ReadError,
+> {
+    let mut file = fs::File::open(path)?;
+    let (header, index) = shared::pack::read_index(&mut file)?;
+    let runtime = runtime_index(&index);
+    let mut statement = runtime
+        .prepare("SELECT id, \"offset\", length FROM media")
+        .unwrap();
+    let rows: Vec<(u64, u64, u64)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let mut media = std::collections::BTreeMap::new();
+    for (id, offset, length) in rows {
+        let mut bytes = vec![0; length as usize];
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(offset))?;
+        std::io::Read::read_exact(&mut file, &mut bytes)?;
+        media.insert(id, bytes);
+    }
+    Ok((header, media))
+}
+
+/// A committed index (as `shared::pack::read_index` returns it), opened for queries.
+pub(super) fn runtime_index(index: &[u8]) -> rusqlite::Connection {
+    let mut connection = rusqlite::Connection::open_in_memory().unwrap();
+    connection
+        .deserialize_read_exact(rusqlite::MAIN_DB, index, index.len(), true)
+        .unwrap();
+    connection
+}
+
+/// Compacts `pack` whatever its garbage, and checks that it did.
+pub(super) async fn compact(pack: &MediaPack) {
+    let compacted = pack.compact(CompactWhen::Always, |_, _| {}).await.unwrap();
+    assert_eq!(compacted, Compacted::Done);
 }
 
 // Insert a minimal audio row backed by a staging file in dir/media/. Reuses the (already

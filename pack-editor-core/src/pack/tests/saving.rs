@@ -94,6 +94,7 @@ async fn reopening_reconciles_a_generation_committed_before_the_working_db() {
     })
     .await
     .unwrap();
+    pack.close().await;
     drop(pack);
 
     let reopened = MediaPack::open(path, data.path()).await.unwrap();
@@ -131,6 +132,7 @@ async fn destinationless_pack_can_be_recovered_from_its_working_directory() {
         .await
         .unwrap();
     let id = pack.id();
+    pack.close().await;
     drop(pack);
 
     let recovered = MediaPack::recover_unsaved(data.path(), id).await.unwrap();
@@ -148,6 +150,7 @@ async fn save_and_reopen_preserves_metadata() {
 
     let pack = new_test_pack(&pack_path, data_dir.path(), "My Pack").await;
     pack.save(|_, _| {}).await.unwrap();
+    pack.close().await;
     drop(pack);
 
     let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
@@ -326,7 +329,7 @@ async fn removing_loose_media_during_save_keeps_undo_bytes_alive() {
 }
 
 #[tokio::test]
-async fn generation_save_does_not_block_archive_previews_while_copying() {
+async fn a_compaction_does_not_block_archive_previews_while_copying() {
     let tmp = tempdir().unwrap();
     let data_dir = tempdir().unwrap();
     let pack_path = tmp.path().join("generation-preview.lwpack");
@@ -336,12 +339,13 @@ async fn generation_save_does_not_block_archive_previews_while_copying() {
     let second = insert_staged_audio(&pack, &second_bytes).await;
     pack.save(|_, _| {}).await.unwrap();
     pack.remove_files(vec![first]).await.unwrap();
+    pack.save(|_, _| {}).await.unwrap();
 
     let view = pack.get_view().unwrap();
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let started_tx = Arc::new(Mutex::new(Some(started_tx)));
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let save = pack.save({
+    let save = pack.compact(CompactWhen::Always, {
         let started_tx = started_tx.clone();
         let gate = gate.clone();
         move |_, _| {
@@ -356,7 +360,10 @@ async fn generation_save_does_not_block_archive_previews_while_copying() {
         }
     });
     let preview = async {
-        started_rx.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), started_rx)
+            .await
+            .expect("the compaction reports progress while it copies")
+            .unwrap();
         let result = tokio::time::timeout(Duration::from_secs(1), view.get_file_data(second)).await;
         let (released, wake) = &*gate;
         *released.lock().unwrap() = true;
@@ -367,16 +374,18 @@ async fn generation_save_does_not_block_archive_previews_while_copying() {
             .0;
         assert_eq!(data, second_bytes);
     };
-    let (saved, ()) = tokio::join!(save, preview);
-    saved.unwrap();
+    let (compacted, ()) = tokio::join!(save, preview);
+    assert_eq!(compacted.unwrap(), Compacted::Done);
 }
 
+/// A compaction writes only what's live, back to back from the header in the order it was in,
+/// then the index: the pack ends up exactly as big as its contents.
 #[tokio::test]
-async fn synchronous_in_place_fallback_compacts_in_source_order() {
+async fn a_compaction_writes_only_live_media_contiguously_in_order() {
     let tmp = tempdir().unwrap();
     let data_dir = tempdir().unwrap();
-    let pack_path = tmp.path().join("in-place-fallback.lwpack");
-    let pack = new_test_pack(&pack_path, data_dir.path(), "In-place fallback").await;
+    let pack_path = tmp.path().join("rewrite.lwpack");
+    let pack = new_test_pack(&pack_path, data_dir.path(), "Rewrite").await;
     let contents: Vec<Vec<u8>> = (0..8u8)
         .map(|value| vec![value; 1024 + value as usize * 127])
         .collect();
@@ -386,20 +395,38 @@ async fn synchronous_in_place_fallback_compacts_in_source_order() {
     }
     pack.save(|_, _| {}).await.unwrap();
     pack.remove_files(vec![ids[1], ids[4]]).await.unwrap();
+    pack.save(|_, _| {}).await.unwrap();
+    compact(&pack).await;
 
-    let snapshot = pack.create_save_snapshot().await.unwrap();
-    pack.save_in_place(&snapshot, Arc::new(|_, _| {}))
-        .await
-        .unwrap();
+    let (header, index) = read_index(fs::File::open(&pack_path).unwrap()).unwrap();
+    let live: Vec<usize> = (0..contents.len()).filter(|i| *i != 1 && *i != 4).collect();
+    let live_bytes: u64 = live.iter().map(|&i| contents[i].len() as u64).sum();
+    assert_eq!(header.index_offset, HEADER_SIZE as u64 + live_bytes);
+    assert_eq!(
+        fs::metadata(&pack_path).unwrap().len(),
+        header.index_end(),
+        "no garbage left"
+    );
+    let runtime = runtime_index(&index);
+    let mut expected_offset = HEADER_SIZE as u64;
+    for &i in &live {
+        let offset: u64 = runtime
+            .query_row(
+                "SELECT \"offset\" FROM media WHERE id = ?",
+                [ids[i]],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(offset, expected_offset, "file {i}");
+        expected_offset += contents[i].len() as u64;
+    }
+    pack.close().await;
     drop(pack);
 
     let reopened = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
     let view = reopened.get_view().unwrap();
-    for (index, expected) in contents.iter().enumerate() {
-        if index == 1 || index == 4 {
-            continue;
-        }
-        assert_eq!(view.get_file_data(ids[index]).await.unwrap().0, *expected);
+    for &i in &live {
+        assert_eq!(view.get_file_data(ids[i]).await.unwrap().0, contents[i]);
     }
 }
 
@@ -414,6 +441,7 @@ async fn file_content_survives_save_and_reopen() {
     let pack = new_test_pack(&pack_path, data_dir.path(), "Test").await;
     let file_id = insert_staged_audio(&pack, content).await;
     pack.save(|_, _| {}).await.unwrap();
+    pack.close().await;
     drop(pack);
 
     let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
@@ -436,6 +464,7 @@ async fn unsaved_recovery_reads_metadata_from_the_working_database() {
     .await
     .unwrap();
     // Drop without calling save() — UNSAVED marker remains and dir is not cleaned up.
+    pack.close().await;
     drop(pack);
 
     let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
@@ -461,6 +490,7 @@ async fn unsaved_recovery_tolerates_an_interrupted_in_place_archive_tail() {
         .unwrap()
         .set_len(index_offset)
         .unwrap();
+    pack.close().await;
     drop(pack);
 
     let reopened = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
@@ -498,6 +528,7 @@ async fn unsaved_recovery_tolerates_a_readable_but_corrupt_archive_index() {
         .write_all(&vec![0xa5; index_length as usize])
         .unwrap();
     archive.sync_data().unwrap();
+    pack.close().await;
     drop(pack);
 
     let reopened = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
@@ -529,6 +560,7 @@ async fn metadata_needs_no_separate_recovery_file() {
     .await
     .unwrap();
     assert!(!pack.dir().join("Metadata").exists());
+    pack.close().await;
     drop(pack);
 
     let recovered = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
@@ -548,6 +580,7 @@ async fn staged_file_recoverable_before_save() {
     let file_id = insert_staged_audio(&pack, content).await;
     // Drop without saving — simulates crash before or during save.
     // The staging file and DB row (path-based) are intact.
+    pack.close().await;
     drop(pack);
 
     let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
@@ -570,6 +603,7 @@ async fn all_files_survive_multi_file_save_and_reopen() {
         ids.push(insert_staged_audio(&pack, payload).await);
     }
     pack.save(|_, _| {}).await.unwrap();
+    pack.close().await;
     drop(pack);
 
     let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
@@ -670,8 +704,9 @@ async fn deleting_files_then_resaving_preserves_surviving_content() {
     let deleted_ids: Vec<u64> = deleted_indices.iter().map(|&i| ids[i]).collect();
     pack.remove_files(deleted_ids).await.unwrap();
 
-    // Second save creates a gapless replacement generation.
+    // The save appends; the compaction after it leaves no gaps.
     pack.save(|_, _| {}).await.unwrap();
+    compact(&pack).await;
     let expected_index_offset = HEADER_SIZE as u64
         + contents
             .iter()
@@ -682,8 +717,9 @@ async fn deleting_files_then_resaving_preserves_surviving_content() {
     assert_eq!(
         pack.header.read().unwrap().index_offset,
         expected_index_offset,
-        "generation saves must leave no gaps between embedded media"
+        "a compaction must leave no gaps between embedded media"
     );
+    pack.close().await;
     drop(pack);
 
     let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
@@ -724,6 +760,7 @@ async fn many_new_files_survive_sequential_first_save() {
     }
 
     pack.save(|_, _| {}).await.unwrap();
+    pack.close().await;
     drop(pack);
 
     let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();

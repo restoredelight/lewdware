@@ -31,7 +31,7 @@ fn damage(path: &Path, at: u64, bytes: &[u8]) {
 }
 
 #[tokio::test]
-async fn every_save_path_commits_a_checked_index_and_advances_seq() {
+async fn appends_and_rewrites_commit_a_checked_index_and_advance_seq() {
     let tmp = tempdir().unwrap();
     let data_dir = tempdir().unwrap();
     let path = tmp.path().join("seq.lwpack");
@@ -55,12 +55,12 @@ async fn every_save_path_commits_a_checked_index_and_advances_seq() {
     assert_eq!(committed(&path).seq, 2);
 
     pack.remove_files(vec![removed]).await.unwrap();
-    let snapshot = pack.create_save_snapshot().await.unwrap();
-    pack.save_in_place(&snapshot, Arc::new(|_, _| {}))
-        .await
-        .unwrap();
+    pack.save(|_, _| {}).await.unwrap();
+    assert_eq!(committed(&path).seq, 3);
+    // A compaction is a commit too, of the same content.
+    compact(&pack).await;
     let third = committed(&path);
-    assert_eq!((third.seq, third.id), (3, id));
+    assert_eq!((third.seq, third.id), (4, id));
     assert_eq!(*pack.header.read().unwrap(), third);
     pack.close().await;
     drop(pack);

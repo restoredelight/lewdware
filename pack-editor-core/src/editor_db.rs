@@ -442,14 +442,14 @@ pub fn reconcile_archive(connection: &mut Connection, runtime_path: &Path) -> Re
     detach_result(result, dedicated.execute("DETACH DATABASE runtime", []))
 }
 
-pub fn reset_session(connection: &mut Connection, dirty: bool) -> Result<()> {
-    let tx = connection.transaction()?;
+/// Drops undo history, and the deleted media only history kept. History doesn't outlive the
+/// editor session: this runs when the editor closes a pack, and again when it reopens one.
+pub fn drop_history(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute("DELETE FROM history_entries", [])?;
     tx.execute(
         "UPDATE history_state SET cursor = 0 WHERE singleton = 1",
         [],
     )?;
-    tx.execute("DELETE FROM save_sessions", [])?;
     tx.execute(
         "INSERT OR IGNORE INTO pending_file_deletions(path)
          SELECT l.path FROM loose_media l JOIN media m ON m.id = l.media_id
@@ -457,6 +457,13 @@ pub fn reset_session(connection: &mut Connection, dirty: bool) -> Result<()> {
         [],
     )?;
     tx.execute("DELETE FROM media WHERE deleted = TRUE", [])?;
+    Ok(())
+}
+
+pub fn reset_session(connection: &mut Connection, dirty: bool) -> Result<()> {
+    let tx = connection.transaction()?;
+    tx.execute("DELETE FROM save_sessions", [])?;
+    drop_history(&tx)?;
     if dirty {
         tx.execute(
             "UPDATE editor_state SET current_state_id = ? WHERE singleton = 1",
@@ -469,6 +476,17 @@ pub fn reset_session(connection: &mut Connection, dirty: bool) -> Result<()> {
         )?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+/// Gives a runtime index (the database embedded in a pack) a new archive generation: for a
+/// compaction, whose index is the committed one with its media moved. A working copy that
+/// still records the old generation then rebuilds its offsets from this index on open.
+pub fn set_runtime_generation(runtime: &Connection, generation: &str) -> Result<()> {
+    runtime.execute(
+        "UPDATE pack_data SET blob = ? WHERE name = ?",
+        params![generation.as_bytes(), ARCHIVE_GENERATION_KEY],
+    )?;
     Ok(())
 }
 

@@ -464,6 +464,7 @@ async fn closing_a_saved_pack_removes_staged_history_files() {
     pack.save(|_, _| {}).await.unwrap();
     let working_dir = pack.dir().to_path_buf();
     assert!(working_dir.exists());
+    pack.close().await;
     drop(pack);
     assert!(!working_dir.exists());
 }

@@ -1,4 +1,7 @@
 mod behaviour;
+mod compact;
+mod failpoints;
+mod garbage;
 mod labels;
 mod media;
 pub mod ops;
@@ -10,6 +13,7 @@ pub use working_copy::SqliteConnectionManager;
 use working_copy::WorkingCopy;
 
 pub use behaviour::{behaviour_edit_on, membership_tag_actions};
+pub use compact::{CompactWhen, Compacted};
 pub use labels::MediaUsage;
 pub use media::read_files;
 
@@ -383,6 +387,14 @@ pub struct MediaPack {
     saved: AtomicBool,
     revision: AtomicU64,
     closing: AtomicBool,
+    /// Bumped to cancel a running compaction: by a save (which shouldn't wait for one), and by
+    /// [`cancel_compaction`](Self::cancel_compaction). A compaction stops once it sees this move.
+    compaction_epoch: Arc<AtomicU64>,
+    /// A compaction renamed its file over the pack but the working copy couldn't take in the new
+    /// offsets. Saves and compactions refuse until the pack is reopened.
+    stale_offsets: AtomicBool,
+    /// What's committed and what's been cleared, for clearing garbage (`garbage.rs`).
+    garbage: std::sync::Mutex<garbage::GarbageState>,
     working_copy: Arc<WorkingCopy>,
 }
 
@@ -405,14 +417,13 @@ struct SaveSnapshot {
     _staging: tempfile::TempDir,
 }
 
-struct PreparedGeneration {
-    file: tempfile::NamedTempFile,
-    header: Header,
-}
-
-enum GenerationPersistence {
-    Durable,
-    ReplacedButNotSynced(anyhow::Error),
+/// Where a save writes its media.
+#[derive(Debug, Clone)]
+enum Destination {
+    /// The live pack, from `start` (its committed end). Media already in it stays where it is.
+    Append { start: u64 },
+    /// A fresh file: every live file is written to it, contiguously from the header.
+    Rewrite(PathBuf),
 }
 
 #[derive(Clone)]
@@ -658,12 +669,11 @@ impl FileRangeStream {
     /// The range's bytes, read a chunk at a time.
     ///
     /// The file is already positioned at `start` and is read from that point regardless of what
-    /// happens to the pack file underneath: an ordinary save writes a new generation and renames
-    /// it over the old one, which leaves this handle reading the generation the response began
-    /// with -- self-consistent, and no reason to make a save wait for a video someone is still
-    /// watching. (The in-place save fallback, which only runs when the disk is full, does rewrite
-    /// those bytes; a preview open across one can glitch, which is what the editor's "Saving pack
-    /// -- playback may pause briefly" banner is for.)
+    /// happens to the pack file underneath: a save only appends, and a compaction renames a new
+    /// file over the old one, which leaves this handle reading the file the response began with --
+    /// self-consistent, and no reason to make either wait for a video someone is still watching.
+    /// The one exception is deleted media cleared after a save, which reads back as zeros; nothing
+    /// previews media that's been deleted.
     pub fn into_stream(self) -> impl futures::Stream<Item = io::Result<Vec<u8>>> + Send {
         const CHUNK: u64 = 256 * 1024;
         let length = self.len();
@@ -767,6 +777,12 @@ impl MediaPack {
             saved: AtomicBool::new(false),
             revision: AtomicU64::new(0),
             closing: AtomicBool::new(false),
+            compaction_epoch: Arc::new(AtomicU64::new(0)),
+            stale_offsets: AtomicBool::new(false),
+            garbage: std::sync::Mutex::new(garbage::GarbageState {
+                committed: Some(garbage::RangeSet::default()),
+                ..Default::default()
+            }),
             working_copy,
         };
         pack.sweep_loose_files().await?;
@@ -846,6 +862,12 @@ impl MediaPack {
             saved: AtomicBool::new(false),
             revision: AtomicU64::new(0),
             closing: AtomicBool::new(false),
+            compaction_epoch: Arc::new(AtomicU64::new(0)),
+            stale_offsets: AtomicBool::new(false),
+            garbage: std::sync::Mutex::new(garbage::GarbageState {
+                committed: Some(garbage::RangeSet::default()),
+                ..Default::default()
+            }),
             working_copy,
             db_path,
         };
@@ -875,13 +897,15 @@ impl MediaPack {
         // Under the lock, so this is the one writer: `open_for_writing` may repair a torn header.
         let mut file = file.into_std().await;
         let opened = spawn_blocking(move || shared::pack::open_for_writing(&mut file)).await??;
-        if opened.repaired {
+        let repaired = opened.repaired;
+        if repaired {
             tracing::warn!(
                 "{}: the header was damaged and has been rebuilt from the index trailer",
                 path.display()
             );
         }
         let header = opened.header;
+        remove_abandoned_rewrites(&path);
 
         let dir = data_dir
             .join("Lewdware Pack Editor")
@@ -895,13 +919,14 @@ impl MediaPack {
         let has_working_db = has_unsaved || (reuse_working_db && fs::exists(&db_path)?);
 
         let runtime_path = dir.join("saved-index.db");
+        let never_saved = matches!(opened.index, Err(ReadError::NeverSaved));
         let db_data = match opened.index {
             Ok(index) => Some(index),
             Err(ReadError::NeverSaved) => None,
             Err(ReadError::DamagedIndex) if has_unsaved => {
-                // An interrupted in-place save can truncate or overwrite the old embedded index
-                // after its recoverable media-offset batches were committed to the working
-                // database. The UNSAVED database is authoritative in this case.
+                // Saves never write over a committed index, so this is damage from outside the
+                // editor. With a draft pending, the UNSAVED database still says what the pack
+                // holds and where, so recover from it rather than refuse the pack.
                 tracing::warn!(
                     "could not read the saved pack index; recovering from the working database"
                 );
@@ -935,7 +960,14 @@ impl MediaPack {
 
         let pool = db_pool.clone();
         let runtime = has_archive_db.then_some(runtime_path.clone());
-        let metadata = spawn_blocking(move || -> Result<_> {
+        let (metadata, committed) = spawn_blocking(move || -> Result<_> {
+            // What the committed index references, for clearing garbage. Unknown when the index
+            // was damaged, which keeps clearing off until the next commit.
+            let committed = match &runtime {
+                Some(runtime) => Some(garbage::index_file_media_ranges(runtime)?),
+                None if never_saved => Some(garbage::RangeSet::default()),
+                None => None,
+            };
             let mut conn = pool.get()?;
             conn.pragma_update(None, "journal_mode", "WAL")?;
             if !has_working_db {
@@ -965,7 +997,7 @@ impl MediaPack {
             if let Some(runtime) = runtime {
                 let _ = fs::remove_file(runtime);
             }
-            Ok(Metadata::read(&conn)?)
+            Ok((Metadata::read(&conn)?, committed))
         })
         .await??;
 
@@ -983,6 +1015,12 @@ impl MediaPack {
             saved: AtomicBool::new(!has_unsaved),
             revision: AtomicU64::new(0),
             closing: AtomicBool::new(false),
+            compaction_epoch: Arc::new(AtomicU64::new(0)),
+            stale_offsets: AtomicBool::new(false),
+            garbage: std::sync::Mutex::new(garbage::GarbageState {
+                committed,
+                ..Default::default()
+            }),
             working_copy,
             db_path,
         };
@@ -1049,6 +1087,7 @@ impl MediaPack {
                             || name.starts_with("pack-editor-import-")
                             || name.starts_with("pack-editor-save-")
                             || name.starts_with("pack-editor-save-as-")
+                            || name.starts_with("pack-editor-compact-")
                             || name.starts_with("pack-editor-restore-"))
                     {
                         fs::remove_dir_all(entry.path())?;
@@ -1096,10 +1135,33 @@ impl MediaPack {
         self.saved.load(Ordering::Relaxed)
     }
 
+    /// Stops editing the pack: cancels an idle compaction, waits for a save in progress, drops
+    /// history and clears the garbage that leaves. A [`compact`](Self::compact) with
+    /// [`CompactWhen::Closing`] can follow.
     pub async fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
+        self.cancel_compaction();
         let _save = self.save_serial.lock().await;
         let _mutations = self.saving.write().await;
+        // History goes with the editor (it's reset on the next open anyway), and so does the
+        // deleted media only it kept: what that media held in the pack is garbage now.
+        let pool = self.db_pool.clone();
+        let dropped = spawn_blocking(move || -> Result<()> {
+            let mut connection = pool.get()?;
+            let tx = connection.transaction()?;
+            editor_db::drop_history(&tx)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|result| result);
+        if let Err(error) = dropped {
+            tracing::warn!("could not drop history on close: {error:#}");
+        }
+        if self.garbage.lock().unwrap().committed_this_session {
+            self.clear_garbage().await;
+        }
         self.garbage_collection.shutdown().await;
     }
 
@@ -1327,32 +1389,125 @@ fn remove_sqlite_sidecars(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn clone_archive(source: &Path, pack_id: Uuid) -> Result<tempfile::NamedTempFile> {
-    let parent = source
+/// The prefix of a rewrite's temporary file, next to the pack it replaces. Hidden, and named
+/// after the pack so that one left behind by a crash is recognisable (and removable) as ours.
+fn rewrite_prefix(pack: &Path) -> String {
+    let name = pack
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!(".{name}.rewrite-")
+}
+
+/// The temporary file a rewrite writes the new pack into, beside `pack` so the final rename stays
+/// on one filesystem.
+fn rewrite_file(pack: &Path) -> Result<tempfile::NamedTempFile> {
+    let parent = pack
         .parent()
         .ok_or_else(|| anyhow!("pack destination has no parent directory"))?;
-    let generation = tempfile::Builder::new()
-        .prefix(&format!(".pack-editor-generation-{pack_id}-"))
+    let file = tempfile::Builder::new()
+        .prefix(&rewrite_prefix(pack))
         .tempfile_in(parent)?;
+    file.as_file()
+        .set_permissions(fs::metadata(pack)?.permissions())?;
+    Ok(file)
+}
 
-    // Reflink implementations such as macOS clonefile require the destination
-    // not to exist. Keep TempPath's delete-on-drop guard while removing the
-    // placeholder created by NamedTempFile, then reopen the resulting file.
-    let (placeholder, generation_path) = generation.into_parts();
-    drop(placeholder);
-    fs::remove_file(&generation_path)?;
-    if reflink_copy::reflink(source, &generation_path).is_err() {
-        fs::copy(source, &generation_path)?;
+/// Deletes rewrite files a crash left beside `pack`. Only called holding the pack's lock, so no
+/// rewrite of this pack is running; a failure to delete one is logged and otherwise ignored.
+fn remove_abandoned_rewrites(pack: &Path) {
+    let prefix = rewrite_prefix(pack);
+    let Some(Ok(entries)) = pack.parent().map(fs::read_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            match fs::remove_file(entry.path()) {
+                Ok(()) => {
+                    tracing::info!("removed an abandoned rewrite: {}", entry.path().display())
+                }
+                Err(error) => tracing::warn!(
+                    "could not remove an abandoned rewrite {}: {error}",
+                    entry.path().display()
+                ),
+            }
+        }
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&generation_path)?;
-    let generation = tempfile::NamedTempFile::from_parts(file, generation_path);
-    generation
-        .as_file()
-        .set_permissions(fs::metadata(source)?.permissions())?;
-    Ok(generation)
+}
+
+/// Renames `file` over `target`, replacing it even while other processes have it open (a running
+/// engine session, say), which keep reading the file they opened.
+///
+/// That's the default on Unix. On Windows, an ordinary rename (`MoveFileEx`, which `tempfile`'s
+/// `persist` uses) fails with "Access is denied" while `target` has open handles. A POSIX-semantics
+/// rename (Windows 10 1809 and later, on NTFS) doesn't, provided those handles allow
+/// `FILE_SHARE_DELETE`, which Rust's `File::open` always does. Elsewhere, and if that fails, it's
+/// the ordinary rename.
+fn replace_file(file: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let path = file.into_temp_path();
+        match posix_rename(&path, target) {
+            Ok(()) => {
+                // Gone from its old name, so there's nothing left to delete.
+                let _ = path.keep();
+                return Ok(());
+            }
+            Err(error) => {
+                tracing::debug!("POSIX-semantics rename failed, trying an ordinary one: {error}");
+                return path.persist(target).map_err(|error| error.error);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        file.persist(target)
+            .map(|_| ())
+            .map_err(|error| error.error)
+    }
+}
+
+#[cfg(windows)]
+fn posix_rename(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{
+            FileRenameInfoEx, SetFileInformationByHandle, DELETE, FILE_RENAME_INFO,
+        },
+    };
+    const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x1;
+    const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x2;
+    // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    const SHARE_ALL: u32 = 0x7;
+
+    let source = fs::OpenOptions::new()
+        .access_mode(DELETE.0)
+        .share_mode(SHARE_ALL)
+        .open(from)?;
+    let name: Vec<u16> = std::path::absolute(to)?.as_os_str().encode_wide().collect();
+    // FILE_RENAME_INFO ends in a one-element array that really holds the whole name.
+    let size = std::mem::size_of::<FILE_RENAME_INFO>() + name.len() * 2;
+    let mut buffer = vec![0u64; size.div_ceil(8)];
+    let info = buffer.as_mut_ptr() as *mut FILE_RENAME_INFO;
+    unsafe {
+        (*info).Anonymous.Flags =
+            FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+        (*info).RootDirectory = HANDLE::default();
+        (*info).FileNameLength = (name.len() * 2) as u32;
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            std::ptr::addr_of_mut!((*info).FileName) as *mut u16,
+            name.len(),
+        );
+        SetFileInformationByHandle(
+            HANDLE(source.as_raw_handle()),
+            FileRenameInfoEx,
+            info as *const _,
+            size as u32,
+        )
+    }
+    .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))
 }
 
 fn sync_parent_directory(path: &Path) -> io::Result<()> {
@@ -1364,23 +1519,6 @@ fn sync_parent_directory(path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
-}
-
-fn is_storage_full(error: &anyhow::Error) -> bool {
-    // ENOSPC is out of space and EDQUOT is over quota -- the same thing as far as a save is
-    // concerned. 112 is Windows' ERROR_DISK_FULL, which `raw_os_error` reports directly and
-    // libc has no name for. EDQUOT exists only on Unix, so it cannot be named unconditionally.
-    #[cfg(unix)]
-    const FULL: &[i32] = &[libc::ENOSPC, libc::EDQUOT, 112];
-    #[cfg(not(unix))]
-    const FULL: &[i32] = &[libc::ENOSPC, 112];
-
-    error.chain().any(|cause| {
-        cause
-            .downcast_ref::<io::Error>()
-            .and_then(io::Error::raw_os_error)
-            .is_some_and(|code| FULL.contains(&code))
-    })
 }
 
 /// Produces the next name to try after `name` collided with an existing file: appends

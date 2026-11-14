@@ -1419,6 +1419,7 @@ async fn content_and_experience_behaviour_survives_save_and_reopen() {
         .unwrap();
     assert!(!pack.is_saved().await);
     pack.save(|_, _| {}).await.unwrap();
+    pack.close().await;
     drop(pack);
 
     // The whole round trip: the editor's tables out through `export_runtime` into the
