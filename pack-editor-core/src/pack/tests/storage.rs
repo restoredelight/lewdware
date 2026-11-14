@@ -435,7 +435,7 @@ async fn a_reader_keeps_its_view_through_appends_and_a_compaction() {
     scenario.pack.close().await;
 }
 
-/// Saves only ever append, however much garbage piles up. Shedding it is compaction's job, which
+/// Saves never move media, however much garbage piles up. Shedding it is compaction's job, which
 /// an idle editor only does once there's enough of it.
 #[tokio::test]
 async fn saves_append_and_idle_compaction_waits_for_enough_garbage() {
@@ -478,7 +478,9 @@ async fn saves_append_and_idle_compaction_waits_for_enough_garbage() {
         first[&ids[2]],
         "appended: nothing moved"
     );
-    assert!(header.index_offset > HEADER_SIZE as u64 + 4 * SIZE as u64);
+    // Where the first index was, straight after the media: the second is still in force until
+    // this one's header, so it went before it.
+    assert_eq!(header.index_offset, HEADER_SIZE as u64 + 4 * SIZE as u64);
 
     assert_eq!(
         pack.compact(CompactWhen::Idle, |_, _| {}).await.unwrap(),

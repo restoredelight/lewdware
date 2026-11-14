@@ -22,6 +22,9 @@ pub(crate) enum Step {
     HeaderTorn,
     /// The new header is written and synced. For a compaction this is still in the temporary file.
     HeaderWritten,
+    /// A commit that put its index in the space before the previous one has cut the file off
+    /// after its trailer.
+    CutOff,
     /// A compaction's file has been renamed over the pack, before the working copy has caught up.
     Renamed,
 }

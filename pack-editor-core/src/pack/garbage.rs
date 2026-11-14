@@ -12,10 +12,13 @@
 //!   into the pack, so committed or not), and deleted media that undo can bring back. Close drops history (and the deleted media only it kept) first,
 //!   so what that media held is cleared then.
 //!
-//! Between compactions, garbage only grows: appends go at the end of the last append, past all of
-//! it, and nothing that becomes garbage is referenced again (deleted media that leaves the working copy
-//! can't come back). So clearing tracks what it has already cleared, and each pass only touches
-//! what's new. A compaction starts a new file, and the tracking with it.
+//! Between compactions, garbage mostly grows: appends go at the end of the last append, past all
+//! of it, and nothing that becomes garbage is referenced again (deleted media that leaves the
+//! working copy can't come back). So clearing tracks what it has already cleared, and each pass
+//! only touches what's new. A compaction starts a new file, and the tracking with it. The one
+//! exception is a commit whose index goes in the space before the previous one: it writes over
+//! garbage and cuts the file off, so it forgets what was cleared from there on
+//! ([`MediaPack::forget_cleared_from`]).
 
 use std::{fs::File, io};
 
@@ -102,9 +105,8 @@ pub(super) struct GarbageState {
 /// The media ranges in a runtime index (the database embedded in a pack): each file's bytes and
 /// the thumbnail stored after them.
 pub(super) fn index_media_ranges(runtime: &rusqlite::Connection) -> Result<RangeSet> {
-    let mut statement = runtime.prepare(
-        "SELECT \"offset\", length + COALESCE(thumbnail_length, 0) FROM media",
-    )?;
+    let mut statement =
+        runtime.prepare("SELECT \"offset\", length + COALESCE(thumbnail_length, 0) FROM media")?;
     let ranges = statement
         .query_map([], |row| {
             let offset: u64 = row.get(0)?;
@@ -124,9 +126,8 @@ pub(super) fn index_file_media_ranges(path: &Path) -> Result<RangeSet> {
 
 /// The ranges the working copy's `pack_media` points at, thumbnails included.
 pub(super) fn working_media_ranges(connection: &rusqlite::Connection) -> Result<RangeSet> {
-    let mut statement = connection.prepare(
-        "SELECT \"offset\", length + COALESCE(thumbnail_length, 0) FROM pack_media",
-    )?;
+    let mut statement = connection
+        .prepare("SELECT \"offset\", length + COALESCE(thumbnail_length, 0) FROM pack_media")?;
     let ranges = statement
         .query_map([], |row| {
             let offset: u64 = row.get(0)?;
@@ -475,6 +476,40 @@ impl MediaPack {
             );
         }
         Ok(result?)
+    }
+
+    /// Where a commit's index of `length` bytes can go before the previous index (see
+    /// [`save::reuse_offset`]), or `None` to append it at the tail. Only when nothing has been
+    /// appended since the previous commit, so that a torn header still finds that commit's
+    /// trailer at the end of the file, and only when what's committed is known. The caller holds
+    /// the append lock, so no import can add a range meanwhile.
+    pub(super) async fn reusable_offset(
+        &self,
+        previous: &Header,
+        tail: u64,
+        length: u64,
+        index_ranges: &RangeSet,
+    ) -> Result<Option<u64>> {
+        if previous.is_default() || tail != save::committed_end(previous) {
+            return Ok(None);
+        }
+        let Some(committed) = self.garbage.lock().unwrap().committed.clone() else {
+            return Ok(None);
+        };
+        let pool = self.db_pool.clone();
+        let working = spawn_blocking(move || working_media_ranges(&*pool.get()?)).await??;
+        let needed = committed.union(&working).union(index_ranges);
+        Ok(save::reuse_offset(previous, &needed, length))
+    }
+
+    /// Before a commit writes over garbage from `offset` on: none of it can be taken for cleared
+    /// any more. Clearing it again later is cheap: a hole is punched again, and zeros that are
+    /// already there are only read.
+    pub(super) fn forget_cleared_from(&self, offset: u64) {
+        let mut state = self.garbage.lock().unwrap();
+        state.cleared = state
+            .cleared
+            .subtract(&RangeSet::from_ranges([(offset, u64::MAX)]));
     }
 
     /// After media is appended to the pack: there's something for close to clear if it's let go.

@@ -127,7 +127,11 @@ async fn an_import_puts_its_thumbnail_after_its_bytes_and_the_index_only_its_len
         p_end + (Q.len() + Q_THUMB.len()) as u64,
         "the next import goes after the thumbnail"
     );
-    assert_eq!(read_back(&pack, p).await, P, "the media's bytes are just its own");
+    assert_eq!(
+        read_back(&pack, p).await,
+        P,
+        "the media's bytes are just its own"
+    );
     assert_eq!(read_back(&pack, q).await, Q);
     assert_eq!(
         read_thumbnails(&pack, &[q, p]),
@@ -186,7 +190,11 @@ async fn a_compaction_moves_thumbnails_with_their_media() {
     let extent = (Q.len() + Q_THUMB.len()) as u64;
     assert_eq!(
         committed_layout(&fixture.path)[&fixture.q],
-        (HEADER_SIZE as u64, Q.len() as u64, Some(Q_THUMB.len() as u64))
+        (
+            HEADER_SIZE as u64,
+            Q.len() as u64,
+            Some(Q_THUMB.len() as u64)
+        )
     );
     assert_eq!(header.index_offset, HEADER_SIZE as u64 + extent);
     assert_eq!(
@@ -194,7 +202,10 @@ async fn a_compaction_moves_thumbnails_with_their_media() {
         header.index_end(),
         "nothing else is left"
     );
-    assert_eq!(header.index_end(), header.index_offset + header.index_length + TRAILER_SIZE as u64);
+    assert_eq!(
+        header.index_end(),
+        header.index_offset + header.index_length + TRAILER_SIZE as u64
+    );
     assert_eq!(read_back(&fixture.pack, fixture.q).await, Q);
     assert_eq!(
         read_thumbnails(&fixture.pack, &[fixture.p, fixture.q]),
@@ -283,7 +294,11 @@ async fn save_as_copies_thumbnails_with_their_media() {
         .expect("a new pack");
     assert_eq!(
         committed_layout(&copy)[&fixture.q],
-        (HEADER_SIZE as u64, Q.len() as u64, Some(Q_THUMB.len() as u64))
+        (
+            HEADER_SIZE as u64,
+            Q.len() as u64,
+            Some(Q_THUMB.len() as u64)
+        )
     );
     assert_eq!(
         read_thumbnails(&saved, &[fixture.q]),

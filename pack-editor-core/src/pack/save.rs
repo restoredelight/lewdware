@@ -2,10 +2,11 @@
 //! (`design/pack-storage.md`).
 //!
 //! Media is already in the pack by the time a save runs: imports append each file as soon as
-//! it's encoded (`media.rs`). A save only **appends an index** at the end of the last append,
-//! then the header that commits it. Nothing committed is moved or written over, so a crash at
-//! any point leaves either the old pack or the new one, and a running session's offsets stay
-//! valid. The garbage that leaves behind is cleared after each save (`garbage.rs`) and dropped by
+//! it's encoded (`media.rs`). A save only writes **an index**, then the header that commits it:
+//! at the end of the last append, or, when nothing has been appended since the last commit, in
+//! the space the index before that one left (see [`reuse_offset`]). Nothing committed is moved
+//! or written over, so a crash at any point leaves either the old pack or the new one, and a
+//! running session's offsets stay valid. The garbage that leaves behind is cleared after each save (`garbage.rs`) and dropped by
 //! compaction (`compact.rs`), which is never part of a save.
 
 use super::view::copy_range_forward;
@@ -28,6 +29,7 @@ use rusqlite::{params, TransactionBehavior};
 use shared::pack::{check_index, Header, Metadata, Trailer, HEADER_SIZE, TRAILER_SIZE};
 
 use super::failpoints::{self, Step};
+use super::garbage::RangeSet;
 use tokio::{
     fs::{File, OpenOptions},
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
@@ -133,19 +135,55 @@ impl MediaPack {
         self.mark_saved_if_unchanged(pinned.revision)
     }
 
-    /// Commits `index` at the tail of [`file`](Self::file), one `seq` after the header in memory,
-    /// and makes the result the header in memory. Under the append lock, so nothing is appended
+    /// Commits `index` (whose media is `index_ranges`), one `seq` after the header in memory, and
+    /// makes the result the header in memory. Under the append lock, so nothing is appended
     /// between the index and its header, which is what lets a torn header be rebuilt from the
     /// trailer at the end of the file.
     ///
+    /// The index goes in the space before the current index when it fits there and nothing has
+    /// been appended since ([`reuse_offset`]), and the file is cut off after it once its header
+    /// is durable. Otherwise it goes at the tail.
+    ///
     /// If it fails, the file is cut off at the tail before the lock goes, so an import can't
     /// append over an index whose header may have landed (see [`resync`](Self::resync)).
-    pub(super) async fn commit_at_tail(&self, index: &[u8]) -> Result<Header> {
+    pub(super) async fn commit_at_tail(
+        &self,
+        index: &[u8],
+        index_ranges: &RangeSet,
+    ) -> Result<Header> {
         let mut tail = self.tail.lock().await;
         let previous = self.header.read().unwrap().clone();
+        let reused = self
+            .reusable_offset(&previous, *tail, index.len() as u64, index_ranges)
+            .await?;
+        if let Some(offset) = reused {
+            // What was cleared from here on is about to hold this index, or be cut off and
+            // appended to again, so it's no longer known to be clear.
+            self.forget_cleared_from(offset);
+        }
         let result = async {
             let mut file = OpenOptions::new().write(true).open(&self.file).await?;
-            commit_index(&mut file, &previous, *tail, index, &self.file).await
+            match reused {
+                None => commit_index(&mut file, &previous, *tail, index, &self.file, true).await,
+                Some(offset) => {
+                    // A torn header is repaired from the trailer at the end of the file, which
+                    // has to be the previous commit's. A crash before an earlier cut can have
+                    // left an older index past it.
+                    let end = committed_end(&previous);
+                    if file.metadata().await?.len() > end {
+                        file.set_len(end).await?;
+                        file.sync_all().await?;
+                    }
+                    let committed =
+                        commit_index(&mut file, &previous, offset, index, &self.file, false)
+                            .await?;
+                    // The previous index is garbage now. Unsynced: if a crash undoes this, the
+                    // next commit cuts it off (above) or writes over it.
+                    file.set_len(committed.index_end()).await?;
+                    failpoints::hit(&self.file, Step::CutOff)?;
+                    Ok(committed)
+                }
+            }
         }
         .await;
         match result {
@@ -155,7 +193,7 @@ impl MediaPack {
                 Ok(committed)
             }
             Err(error) => {
-                if let Err(resync) = self.resync(&mut tail).await {
+                if let Err(resync) = self.resync(&mut tail, reused.is_some()).await {
                     tracing::error!(
                         "could not re-read the pack header after a failed commit: {resync:#}"
                     );
@@ -190,7 +228,7 @@ impl MediaPack {
         .await??;
         let tail_started = Instant::now();
         let index = tokio::fs::read(&runtime_path).await?;
-        self.commit_at_tail(&index).await?;
+        self.commit_at_tail(&index, &ranges).await?;
         log_save_phase("commit_index_and_header", tail_started);
 
         self.note_committed(Some(ranges), false);
@@ -205,7 +243,11 @@ impl MediaPack {
     /// as garbage after the tail. One during or after the header write may have committed: then
     /// the committed end is past the tail, and becomes the tail. Media appended before the
     /// commit, committed or not, lies before the tail and is left alone.
-    async fn resync(&self, tail: &mut u64) -> Result<()> {
+    ///
+    /// `reused`: the commit put its index before the previous one. If it landed, nothing past
+    /// its trailer is needed (that's what let it go there), so that's the new tail. If not, the
+    /// previous index is still at the end of the file, untouched.
+    async fn resync(&self, tail: &mut u64, reused: bool) -> Result<()> {
         let file = self.file.clone();
         let opened = spawn_blocking(move || -> Result<_> {
             let mut file = fs::OpenOptions::new().read(true).write(true).open(&file)?;
@@ -227,7 +269,11 @@ impl MediaPack {
             *header = opened.header.clone();
             landed
         };
-        *tail = (*tail).max(committed_end(&opened.header));
+        *tail = if landed && reused {
+            committed_end(&opened.header)
+        } else {
+            (*tail).max(committed_end(&opened.header))
+        };
         let (file, cut_at) = (self.file.clone(), *tail);
         spawn_blocking(move || -> io::Result<()> {
             let file = fs::OpenOptions::new().write(true).open(&file)?;
@@ -413,7 +459,7 @@ impl MediaPack {
         })
         .await??;
         let index = tokio::fs::read(&runtime_path).await?;
-        self.commit_at_tail(&index).await?;
+        self.commit_at_tail(&index, &ranges).await?;
         self.note_committed(Some(ranges), false);
         // Media the draft imported and then let go of would otherwise leave with the pack.
         self.clear_garbage().await;
@@ -506,7 +552,7 @@ impl MediaPack {
 
             let index = tokio::fs::read(&runtime_path).await?;
             let previous = self.header.read().unwrap().make_clone();
-            commit_index(&mut file, &previous, offset, &index, path).await?;
+            commit_index(&mut file, &previous, offset, &index, path, true).await?;
             self.mark_saved().await?;
         }
 
@@ -594,8 +640,9 @@ fn move_file(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// Commits `index` at `offset`, one `seq` after `previous`, and returns the new header: writes the
-/// index and its trailer, cuts the file off after them, syncs, then writes the header and syncs
-/// again. Until that header write lands, the file still commits whatever it did before, and the
+/// index and its trailer, cuts the file off after them (if `cut`: not when the index goes before
+/// the previous one, which has to stay until this header lands), syncs, then writes the header
+/// and syncs again. Until that header write lands, the file still commits whatever it did before, and the
 /// trailer is what lets a writer repair the header if the write tears
 /// (`design/pack-storage.md`, "The model"). `pack` names the pack this is for, for failpoints.
 pub(super) async fn commit_index(
@@ -604,13 +651,16 @@ pub(super) async fn commit_index(
     offset: u64,
     index: &[u8],
     pack: &Path,
+    cut: bool,
 ) -> Result<Header> {
     let header = previous.next(offset, index.len() as u64);
     file.seek(SeekFrom::Start(header.index_offset)).await?;
     file.write_all(index).await?;
     file.write_all(&header.trailer(index).to_buf()).await?;
     file.flush().await?;
-    file.set_len(header.index_end()).await?;
+    if cut {
+        file.set_len(header.index_end()).await?;
+    }
     failpoints::hit(pack, Step::IndexWritten)?;
     file.sync_data().await?;
     failpoints::hit(pack, Step::IndexSynced)?;
@@ -627,6 +677,28 @@ pub(super) async fn commit_index(
     file.sync_data().await?;
     failpoints::hit(pack, Step::HeaderWritten)?;
     Ok(header)
+}
+
+/// Where a commit's index can go in the space before the previous index, `previous`
+/// (`design/pack-storage.md`, "Reusing the previous index's space"): straight after the last
+/// `needed` byte before it, if `length` bytes of index and its trailer fit before it starts.
+/// `None` if they don't, or if anything needed overlaps the previous index.
+///
+/// That space only holds garbage: the index before, deleted media nothing can bring back.
+/// Writing there follows the same rule as appending: never over what a committed header
+/// references.
+pub(super) fn reuse_offset(previous: &Header, needed: &RangeSet, length: u64) -> Option<u64> {
+    let mut start = HEADER_SIZE as u64;
+    for &(range_start, range_end) in needed.ranges() {
+        if range_start >= previous.index_offset {
+            break;
+        }
+        if range_end > previous.index_offset {
+            return None;
+        }
+        start = start.max(range_end);
+    }
+    (start + length + TRAILER_SIZE as u64 <= previous.index_offset).then_some(start)
 }
 
 /// Where the next append goes: straight after the committed index's trailer, or after the header

@@ -403,7 +403,14 @@ fn read_checked_index(
     }
     let mut block = vec![0u8; header.index_length as usize + TRAILER_SIZE];
     file.seek(SeekFrom::Start(header.index_offset))?;
-    file.read_exact(&mut block)?;
+    // The file can get shorter after `file_len` was read: a commit that puts its index before
+    // the previous one cuts the file off after it. To a reader of the older header, that's an
+    // index that's gone, like one that's been cleared.
+    file.read_exact(&mut block)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::UnexpectedEof => ReadError::DamagedIndex,
+            _ => error.into(),
+        })?;
     check_index(header, &block)?;
     block.truncate(header.index_length as usize);
     Ok(block)
@@ -425,8 +432,9 @@ fn read_header(file: &mut (impl Read + Seek)) -> Result<Header, ReadError> {
 /// A damaged header is an error here, not something to repair: only a writer may do that.
 ///
 /// An index that fails its check is retried once if the header has changed in the meantime: the
-/// editor clears the previous index as soon as the next commit is durable, so a reader that read
-/// the old header just before that sees the old index's bytes go to zeros.
+/// editor clears the previous index as soon as the next commit is durable, and may write the
+/// next index over it or cut it off, so a reader that read the old header just before that sees
+/// the old index's bytes go to zeros, change, or go.
 pub fn read_index(mut file: impl Read + Seek) -> Result<(Header, Vec<u8>), ReadError> {
     let header = read_header(&mut file)?;
     let file_len = file.seek(SeekFrom::End(0))?;
@@ -624,7 +632,7 @@ mod tests {
             id: Uuid::from_bytes([9; 16]),
         };
         let buf = header.to_buf();
-        assert_eq!(&buf[0..8], b"LWPACK\x02\0");
+        assert_eq!(&buf[0..8], b"LWPACK\x03\0");
         assert_eq!(u64_at(&buf, 8), 0x0102);
         assert_eq!(u64_at(&buf, 16), 0x0304);
         assert_eq!(u64_at(&buf, 24), 0x0506);

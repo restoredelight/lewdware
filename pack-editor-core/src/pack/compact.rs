@@ -268,7 +268,8 @@ impl MediaPack {
         })
         .await??;
         let mut out = File::from_std(fs::OpenOptions::new().write(true).open(file.path())?);
-        let new_header = commit_index(&mut out, &header, index_offset, &index_bytes, &pack).await?;
+        let new_header =
+            commit_index(&mut out, &header, index_offset, &index_bytes, &pack, true).await?;
         drop(out);
         if cancelled() {
             return Ok(Compacted::Cancelled);
@@ -334,11 +335,10 @@ fn uncommitted_ranges(
     connection: &rusqlite::Connection,
     committed: &HashSet<u64>,
 ) -> Result<Vec<(u64, u64)>> {
-    let mut statement = connection
-        .prepare(
-            "SELECT DISTINCT \"offset\", length + COALESCE(thumbnail_length, 0) FROM pack_media
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT \"offset\", length + COALESCE(thumbnail_length, 0) FROM pack_media
              ORDER BY \"offset\"",
-        )?;
+    )?;
     let rows = statement
         .query_map([], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -365,11 +365,10 @@ fn read_committed_index(pack: &Path, dir: &Path, header: &Header) -> Result<Comm
     let media = {
         let connection =
             rusqlite::Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let mut statement =
-            connection.prepare(
-                "SELECT id, \"offset\", length + COALESCE(thumbnail_length, 0) FROM media
+        let mut statement = connection.prepare(
+            "SELECT id, \"offset\", length + COALESCE(thumbnail_length, 0) FROM media
                  ORDER BY \"offset\"",
-            )?;
+        )?;
         let media = statement
             .query_map([], |row| {
                 Ok(Committed {
