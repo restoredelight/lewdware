@@ -1,8 +1,6 @@
 //! `crate::session::Session`: that what it reports as changed is what changed, and that its media
 //! index keeps up.
 
-use std::sync::Arc;
-
 use rusqlite::Transaction;
 use shared::behaviour::editor as behaviour_editor;
 
@@ -17,7 +15,7 @@ async fn session_with_files(count: usize) -> (tempfile::TempDir, Session, Vec<u6
     for n in 0..count {
         ids.push(insert_staged_audio(&pack, format!("file {n}").as_bytes()).await);
     }
-    let session = tokio::task::spawn_blocking(move || Session::open(Arc::new(pack)))
+    let session = tokio::task::spawn_blocking(move || Session::open(pack))
         .await
         .unwrap()
         .unwrap();

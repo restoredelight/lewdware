@@ -2,8 +2,6 @@
 //! slots. Each is one undo entry, reports the scope it changed, and keeps the media index in step
 //! when a slot takes a file with it.
 
-use std::sync::Arc;
-
 use shared::behaviour::editor as behaviour_editor;
 use shared::behaviour::MediaSlot;
 
@@ -21,7 +19,7 @@ async fn session_with_files(count: usize) -> (tempfile::TempDir, Session, Vec<u6
     for n in 0..count {
         ids.push(insert_staged_audio(&pack, format!("content file {n}").as_bytes()).await);
     }
-    let session = tokio::task::spawn_blocking(move || Session::open(Arc::new(pack)))
+    let session = tokio::task::spawn_blocking(move || Session::open(pack))
         .await
         .unwrap()
         .unwrap();
@@ -311,7 +309,6 @@ async fn a_slot_filled_by_an_import_reaches_the_session() {
     let pack = session.pack().clone();
     // What `encode::process_file_into_slot` does, on its own connection.
     pack.fill_media_slot(MediaSlot::Wallpaper, ids[0], true)
-        .await
         .unwrap();
 
     let applied = session.slot_filled_by_import(&[ids[0]]).unwrap();

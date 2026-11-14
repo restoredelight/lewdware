@@ -18,15 +18,105 @@ mod view;
 mod working_copy;
 
 use rusqlite::params;
-use shared::behaviour::Behaviour;
+use shared::behaviour::{Behaviour, MediaSlot};
 
+use super::behaviour::{fill_media_slot_tx, slot_label, write_behaviour};
 use super::*;
+use crate::history;
+use crate::pack::ops::lifecycle::MetadataField;
+use crate::session::Session;
 use rusqlite::TransactionBehavior;
 
-pub(super) async fn new_test_pack(pack_path: &Path, data_dir: &Path, name: &str) -> MediaPack {
-    MediaPack::new(pack_path.to_path_buf(), data_dir, name)
-        .await
-        .unwrap()
+pub(super) async fn new_test_pack(pack_path: &Path, data_dir: &Path, name: &str) -> Arc<MediaPack> {
+    Arc::new(
+        MediaPack::new(pack_path.to_path_buf(), data_dir, name)
+            .await
+            .unwrap(),
+    )
+}
+
+/// Edits a test pack the way the editor does, through a [`Session`], plus the few fixtures no
+/// author action covers.
+pub(super) trait Edit {
+    /// A session over the pack, for the next edit or several. It holds one of the pack's pooled
+    /// connections until it's dropped.
+    fn session(&self) -> Session;
+
+    /// Points `slot` at `media`, marked as scenery first if `new_to_pack`, in one undo entry:
+    /// what importing a file into a slot does (`encode::process_file_into_slot`), without the
+    /// import. With `new_to_pack: false` it's [`Session::set_media_slot`].
+    fn fill_media_slot(
+        &self,
+        slot: MediaSlot,
+        media: u64,
+        new_to_pack: bool,
+    ) -> Result<Option<u64>>;
+
+    /// Writes a named blob into `pack_data`, in one undo entry.
+    fn set_pack_data(&self, name: &str, blob: Vec<u8>) -> Result<()>;
+
+    /// Replaces the whole behaviour document in one undo entry.
+    fn replace_behaviour(&self, behaviour: Behaviour, label: String) -> Result<()>;
+
+    /// Sets every metadata field at once, in one undo entry.
+    fn set_metadata(&self, metadata: &Metadata) -> Result<()>;
+}
+
+impl Edit for Arc<MediaPack> {
+    fn session(&self) -> Session {
+        Session::open(self.clone()).unwrap()
+    }
+
+    fn fill_media_slot(
+        &self,
+        slot: MediaSlot,
+        media: u64,
+        new_to_pack: bool,
+    ) -> Result<Option<u64>> {
+        let applied = self.session().write_for_tests(|connection| {
+            history::record_with_media_refs(connection, slot_label(&slot), 0, |tx| {
+                let deleted = fill_media_slot_tx(tx, &slot, media, new_to_pack)?;
+                let refs = [Some(media), deleted].into_iter().flatten().collect();
+                Ok((deleted, refs))
+            })
+            .map(|(deleted, _)| deleted)
+        })?;
+        Ok(applied.value)
+    }
+
+    fn set_pack_data(&self, name: &str, blob: Vec<u8>) -> Result<()> {
+        let label = format!("Edit pack data \"{name}\"");
+        self.session().write_for_tests(|connection| {
+            history::record(connection, &label, 0, &[], |tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO pack_data (name, blob) VALUES (?, ?)",
+                    params![name, blob],
+                )?;
+                Ok(())
+            })
+        })?;
+        Ok(())
+    }
+
+    fn replace_behaviour(&self, behaviour: Behaviour, label: String) -> Result<()> {
+        self.session().write_for_tests(|connection| {
+            history::record(connection, &label, 0, &[], |tx| {
+                write_behaviour(tx, &behaviour)
+            })
+        })?;
+        Ok(())
+    }
+
+    fn set_metadata(&self, metadata: &Metadata) -> Result<()> {
+        self.session().write_for_tests(|connection| {
+            history::record(connection, "Edit pack metadata", 0, &[], |tx| {
+                metadata.update(tx)?;
+                Ok(())
+            })
+        })?;
+        *self.metadata.write().unwrap() = metadata.clone();
+        Ok(())
+    }
 }
 
 /// What a reader sees: each media id in the committed index, with the bytes at its offset.

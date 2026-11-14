@@ -20,7 +20,7 @@ const SEQUENCE: &[u8] =
 
 async fn open_session(dir: &tempfile::TempDir) -> Session {
     let pack = new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await;
-    tokio::task::spawn_blocking(move || Session::open(Arc::new(pack)))
+    tokio::task::spawn_blocking(move || Session::open(pack))
         .await
         .unwrap()
         .unwrap()
@@ -246,7 +246,6 @@ async fn a_batch_reports_skips_and_failures_and_always_finishes() {
     let dir = tempfile::tempdir().unwrap();
     let pack = new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await;
     insert_staged_audio(&pack, b"already here").await;
-    let pack = Arc::new(pack);
     let imports = Imports::new(pack.clone());
 
     // A copy of a file the pack has (skipped without encoding), and a path that's gone.
@@ -294,7 +293,7 @@ async fn a_batch_reports_skips_and_failures_and_always_finishes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_closed_importer_imports_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let pack = Arc::new(new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await);
+    let pack = new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await;
     let imports = Imports::new(pack.clone());
     imports.close().await;
 
@@ -318,7 +317,7 @@ async fn a_closed_importer_imports_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn stopping_waits_for_a_running_batch() {
     let dir = tempfile::tempdir().unwrap();
-    let pack = Arc::new(new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await);
+    let pack = new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await;
     let imports = Imports::new(pack);
     let held = imports.exclusive().await;
     let stop = tokio::spawn(imports.stop());

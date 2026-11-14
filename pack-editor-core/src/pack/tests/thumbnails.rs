@@ -64,11 +64,11 @@ fn contains(path: &Path, needle: &[u8]) -> bool {
 }
 
 /// The fixture's open pack, until it's released.
-struct Pack(Option<MediaPack>);
+struct Pack(Option<Arc<MediaPack>>);
 
 impl std::ops::Deref for Pack {
-    type Target = MediaPack;
-    fn deref(&self) -> &MediaPack {
+    type Target = Arc<MediaPack>;
+    fn deref(&self) -> &Arc<MediaPack> {
         self.0.as_ref().expect("the pack was released")
     }
 }
@@ -166,9 +166,11 @@ async fn a_fresh_working_copy_reads_thumbnails_from_the_pack() {
     fixture.pack.close().await;
     fixture.release();
     let elsewhere = tempdir().unwrap();
-    let reopened = MediaPack::open(fixture.path.clone(), elsewhere.path())
-        .await
-        .unwrap();
+    let reopened = Arc::new(
+        MediaPack::open(fixture.path.clone(), elsewhere.path())
+            .await
+            .unwrap(),
+    );
     assert_eq!(
         read_thumbnails(&reopened, &[fixture.p, fixture.q]),
         vec![(fixture.p, P_THUMB.to_vec()), (fixture.q, Q_THUMB.to_vec())]
@@ -181,7 +183,7 @@ async fn a_fresh_working_copy_reads_thumbnails_from_the_pack() {
 #[tokio::test]
 async fn a_compaction_moves_thumbnails_with_their_media() {
     let fixture = Fixture::new().await;
-    fixture.pack.remove_files(vec![fixture.p]).await.unwrap();
+    fixture.pack.session().remove_files(&[fixture.p]).unwrap();
     drop_history(&fixture.pack).await;
     fixture.pack.save().await.unwrap();
     compact(&fixture.pack).await;
@@ -219,7 +221,7 @@ async fn a_compaction_moves_thumbnails_with_their_media() {
 #[tokio::test]
 async fn a_compaction_carries_an_unsaved_imports_thumbnail() {
     let fixture = Fixture::new().await;
-    fixture.pack.remove_files(vec![fixture.p]).await.unwrap();
+    fixture.pack.session().remove_files(&[fixture.p]).unwrap();
     drop_history(&fixture.pack).await;
     fixture.pack.save().await.unwrap();
     let r_thumb = vec![0x9c; 900];
@@ -242,7 +244,7 @@ async fn a_compaction_carries_an_unsaved_imports_thumbnail() {
 #[tokio::test]
 async fn clearing_takes_a_deleted_files_thumbnail_and_leaves_live_ones() {
     let mut fixture = Fixture::new().await;
-    fixture.pack.remove_files(vec![fixture.p]).await.unwrap();
+    fixture.pack.session().remove_files(&[fixture.p]).unwrap();
     fixture.pack.save().await.unwrap();
     assert!(
         contains(&fixture.path, P_THUMB),
@@ -254,9 +256,11 @@ async fn clearing_takes_a_deleted_files_thumbnail_and_leaves_live_ones() {
     assert!(!contains(&fixture.path, &P[..64]));
     assert!(contains(&fixture.path, Q_THUMB));
 
-    let reopened = MediaPack::open(fixture.path.clone(), fixture.data.path())
-        .await
-        .unwrap();
+    let reopened = Arc::new(
+        MediaPack::open(fixture.path.clone(), fixture.data.path())
+            .await
+            .unwrap(),
+    );
     assert_eq!(
         read_thumbnails(&reopened, &[fixture.q]),
         vec![(fixture.q, Q_THUMB.to_vec())]
@@ -268,9 +272,9 @@ async fn clearing_takes_a_deleted_files_thumbnail_and_leaves_live_ones() {
 #[tokio::test]
 async fn undoing_a_deletion_brings_its_thumbnail_back() {
     let fixture = Fixture::new().await;
-    fixture.pack.remove_files(vec![fixture.p]).await.unwrap();
+    fixture.pack.session().remove_files(&[fixture.p]).unwrap();
     fixture.pack.save().await.unwrap();
-    fixture.pack.undo().await.unwrap();
+    fixture.pack.session().undo().unwrap();
     fixture.pack.save().await.unwrap();
     assert_eq!(
         committed_layout(&fixture.path)[&fixture.p].2,
@@ -284,7 +288,7 @@ async fn undoing_a_deletion_brings_its_thumbnail_back() {
 #[tokio::test]
 async fn save_as_copies_thumbnails_with_their_media() {
     let fixture = Fixture::new().await;
-    fixture.pack.remove_files(vec![fixture.p]).await.unwrap();
+    fixture.pack.session().remove_files(&[fixture.p]).unwrap();
     let copy = fixture._tmp.path().join("copy.lwpack");
     let saved = fixture
         .pack

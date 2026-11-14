@@ -2,7 +2,6 @@
 //! model in `session::library` (filters, selection, grid movement, label summaries).
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use rusqlite::Transaction;
 use shared::behaviour::editor as behaviour_editor;
@@ -43,7 +42,7 @@ async fn session_with(files: &[(&str, &str)]) -> (tempfile::TempDir, Session, Ve
             .unwrap();
         ids.push(id);
     }
-    let session = tokio::task::spawn_blocking(move || Session::open(Arc::new(pack)))
+    let session = tokio::task::spawn_blocking(move || Session::open(pack))
         .await
         .unwrap()
         .unwrap();

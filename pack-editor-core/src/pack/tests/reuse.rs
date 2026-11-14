@@ -65,7 +65,7 @@ struct Scenario {
     _tmp: TempDir,
     data: TempDir,
     path: PathBuf,
-    pack: MediaPack,
+    pack: Arc<MediaPack>,
     a: u64,
     b: u64,
 }
@@ -80,14 +80,14 @@ impl Scenario {
         let b = insert_staged_audio(&pack, B).await;
         pack.save().await.unwrap();
         assert_eq!(pack.header.read().unwrap().index_offset, MEDIA_END);
-        pack.set_metadata_name("Two".into(), "Rename".into())
-            .await
+        pack.session()
+            .set_metadata(MetadataField::Name("Two".into()))
             .unwrap();
         pack.save().await.unwrap();
         let header = pack.header.read().unwrap().clone();
         assert!(header.index_offset > MEDIA_END, "the second commit appends");
-        pack.set_metadata_name("Three".into(), "Rename".into())
-            .await
+        pack.session()
+            .set_metadata(MetadataField::Name("Three".into()))
             .unwrap();
         Self {
             _tmp: tmp,
@@ -118,7 +118,7 @@ async fn commits_without_media_alternate_between_two_places_and_the_file_stops_g
     let mut places = Vec::new();
     let mut lengths = Vec::new();
     for round in 0..6 {
-        pack.set_pack_data("edit", vec![round]).await.unwrap();
+        pack.set_pack_data("edit", vec![round]).unwrap();
         pack.save().await.unwrap();
         let header = pack.header.read().unwrap().clone();
         assert_eq!(
@@ -168,11 +168,7 @@ async fn a_commit_after_an_import_appends() {
     // and appends; the one after goes back before it.
     let mut places = Vec::new();
     for round in 0..2 {
-        scenario
-            .pack
-            .set_pack_data("edit", vec![round])
-            .await
-            .unwrap();
+        scenario.pack.set_pack_data("edit", vec![round]).unwrap();
         scenario.pack.save().await.unwrap();
         places.push(scenario.pack.header.read().unwrap().index_offset);
     }
@@ -185,10 +181,10 @@ async fn a_commit_after_an_import_appends() {
 #[tokio::test]
 async fn an_index_doesnt_go_over_media_undo_can_bring_back() {
     let scenario = Scenario::new().await;
-    scenario.pack.remove_files(vec![scenario.b]).await.unwrap();
+    scenario.pack.session().remove_files(&[scenario.b]).unwrap();
     scenario.pack.save().await.unwrap();
     assert_eq!(scenario.pack.header.read().unwrap().index_offset, MEDIA_END);
-    scenario.pack.undo().await.unwrap();
+    scenario.pack.session().undo().unwrap();
     scenario.pack.save().await.unwrap();
     assert_eq!(engine_view(&scenario.path).unwrap().1, scenario.media());
     scenario.pack.close().await;
@@ -202,7 +198,7 @@ async fn a_reused_space_is_cleared_again_once_its_index_is_replaced() {
     scenario.pack.save().await.unwrap();
     let reused = scenario.pack.header.read().unwrap().clone();
     assert_eq!(reused.index_offset, MEDIA_END);
-    scenario.pack.set_pack_data("edit", vec![1]).await.unwrap();
+    scenario.pack.set_pack_data("edit", vec![1]).unwrap();
     scenario.pack.save().await.unwrap();
     assert_ne!(
         scenario.pack.header.read().unwrap().index_offset,
@@ -315,9 +311,11 @@ async fn crash_at(step: Step, expect: Expect) {
 
     // The editor picks the crashed state up. Before the header landed, the rename is still a
     // draft; after, it's saved.
-    let reopened = MediaPack::open(crashed.clone(), &image.path().join("data"))
-        .await
-        .unwrap();
+    let reopened = Arc::new(
+        MediaPack::open(crashed.clone(), &image.path().join("data"))
+            .await
+            .unwrap(),
+    );
     assert_eq!(reopened.name(), "Three", "{label}");
     let view = reopened.get_view().unwrap();
     assert_eq!(
@@ -333,8 +331,8 @@ async fn crash_at(step: Step, expect: Expect) {
     // Two more commits, so both places get used from the crashed state.
     for name in ["Four", "Five"] {
         reopened
-            .set_metadata_name(name.into(), "Rename".into())
-            .await
+            .session()
+            .set_metadata(MetadataField::Name(name.into()))
             .unwrap();
         reopened.save().await.unwrap();
         assert_eq!(name_in(&crashed), name, "{label}: saving after reopening");
@@ -355,8 +353,8 @@ async fn crash_at(step: Step, expect: Expect) {
     for name in ["Four", "Five"] {
         scenario
             .pack
-            .set_metadata_name(name.into(), "Rename".into())
-            .await
+            .session()
+            .set_metadata(MetadataField::Name(name.into()))
             .unwrap();
         scenario.pack.save().await.unwrap();
         assert_eq!(name_in(&scenario.path), name, "{label}: saving again");

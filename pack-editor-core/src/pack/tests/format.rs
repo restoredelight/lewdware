@@ -50,11 +50,11 @@ async fn appends_and_rewrites_commit_a_checked_index_and_advance_seq() {
 
     // `insert_staged_audio` doesn't mark the pack dirty, and saving a clean pack writes nothing.
     let removed = insert_staged_audio(&pack, b"removed before the in-place save").await;
-    pack.set_pack_data("edit", vec![1]).await.unwrap();
+    pack.set_pack_data("edit", vec![1]).unwrap();
     pack.save().await.unwrap();
     assert_eq!(committed(&path).seq, 2);
 
-    pack.remove_files(vec![removed]).await.unwrap();
+    pack.session().remove_files(&[removed]).unwrap();
     pack.save().await.unwrap();
     assert_eq!(committed(&path).seq, 3);
     // A compaction is a commit too, of the same content.
@@ -65,7 +65,7 @@ async fn appends_and_rewrites_commit_a_checked_index_and_advance_seq() {
     pack.close().await;
     drop(pack);
 
-    let reopened = MediaPack::open(path, data_dir.path()).await.unwrap();
+    let reopened = Arc::new(MediaPack::open(path, data_dir.path()).await.unwrap());
     assert_eq!(*reopened.header.read().unwrap(), third);
     let view = reopened.get_view().unwrap();
     assert_eq!(
@@ -93,9 +93,11 @@ async fn opening_repairs_a_torn_header_from_the_trailer() {
         Err(ReadError::DamagedHeader)
     ));
 
-    let reopened = MediaPack::open(path.clone(), data_dir.path())
-        .await
-        .unwrap();
+    let reopened = Arc::new(
+        MediaPack::open(path.clone(), data_dir.path())
+            .await
+            .unwrap(),
+    );
     assert_eq!(*reopened.header.read().unwrap(), header);
     assert!(reopened.is_saved());
     let view = reopened.get_view().unwrap();
@@ -182,7 +184,7 @@ async fn save_as_with_unsaved_changes_writes_a_fresh_pack_under_a_new_id() {
     let pack = new_test_pack(&path, data_dir.path(), "Original").await;
     pack.save().await.unwrap();
     let original = committed(&path);
-    pack.set_pack_data("unsaved", vec![1]).await.unwrap();
+    pack.set_pack_data("unsaved", vec![1]).unwrap();
 
     let saved_as = pack.save_as(&copy, |_, _| {}).await.unwrap().unwrap();
     let copied = committed(&copy);
@@ -201,9 +203,11 @@ async fn an_untitled_draft_first_saves_as_seq_one_under_its_own_id() {
     let tmp = tempdir().unwrap();
     let data_dir = tempdir().unwrap();
     let destination = tmp.path().join("draft.lwpack");
-    let pack = MediaPack::new_unsaved(data_dir.path(), "Draft")
-        .await
-        .unwrap();
+    let pack = Arc::new(
+        MediaPack::new_unsaved(data_dir.path(), "Draft")
+            .await
+            .unwrap(),
+    );
     let id = pack.id();
     insert_staged_audio(&pack, b"draft media").await;
 

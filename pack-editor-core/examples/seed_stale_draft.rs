@@ -8,8 +8,16 @@
 //! `ELSEWHERE` is the other editor's data folder (a temporary one by default).
 
 use anyhow::Result;
-use pack_editor_core::{pack::MediaPack, recents};
+use pack_editor_core::pack::{ops::lifecycle::MetadataField, MediaPack};
+use pack_editor_core::{recents, session::Session};
 use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Sets the pack's creator, the way the editor's Metadata view does.
+fn set_creator(pack: &Arc<MediaPack>, creator: &str) -> Result<()> {
+    Session::open(pack.clone())?.set_metadata(MetadataField::Creator(Some(creator.into())))?;
+    Ok(())
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -22,23 +30,19 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| scratch.path().to_path_buf());
     let data_dir = dirs::data_dir().expect("a data directory");
 
-    let pack = MediaPack::new(path.clone(), &data_dir, "Stale draft pack").await?;
-    pack.set_metadata_creator(Some("Saved".into()), "Creator".into())
-        .await?;
+    let pack = Arc::new(MediaPack::new(path.clone(), &data_dir, "Stale draft pack").await?);
+    set_creator(&pack, "Saved")?;
     pack.save().await?;
     pack.close().await;
     drop(pack);
 
-    let pack = MediaPack::open(path.clone(), &data_dir).await?;
-    pack.set_metadata_creator(Some("Never saved".into()), "Creator".into())
-        .await?;
+    let pack = Arc::new(MediaPack::open(path.clone(), &data_dir).await?);
+    set_creator(&pack, "Never saved")?;
     pack.close().await;
     drop(pack);
 
-    let other = MediaPack::open(path.clone(), &elsewhere).await?;
-    other
-        .set_metadata_creator(Some("Saved elsewhere".into()), "Creator".into())
-        .await?;
+    let other = Arc::new(MediaPack::open(path.clone(), &elsewhere).await?);
+    set_creator(&other, "Saved elsewhere")?;
     other.save().await?;
     other.close().await;
     drop(other);

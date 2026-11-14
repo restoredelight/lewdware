@@ -1,8 +1,6 @@
 //! The timeline track's edits, through `Session` exactly as the gpui editor calls them: what each
 //! writes, that each is one undo entry, and that undo puts it all back.
 
-use std::sync::Arc;
-
 use shared::behaviour::editor as behaviour_editor;
 use shared::behaviour::{
     Easing, EndStrategy, EventKind, EventSchedule, Interval, MediaSlot, Stage, Transition,
@@ -21,7 +19,7 @@ async fn session_with_files(count: usize) -> (tempfile::TempDir, Session, Vec<u6
     for n in 0..count {
         ids.push(insert_staged_audio(&pack, format!("file {n}").as_bytes()).await);
     }
-    let session = tokio::task::spawn_blocking(move || Session::open(Arc::new(pack)))
+    let session = tokio::task::spawn_blocking(move || Session::open(pack))
         .await
         .unwrap()
         .unwrap();

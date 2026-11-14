@@ -681,8 +681,7 @@ fn require_stage_slot(slot: &MediaSlot) -> Result<()> {
 
 /// Points one of a stage's slots at a file already in the pack. The file keeps whatever roles it
 /// had (it isn't marked as scenery); a file it displaces leaves the pack if it was only ever
-/// scenery. The body of `MediaPack::fill_media_slot` with `new_to_pack: false`, which is what the
-/// Tauri editor's "choose from the pack" sends.
+/// scenery. [`content::set_media_slot`](super::content::set_media_slot) for a stage's slot.
 pub fn set_stage_slot(connection: &Connection, slot: &MediaSlot, media: u64) -> Result<()> {
     require_stage_slot(slot)?;
     history::record_with_media_refs(connection, slot_label(slot), 0, |tx| {
@@ -693,8 +692,7 @@ pub fn set_stage_slot(connection: &Connection, slot: &MediaSlot, media: u64) -> 
     .map(drop)
 }
 
-/// Empties one of a stage's slots, deleting the file it held if that was only ever scenery. The
-/// body of `MediaPack::clear_media_slot`.
+/// Empties one of a stage's slots, deleting the file it held if that was only ever scenery.
 pub fn clear_stage_slot(connection: &Connection, slot: &MediaSlot) -> Result<()> {
     require_stage_slot(slot)?;
     history::record_with_media_refs(connection, slot_label(slot), 0, |tx| {

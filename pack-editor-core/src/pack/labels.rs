@@ -3,7 +3,6 @@
 
 use super::*;
 
-use crate::history;
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
@@ -259,48 +258,6 @@ impl MediaPack {
             .await
     }
 
-    /// Renames a tag. The behaviour document follows on its own: every tag list in it is a join
-    /// to `tags`, so the rows that mention this tag hold its *id* and nothing about them changes.
-    ///
-    /// This used to walk the whole document rewriting strings (`Behaviour::rewrite_tag`) and write
-    /// it back, then hand the result to the front end to adopt. It writes one row, and the surfaces
-    /// showing tags refetch.
-    pub async fn rename_tag(&self, from: String, to: String) -> Result<()> {
-        reject_managed_tag(&from)?;
-        reject_managed_tag(&to)?;
-        self.db_execute(move |conn| ops::rename_tag(&conn, &from, &to))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    /// Folds one tag into another, everywhere it appears -- on media and throughout the behaviour
-    /// document alike.
-    ///
-    /// Each join table is re-pointed with `UPDATE OR IGNORE`, which skips the rows where the
-    /// target tag is already present (that pair is the primary key), and the leftovers are then
-    /// deleted. That is the deduplication `rewrite_tag` did by hand with a `HashSet`.
-    pub async fn merge_tag(&self, from: String, to: String) -> Result<()> {
-        reject_managed_tag(&from)?;
-        reject_managed_tag(&to)?;
-        self.db_execute(move |conn| ops::merge_tag(&conn, &from, &to))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    /// Deletes a tag from the pack entirely.
-    ///
-    /// One statement: every table that references a tag does so with `ON DELETE CASCADE`, so the
-    /// media associations and every mention in the behaviour document go with the row. This used
-    /// to be three statements and a document rewrite.
-    pub async fn delete_tag(&self, tag: String) -> Result<()> {
-        self.db_execute(move |conn| ops::delete_tag(&conn, &tag))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
     pub async fn get_tags(&self, id: u64) -> Result<Vec<String>> {
         self.db_execute(move |conn| {
             let mut stmt = conn.prepare(
@@ -312,50 +269,8 @@ impl MediaPack {
         .await
     }
 
-    pub async fn add_tag(&self, id: u64, tag: String) -> Result<()> {
-        reject_managed_tag(&tag)?;
-        self.db_execute(move |connection| {
-            history::record(&connection, "Add media tag", 0, &[id], |tx| {
-                let tag_id: u64 =
-                    tx.query_row("SELECT id FROM tags WHERE name = ?", params![tag], |row| {
-                        row.get("id")
-                    })?;
-                tx.execute(
-                    "INSERT INTO media_tags (media_id, tag_id) VALUES (?, ?)",
-                    params![id, tag_id],
-                )?;
-                Ok(())
-            })
-        })
-        .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    pub async fn create_and_add_tag(&self, id: u64, tag: String) -> Result<()> {
-        reject_managed_tag(&tag)?;
-        self.db_execute(move |connection| {
-            history::record(&connection, "Create and add media tag", 0, &[id], |tx| {
-                let tag_id: u64 = tx.query_row(
-                    "INSERT INTO tags (name) VALUES (?) RETURNING id",
-                    params![tag],
-                    |row| row.get("id"),
-                )?;
-                tx.execute(
-                    "INSERT INTO media_tags (media_id, tag_id) VALUES (?, ?)",
-                    params![id, tag_id],
-                )?;
-                Ok(())
-            })
-        })
-        .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
     /// Bulk get-or-create + associate, for a caller (the Edgeware importer) that already knows a
-    /// media file's full tag set up front rather than adding tags one at a time via the UI --
-    /// unlike `add_tag`, a tag here doesn't need to already exist.
+    /// media file's full tag set up front. Not recorded in history: an import's entry covers it.
     pub async fn add_tags(&self, id: u64, tags: Vec<String>) -> Result<()> {
         if tags.is_empty() {
             return Ok(());
@@ -414,42 +329,6 @@ impl MediaPack {
         Ok(())
     }
 
-    pub async fn remove_tag(&self, id: u64, tag: String) -> Result<()> {
-        self.db_execute(move |connection| {
-            history::record(&connection, "Remove media tag", 0, &[id], |tx| {
-                tx.execute(
-                    "DELETE FROM media_tags WHERE media_id = ? AND tag_id IN (SELECT id FROM tags WHERE name = ?)",
-                    params![id, tag],
-                )?;
-                Ok(())
-            })
-        })
-        .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    pub async fn add_tag_to_files(&self, ids: Vec<u64>, tag: String) -> Result<()> {
-        reject_managed_tag(&tag)?;
-        if ids.is_empty() {
-            return Ok(());
-        }
-        self.db_execute(move |conn| ops::add_tag_to_files(&conn, &ids, &tag))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    pub async fn remove_tag_from_files(&self, ids: Vec<u64>, tag: String) -> Result<()> {
-        if ids.is_empty() {
-            return Ok(());
-        }
-        self.db_execute(move |conn| ops::remove_tag_from_files(&conn, &ids, &tag))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
     pub async fn get_artists(&self, id: u64) -> Result<Vec<String>> {
         self.db_execute(move |conn| {
             let mut stmt = conn.prepare(
@@ -459,61 +338,6 @@ impl MediaPack {
             rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
         })
         .await
-    }
-
-    pub async fn add_artist(&self, id: u64, artist: String) -> Result<()> {
-        self.db_execute(move |connection| {
-            history::record(&connection, "Add media artist", 0, &[id], |tx| {
-                let artist_id: u64 = tx.query_row(
-                    "SELECT id FROM artists WHERE name = ?",
-                    params![artist],
-                    |row| row.get("id"),
-                )?;
-                tx.execute(
-                    "INSERT INTO media_artists (media_id, artist_id) VALUES (?, ?)",
-                    params![id, artist_id],
-                )?;
-                Ok(())
-            })
-        })
-        .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    pub async fn create_and_add_artist(&self, id: u64, artist: String) -> Result<()> {
-        self.db_execute(move |connection| {
-            history::record(&connection, "Create and add media artist", 0, &[id], |tx| {
-                let artist_id: u64 = tx.query_row(
-                    "INSERT INTO artists (name) VALUES (?) RETURNING id",
-                    params![artist],
-                    |row| row.get("id"),
-                )?;
-                tx.execute(
-                    "INSERT INTO media_artists (media_id, artist_id) VALUES (?, ?)",
-                    params![id, artist_id],
-                )?;
-                Ok(())
-            })
-        })
-        .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    pub async fn remove_artist(&self, id: u64, artist: String) -> Result<()> {
-        self.db_execute(move |connection| {
-            history::record(&connection, "Remove media artist", 0, &[id], |tx| {
-                tx.execute(
-                    "DELETE FROM media_artists WHERE media_id = ? AND artist_id IN (SELECT id FROM artists WHERE name = ?)",
-                    params![id, artist],
-                )?;
-                Ok(())
-            })
-        })
-        .await?;
-        self.mark_unsaved();
-        Ok(())
     }
 
     pub async fn get_all_artists(&self) -> Result<Vec<String>> {
@@ -542,47 +366,6 @@ impl MediaPack {
             rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
         })
         .await
-    }
-
-    pub async fn rename_artist(&self, from: String, to: String) -> Result<()> {
-        self.db_execute(move |conn| ops::rename_artist(&conn, &from, &to))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    pub async fn merge_artist(&self, from: String, to: String) -> Result<()> {
-        self.db_execute(move |conn| ops::merge_artist(&conn, &from, &to))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    pub async fn delete_artist(&self, artist: String) -> Result<()> {
-        self.db_execute(move |conn| ops::delete_artist(&conn, &artist))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    pub async fn add_artist_to_files(&self, ids: Vec<u64>, artist: String) -> Result<()> {
-        if ids.is_empty() {
-            return Ok(());
-        }
-        self.db_execute(move |conn| ops::add_artist_to_files(&conn, &ids, &artist))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    pub async fn remove_artist_from_files(&self, ids: Vec<u64>, artist: String) -> Result<()> {
-        if ids.is_empty() {
-            return Ok(());
-        }
-        self.db_execute(move |conn| ops::remove_artist_from_files(&conn, &ids, &artist))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
     }
 }
 

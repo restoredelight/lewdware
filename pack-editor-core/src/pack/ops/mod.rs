@@ -1,8 +1,9 @@
 //! The pack's recorded edits as plain functions over a connection: one transaction and one undo
-//! entry each. The async `MediaPack` methods run them on a pooled connection off the calling
-//! thread; `crate::session::Session` runs them synchronously on its own.
+//! entry each. `crate::session::Session` runs them on the connection it holds, and is the only
+//! way an author's edit reaches the pack. (Imports write on pooled connections of their own,
+//! through the `MediaPack` import methods.)
 //!
-//! Neither marks the pack unsaved: that's the caller's job once the write has landed.
+//! They don't mark the pack unsaved: that's the caller's job once the write has landed.
 
 // One module per track of the gpui port, called as `ops::<track>::<edit>`.
 pub mod content;

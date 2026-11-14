@@ -84,13 +84,13 @@ proptest! {
                     Op::Delete(idx) => {
                         if !alive.is_empty() {
                             let id = alive.remove(idx % alive.len());
-                            pack.remove_files(vec![id]).await.unwrap();
+                            pack.session().remove_files(&[id]).unwrap();
                             deleted.push((id, model.remove(&id).unwrap()));
                         }
                     }
                     Op::Undo => {
                         if let Some((id, content)) = deleted.pop() {
-                            pack.undo().await.unwrap();
+                            pack.session().undo().unwrap();
                             model.insert(id, content);
                             alive.push(id);
                         }

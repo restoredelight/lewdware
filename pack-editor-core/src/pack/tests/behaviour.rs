@@ -90,11 +90,10 @@ async fn conversion_initialization_does_not_occupy_undo_history() {
     let mut edited = initialized.clone();
     edited.content.captions.push(caption("author edit"));
     pack.replace_behaviour(edited, "Edit captions".to_string())
-        .await
         .unwrap();
     assert!(pack.history_status().await.unwrap().can_undo);
 
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     let restored = read_pack_behaviour(&pack).await;
     assert_eq!(restored.content.captions, converted.content.captions);
     assert_eq!(restored.content.wallpaper, Some(media.file().id));
@@ -143,13 +142,13 @@ async fn importing_into_a_slot_undoes_and_redoes_as_one_step() {
 
     // One undo takes the slot *and* the file -- and leaves the bytes in the pack, so redo can
     // bring them back (the reason the import half stays a visibility entry).
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert!(pack.get_files().await.unwrap().is_empty());
     assert_eq!(stored().await.content.wallpaper, None);
     assert!(!staged.exists());
     assert!(!pack.history_status().await.unwrap().can_undo);
 
-    pack.redo().await.unwrap();
+    pack.session().redo().unwrap();
     assert_eq!(pack.get_files().await.unwrap()[0].id, id);
     assert_eq!(stored().await.content.wallpaper, Some(id));
     assert_eq!(
@@ -180,7 +179,7 @@ async fn filling_a_slot_from_an_existing_file_is_still_one_undoable_step() {
     let stored = || async { pack.get_behaviour().await.unwrap() };
     assert!(stored().await.content.splash.is_some());
 
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert_eq!(stored().await.content.splash, None);
     // The file was never this import's to remove -- it was already in the pack.
     assert!(pack
@@ -190,7 +189,7 @@ async fn filling_a_slot_from_an_existing_file_is_still_one_undoable_step() {
         .iter()
         .any(|f| f.id == existing));
 
-    pack.redo().await.unwrap();
+    pack.session().redo().unwrap();
     assert!(stored().await.content.splash.is_some());
 }
 
@@ -205,13 +204,16 @@ async fn clearing_a_slot_deletes_scenery_but_keeps_real_content() {
     // Filled from the slot, so it carries the marker: only ever scenery.
     let scenery = insert_staged_audio(&pack, b"scenery").await;
     pack.fill_media_slot(MediaSlot::Wallpaper, scenery, true)
-        .await
         .unwrap();
     let behaviour = pack.get_behaviour().await.unwrap();
     let slot_media = behaviour.content.wallpaper.unwrap();
     assert!(pack.get_tags(scenery).await.unwrap() == vec![tags::EXPLICIT_ONLY_TAG]);
 
-    let deleted = pack.clear_media_slot(MediaSlot::Wallpaper).await.unwrap();
+    let deleted = pack
+        .session()
+        .clear_media_slot(&MediaSlot::Wallpaper)
+        .unwrap()
+        .value;
     let behaviour = pack.get_behaviour().await.unwrap();
     assert_eq!(behaviour.content.wallpaper, None);
     assert_eq!(deleted, Some(scenery));
@@ -226,11 +228,14 @@ async fn clearing_a_slot_deletes_scenery_but_keeps_real_content() {
     // not change its pool membership, so it remains real content when the slot is cleared.
     let content = insert_staged_audio(&pack, b"content").await;
     pack.fill_media_slot(MediaSlot::Splash, content, false)
-        .await
         .unwrap();
     assert!(pack.get_tags(content).await.unwrap().is_empty());
 
-    let deleted = pack.clear_media_slot(MediaSlot::Splash).await.unwrap();
+    let deleted = pack
+        .session()
+        .clear_media_slot(&MediaSlot::Splash)
+        .unwrap()
+        .value;
     let behaviour = pack.get_behaviour().await.unwrap();
     assert_eq!(behaviour.content.splash, None);
     assert_eq!(deleted, None);
@@ -260,13 +265,11 @@ async fn replacing_a_slot_deletes_the_scenery_it_displaced() {
 
     let first = insert_staged_audio(&pack, b"first wallpaper").await;
     pack.fill_media_slot(MediaSlot::Wallpaper, first, true)
-        .await
         .unwrap();
 
     let second = insert_staged_audio(&pack, b"second wallpaper").await;
     let deleted = pack
         .fill_media_slot(MediaSlot::Wallpaper, second, true)
-        .await
         .unwrap();
     let behaviour = pack.get_behaviour().await.unwrap();
 
@@ -282,7 +285,7 @@ async fn replacing_a_slot_deletes_the_scenery_it_displaced() {
 
     // Undo puts both halves back: the slot points at the first file again, and the file is
     // there to point at.
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     let restored = pack.get_files().await.unwrap();
     assert!(restored.iter().any(|f| f.id == first));
 }
@@ -298,16 +301,13 @@ async fn replacing_a_slot_keeps_a_file_something_else_still_wants() {
     // Wallpaper and splash both point at it; replacing one leaves the other's.
     let shared_file = insert_staged_audio(&pack, b"used twice").await;
     pack.fill_media_slot(MediaSlot::Wallpaper, shared_file, true)
-        .await
         .unwrap();
     pack.fill_media_slot(MediaSlot::Splash, shared_file, false)
-        .await
         .unwrap();
 
     let replacement = insert_staged_audio(&pack, b"new wallpaper").await;
     let deleted = pack
         .fill_media_slot(MediaSlot::Wallpaper, replacement, true)
-        .await
         .unwrap();
     assert_eq!(deleted, None, "the splash still names it");
     assert!(pack
@@ -320,13 +320,9 @@ async fn replacing_a_slot_keeps_a_file_something_else_still_wants() {
     // Un-marked media is real content, whatever displaced it.
     let ordinary = insert_staged_audio(&pack, b"real content").await;
     pack.fill_media_slot(MediaSlot::Splash, ordinary, false)
-        .await
         .unwrap();
     let last = insert_staged_audio(&pack, b"final splash").await;
-    let deleted = pack
-        .fill_media_slot(MediaSlot::Splash, last, true)
-        .await
-        .unwrap();
+    let deleted = pack.fill_media_slot(MediaSlot::Splash, last, true).unwrap();
     assert_eq!(
         deleted, None,
         "un-marked media is the author's, not the slot's"
@@ -354,14 +350,17 @@ async fn filling_a_slot_from_media_already_in_the_pack_leaves_it_ordinary_conten
     let existing = insert_staged_audio(&pack, b"already the author's").await;
 
     pack.fill_media_slot(MediaSlot::Wallpaper, existing, false)
-        .await
         .unwrap();
     assert!(
         pack.get_tags(existing).await.unwrap().is_empty(),
         "a file the pack already had is not scenery"
     );
 
-    let deleted = pack.clear_media_slot(MediaSlot::Wallpaper).await.unwrap();
+    let deleted = pack
+        .session()
+        .clear_media_slot(&MediaSlot::Wallpaper)
+        .unwrap()
+        .value;
     let behaviour = pack.get_behaviour().await.unwrap();
     assert_eq!(behaviour.content.wallpaper, None);
     assert_eq!(deleted, None, "emptying the slot must not delete the file");
@@ -386,8 +385,8 @@ async fn audio_role_is_an_undoable_popup_marker() {
     let first = insert_staged_audio(&pack, b"first audio").await;
     let second = insert_staged_audio(&pack, b"second audio").await;
 
-    pack.set_popup_audio(vec![first, second], true)
-        .await
+    pack.session()
+        .set_popup_audio(&[first, second], true)
         .unwrap();
     assert_eq!(
         pack.get_tags(first).await.unwrap(),
@@ -402,12 +401,12 @@ async fn audio_role_is_an_undoable_popup_marker() {
         Some("Move audio to Popup")
     );
 
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert!(pack.get_tags(first).await.unwrap().is_empty());
     assert!(pack.get_tags(second).await.unwrap().is_empty());
 
-    pack.redo().await.unwrap();
-    pack.set_popup_audio(vec![first], false).await.unwrap();
+    pack.session().redo().unwrap();
+    pack.session().set_popup_audio(&[first], false).unwrap();
     assert!(pack.get_tags(first).await.unwrap().is_empty());
     assert_eq!(
         pack.get_tags(second).await.unwrap(),
@@ -443,11 +442,9 @@ async fn clearing_a_slot_keeps_a_file_another_slot_still_references() {
         ..Behaviour::default()
     };
     pack.replace_behaviour(behaviour.clone(), "Seed behaviour".to_string())
-        .await
         .unwrap();
 
     pack.fill_media_slot(MediaSlot::Wallpaper, shared, true)
-        .await
         .unwrap();
     pack.fill_media_slot(
         MediaSlot::StageWallpaper {
@@ -456,15 +453,15 @@ async fn clearing_a_slot_keeps_a_file_another_slot_still_references() {
         shared,
         false,
     )
-    .await
     .unwrap();
 
     let deleted = pack
-        .clear_media_slot(MediaSlot::StageWallpaper {
+        .session()
+        .clear_media_slot(&MediaSlot::StageWallpaper {
             stage: "stage-1".to_string(),
         })
-        .await
-        .unwrap();
+        .unwrap()
+        .value;
     assert_eq!(deleted, None, "the base wallpaper still points at it");
     assert!(read_pack_behaviour(&pack).await.content.wallpaper.is_some());
     assert!(pack
@@ -475,7 +472,11 @@ async fn clearing_a_slot_keeps_a_file_another_slot_still_references() {
         .any(|f| f.id == shared));
 
     // With the last reference gone it is scenery again, and goes.
-    let deleted = pack.clear_media_slot(MediaSlot::Wallpaper).await.unwrap();
+    let deleted = pack
+        .session()
+        .clear_media_slot(&MediaSlot::Wallpaper)
+        .unwrap()
+        .value;
     assert_eq!(deleted, Some(shared));
 }
 
@@ -497,19 +498,19 @@ async fn an_edit_cannot_undo_a_backend_change_it_never_saw() {
     assert_eq!(held.content.wallpaper, None);
 
     pack.fill_media_slot(MediaSlot::Wallpaper, file, true)
-        .await
         .unwrap();
 
     // The author was typing a caption throughout, and the debounce fires now.
-    pack.behaviour_edit(BehaviourAction::new(
-        "Edit caption",
-        |tx: &Transaction<'_>| {
-            behaviour_editor::add_caption(tx, caption("typed"))?;
-            Ok(())
-        },
-    ))
-    .await
-    .unwrap();
+    pack.session()
+        .edit(BehaviourAction::new(
+            "Edit caption",
+            |tx: &Transaction<'_>| {
+                behaviour_editor::add_caption(tx, caption("typed"))?;
+                Ok(())
+            },
+        ))
+        .unwrap()
+        .value;
 
     let stored = read_pack_behaviour(&pack).await;
     assert_eq!(stored.content.captions[0].text, "typed");
@@ -529,33 +530,36 @@ async fn an_edit_that_changes_nothing_records_no_history_entry() {
 
     let id = std::sync::Arc::new(std::sync::Mutex::new(0i64));
     let created = id.clone();
-    pack.behaviour_edit(BehaviourAction::new(
-        "Add caption",
-        move |tx: &Transaction<'_>| {
-            *created.lock().unwrap() = behaviour_editor::add_caption(tx, caption("typed"))?;
-            Ok(())
-        },
-    ))
-    .await
-    .unwrap();
+    pack.session()
+        .edit(BehaviourAction::new(
+            "Add caption",
+            move |tx: &Transaction<'_>| {
+                *created.lock().unwrap() = behaviour_editor::add_caption(tx, caption("typed"))?;
+                Ok(())
+            },
+        ))
+        .unwrap()
+        .value;
     let id = *id.lock().unwrap();
 
-    pack.behaviour_edit(BehaviourAction::new(
-        "Edit caption",
-        move |tx: &Transaction<'_>| behaviour_editor::set_caption_text(tx, id, "edited"),
-    ))
-    .await
-    .unwrap();
+    pack.session()
+        .edit(BehaviourAction::new(
+            "Edit caption",
+            move |tx: &Transaction<'_>| behaviour_editor::set_caption_text(tx, id, "edited"),
+        ))
+        .unwrap()
+        .value;
     let after_real_edit = pack.history_status().await.unwrap();
     assert_eq!(after_real_edit.undo_label.as_deref(), Some("Edit caption"));
 
     // The same value again: an `oninput` that changed nothing.
-    pack.behaviour_edit(BehaviourAction::new(
-        "Edit caption",
-        move |tx: &Transaction<'_>| behaviour_editor::set_caption_text(tx, id, "edited"),
-    ))
-    .await
-    .unwrap();
+    pack.session()
+        .edit(BehaviourAction::new(
+            "Edit caption",
+            move |tx: &Transaction<'_>| behaviour_editor::set_caption_text(tx, id, "edited"),
+        ))
+        .unwrap()
+        .value;
     let after_noop = pack.history_status().await.unwrap();
     assert_eq!(
         after_noop.undo_label, after_real_edit.undo_label,
@@ -563,12 +567,12 @@ async fn an_edit_that_changes_nothing_records_no_history_entry() {
     );
 
     // One entry, not two: undoing once takes back the edit, not half of it.
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     let behaviour = read_pack_behaviour(&pack).await;
     assert_eq!(behaviour.content.captions[0].text, "typed");
 
     // And the add is still its own entry underneath.
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert!(read_pack_behaviour(&pack).await.content.captions.is_empty());
 }
 
@@ -586,25 +590,26 @@ async fn a_popup_view_edit_is_undoable() {
     .await;
     let media = insert_staged_audio(&pack, b"popup").await;
 
-    pack.behaviour_edit(BehaviourAction::new(
-        "Set popup scale",
-        move |tx: &Transaction<'_>| behaviour_editor::set_popup_scale(tx, &[media], Some(2.0)),
-    ))
-    .await
-    .unwrap();
+    pack.session()
+        .edit(BehaviourAction::new(
+            "Set popup scale",
+            move |tx: &Transaction<'_>| behaviour_editor::set_popup_scale(tx, &[media], Some(2.0)),
+        ))
+        .unwrap()
+        .value;
     assert_eq!(
         read_pack_behaviour(&pack).await.content.popups[&media].scale,
         Some(2.0),
     );
 
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert!(!read_pack_behaviour(&pack)
         .await
         .content
         .popups
         .contains_key(&media));
 
-    pack.redo().await.unwrap();
+    pack.session().redo().unwrap();
     assert_eq!(
         read_pack_behaviour(&pack).await.content.popups[&media].scale,
         Some(2.0),
@@ -659,7 +664,6 @@ async fn a_stage_membership_rewrite_is_one_undoable_edit() {
         },
         "Seed behaviour".to_string(),
     )
-    .await
     .unwrap();
 
     // Through the real planner, not a hand-written pair of tag actions: what this exercises is the
@@ -667,14 +671,15 @@ async fn a_stage_membership_rewrite_is_one_undoable_edit() {
     // document write, and the rows the plan names are written after -- and a mistake in any of the
     // three shows up here rather than in a planner test, which never runs the phases at all.
     let edit = pack
-        .behaviour_edit(membership_action(
+        .session()
+        .edit(membership_action(
             "Remove from leave",
             media,
             "leave",
             false,
         ))
-        .await
-        .unwrap();
+        .unwrap()
+        .value;
 
     // The delta the media grid follows. Reported by the edit, since the exclusion tag is something
     // the caller asked for only indirectly.
@@ -703,7 +708,7 @@ async fn a_stage_membership_rewrite_is_one_undoable_edit() {
     assert!(stages[1].content.exclude.is_empty());
 
     // One undo takes back the tag *and* the row that gives it meaning.
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert_eq!(pack.get_tags(media).await.unwrap(), vec!["shared"]);
     let stages = read_pack_behaviour(&pack).await.timeline.unwrap().stages;
     assert!(stages[0].content.exclude.is_empty());
@@ -804,15 +809,14 @@ async fn restricting_a_stage_twice_is_the_same_as_restricting_it_once() {
         },
         "Seed behaviour".to_string(),
     )
-    .await
     .unwrap();
 
-    let first = pack.behaviour_edit(restrict_action("peak")).await.unwrap();
+    let first = pack.session().edit(restrict_action("peak")).unwrap().value;
     assert_eq!(
         first.media_tags,
         vec![(media, "stage-peak".to_string(), true)]
     );
-    let second = pack.behaviour_edit(restrict_action("peak")).await.unwrap();
+    let second = pack.session().edit(restrict_action("peak")).unwrap().value;
 
     assert!(
         second.media_tags.is_empty(),
@@ -830,7 +834,7 @@ async fn restricting_a_stage_twice_is_the_same_as_restricting_it_once() {
     );
     // One undo, not two: an edit that changed nothing must not spend an entry, or the author has to
     // press undo twice to get back past a checkbox they ticked once.
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     let stages = read_pack_behaviour(&pack).await.timeline.unwrap().stages;
     assert_eq!(
         stages[0].content.tags, None,
@@ -848,19 +852,21 @@ async fn a_rejected_edit_leaves_the_document_untouched() {
 
     let id = std::sync::Arc::new(std::sync::Mutex::new(0i64));
     let created = id.clone();
-    pack.behaviour_edit(BehaviourAction::new(
-        "Add caption",
-        move |tx: &Transaction<'_>| {
-            *created.lock().unwrap() = behaviour_editor::add_caption(tx, caption("kept"))?;
-            Ok(())
-        },
-    ))
-    .await
-    .unwrap();
+    pack.session()
+        .edit(BehaviourAction::new(
+            "Add caption",
+            move |tx: &Transaction<'_>| {
+                *created.lock().unwrap() = behaviour_editor::add_caption(tx, caption("kept"))?;
+                Ok(())
+            },
+        ))
+        .unwrap()
+        .value;
     let good = *id.lock().unwrap();
 
     let error = pack
-        .behaviour_edit(BehaviourAction::new(
+        .session()
+        .edit(BehaviourAction::new(
             "Edit caption",
             move |tx: &Transaction<'_>| {
                 // Both edits are one author action, so the good one must not land on its own.
@@ -868,7 +874,6 @@ async fn a_rejected_edit_leaves_the_document_untouched() {
                 behaviour_editor::set_caption_text(tx, good + 999, "no such entry")
             },
         ))
-        .await
         .unwrap_err();
     assert!(
         error.to_string().contains("no longer in the pack"),
@@ -913,7 +918,6 @@ async fn removing_a_stage_retires_its_wallpaper_in_one_undo_entry() {
         ..Behaviour::default()
     };
     pack.replace_behaviour(behaviour.clone(), "Seed behaviour".to_string())
-        .await
         .unwrap();
     pack.fill_media_slot(
         MediaSlot::StageWallpaper {
@@ -922,14 +926,14 @@ async fn removing_a_stage_retires_its_wallpaper_in_one_undo_entry() {
         scenery,
         true,
     )
-    .await
     .unwrap();
 
     // What the editor sends: the stage id, and nothing else. Which files leave with it is derived
     // here -- and derived *before* the edit, which is the whole point: `remove_stage` deletes the
     // rows the answer is read from, so a list computed after it would always be empty.
     let edit = pack
-        .behaviour_edit(BehaviourAction::planned(
+        .session()
+        .edit(BehaviourAction::planned(
             "Remove stage",
             |tx: &Transaction<'_>| {
                 Ok(Prepared {
@@ -939,8 +943,8 @@ async fn removing_a_stage_retires_its_wallpaper_in_one_undo_entry() {
             },
             |tx: &Transaction<'_>, ()| behaviour_editor::remove_stage(tx, "stage-2"),
         ))
-        .await
-        .unwrap();
+        .unwrap()
+        .value;
 
     assert_eq!(edit.deleted_ids, vec![scenery]);
     assert_eq!(
@@ -962,7 +966,7 @@ async fn removing_a_stage_retires_its_wallpaper_in_one_undo_entry() {
     // One entry, not two: undoing once puts the stage *and* its wallpaper back.
     let status = pack.history_status().await.unwrap();
     assert_eq!(status.undo_label.as_deref(), Some("Remove stage"));
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
 
     let behaviour = read_pack_behaviour(&pack).await;
     let stages = behaviour.timeline.unwrap().stages;
@@ -996,11 +1000,11 @@ async fn retiring_media_another_slot_still_uses_keeps_it() {
     let shared = insert_staged_audio(&pack, b"shared").await;
 
     pack.fill_media_slot(MediaSlot::Wallpaper, shared, true)
-        .await
         .unwrap();
 
     let edit = pack
-        .behaviour_edit(BehaviourAction::planned(
+        .session()
+        .edit(BehaviourAction::planned(
             "Remove stage",
             move |_tx: &Transaction<'_>| {
                 Ok(Prepared {
@@ -1010,8 +1014,8 @@ async fn retiring_media_another_slot_still_uses_keeps_it() {
             },
             |_tx: &Transaction<'_>, ()| Ok(()),
         ))
-        .await
-        .unwrap();
+        .unwrap()
+        .value;
 
     assert!(edit.deleted_ids.is_empty());
     assert_eq!(
@@ -1055,7 +1059,6 @@ async fn suspending_the_timeline_retires_nothing() {
         ..Behaviour::default()
     };
     pack.replace_behaviour(behaviour.clone(), "Seed behaviour".to_string())
-        .await
         .unwrap();
     pack.fill_media_slot(
         MediaSlot::StageWallpaper {
@@ -1064,17 +1067,17 @@ async fn suspending_the_timeline_retires_nothing() {
         scenery,
         true,
     )
-    .await
     .unwrap();
 
     // Toggling the timeline off: it stops playing, but nothing is retired.
     let edit = pack
-        .behaviour_edit(BehaviourAction::new(
+        .session()
+        .edit(BehaviourAction::new(
             "Disable timeline",
             |tx: &Transaction<'_>| behaviour_editor::set_timeline_enabled(tx, false),
         ))
-        .await
-        .unwrap();
+        .unwrap()
+        .value;
 
     assert!(read_pack_behaviour(&pack).await.timeline.is_none());
     assert!(edit.deleted_ids.is_empty());
@@ -1133,15 +1136,15 @@ async fn editing_one_stage_records_a_changeset_the_size_of_that_stage() {
         }),
     };
     pack.replace_behaviour(behaviour, "Seed behaviour".to_string())
-        .await
         .unwrap();
 
-    pack.behaviour_edit(BehaviourAction::new(
-        "Rename stage",
-        |tx: &Transaction<'_>| behaviour_editor::set_stage_label(tx, "stage-7", "Renamed"),
-    ))
-    .await
-    .unwrap();
+    pack.session()
+        .edit(BehaviourAction::new(
+            "Rename stage",
+            |tx: &Transaction<'_>| behaviour_editor::set_stage_label(tx, "stage-7", "Renamed"),
+        ))
+        .unwrap()
+        .value;
 
     let bytes: i64 = pack
         .db_execute(|conn| {
@@ -1198,19 +1201,13 @@ async fn stage_wallpaper_slots_are_addressed_by_stage_id() {
         ..Behaviour::default()
     };
     pack.replace_behaviour(behaviour.clone(), "Seed behaviour".to_string())
-        .await
         .unwrap();
 
     let slot = |id: &str| MediaSlot::StageWallpaper {
         stage: id.to_string(),
     };
-    pack.fill_media_slot(slot("stage-2"), first, true)
-        .await
-        .unwrap();
-    let _ = pack
-        .fill_media_slot(slot("stage-1"), second, true)
-        .await
-        .unwrap();
+    pack.fill_media_slot(slot("stage-2"), first, true).unwrap();
+    let _ = pack.fill_media_slot(slot("stage-1"), second, true).unwrap();
     let behaviour = pack.get_behaviour().await.unwrap();
 
     let stages = &behaviour.timeline.as_ref().unwrap().stages;
@@ -1223,10 +1220,7 @@ async fn stage_wallpaper_slots_are_addressed_by_stage_id() {
 
     // Naming a stage that isn't there is an error, not a silent no-op: the editor can delete a
     // stage while a slot dialog is open.
-    assert!(pack
-        .fill_media_slot(slot("gone"), first, true)
-        .await
-        .is_err());
+    assert!(pack.fill_media_slot(slot("gone"), first, true).is_err());
 }
 
 /// The other half of the changeset win, and the one the design doc promised loudest: typing in
@@ -1252,18 +1246,18 @@ async fn editing_one_caption_records_a_changeset_the_size_of_that_caption() {
         ..Behaviour::new()
     };
     pack.replace_behaviour(behaviour, "Seed behaviour".to_string())
-        .await
         .unwrap();
 
-    pack.behaviour_edit(BehaviourAction::new(
-        "Edit caption",
-        |tx: &Transaction<'_>| {
-            let target = behaviour_editor::captions(tx)?[99].id;
-            behaviour_editor::set_caption_text(tx, target, "Edited.")
-        },
-    ))
-    .await
-    .unwrap();
+    pack.session()
+        .edit(BehaviourAction::new(
+            "Edit caption",
+            |tx: &Transaction<'_>| {
+                let target = behaviour_editor::captions(tx)?[99].id;
+                behaviour_editor::set_caption_text(tx, target, "Edited.")
+            },
+        ))
+        .unwrap()
+        .value;
 
     let bytes: i64 = pack
         .db_execute(|conn| {
@@ -1295,13 +1289,9 @@ async fn set_pack_data_round_trips_a_named_blob() {
     let pack_path = tmp.path().join("test.lwpack");
 
     let pack = new_test_pack(&pack_path, data_dir.path(), "Test").await;
-    pack.set_pack_data("custom", b"first".to_vec())
-        .await
-        .unwrap();
+    pack.set_pack_data("custom", b"first".to_vec()).unwrap();
     // A repeat write for the same name replaces it, rather than erroring or duplicating.
-    pack.set_pack_data("custom", b"second".to_vec())
-        .await
-        .unwrap();
+    pack.set_pack_data("custom", b"second".to_vec()).unwrap();
 
     let blob: Vec<u8> = pack
         .db_execute(|conn| {
@@ -1415,7 +1405,6 @@ async fn content_and_experience_behaviour_survives_save_and_reopen() {
     behaviour.content.wallpaper = Some(insert_staged_audio(&pack, b"wallpaper").await);
 
     pack.replace_behaviour(behaviour.clone(), "Seed behaviour".to_string())
-        .await
         .unwrap();
     assert!(!pack.is_saved());
     pack.save().await.unwrap();
@@ -1425,7 +1414,7 @@ async fn content_and_experience_behaviour_survives_save_and_reopen() {
     // The whole round trip: the editor's tables out through `export_runtime` into the
     // `.lwpack`, and back in through `import_runtime` on reopen. A behaviour table missing
     // from either copy list shows up here as a timeline that did not survive the save.
-    let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
+    let pack2 = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
     assert_eq!(pack2.get_behaviour().await.unwrap(), behaviour);
 }
 
@@ -1438,9 +1427,7 @@ async fn get_pack_data_returns_none_when_absent_and_the_written_blob_otherwise()
     let pack = new_test_pack(&pack_path, data_dir.path(), "Test").await;
     assert_eq!(pack.get_pack_data("custom").await.unwrap(), None);
 
-    pack.set_pack_data("custom", b"the-blob".to_vec())
-        .await
-        .unwrap();
+    pack.set_pack_data("custom", b"the-blob".to_vec()).unwrap();
     assert_eq!(
         pack.get_pack_data("custom").await.unwrap(),
         Some(b"the-blob".to_vec())
@@ -1478,31 +1465,33 @@ async fn renaming_a_stage_renames_both_of_the_tags_it_owns() {
         },
         "Seed behaviour".to_string(),
     )
-    .await
     .unwrap();
 
     // Restricting mints the inclusion tag and seeds it onto the file.
-    pack.behaviour_edit(restrict_action("peak")).await.unwrap();
+    pack.session().edit(restrict_action("peak")).unwrap().value;
     // An author tag as well, so the file is held by two things: removing the owned tag alone would
     // not take it out, which is what sends the departure down the exclusion path.
     pack.add_tags(media, vec!["intense".to_string()])
         .await
         .unwrap();
-    pack.behaviour_edit(BehaviourAction::new(
-        "Add stage tag",
-        |tx: &Transaction<'_>| behaviour_editor::add_stage_tag(tx, "peak", "intense"),
-    ))
-    .await
-    .unwrap();
+    pack.session()
+        .edit(BehaviourAction::new(
+            "Add stage tag",
+            |tx: &Transaction<'_>| behaviour_editor::add_stage_tag(tx, "peak", "intense"),
+        ))
+        .unwrap()
+        .value;
     // Leaving now mints the exclusion tag.
-    pack.behaviour_edit(membership_action("Remove", media, "peak", false))
-        .await
-        .unwrap();
+    pack.session()
+        .edit(membership_action("Remove", media, "peak", false))
+        .unwrap()
+        .value;
 
     let renamed = pack
-        .behaviour_edit(rename_action("peak", "Climax"))
-        .await
-        .unwrap();
+        .session()
+        .edit(rename_action("peak", "Climax"))
+        .unwrap()
+        .value;
 
     let mut moved = renamed.renamed_tags.clone();
     moved.sort();

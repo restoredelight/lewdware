@@ -1,8 +1,7 @@
-//! Importing media into the pack, removing it, undo/redo over those edits, and the per-file
-//! attributes (title, source URL, popup role, behaviour media slots).
+//! Importing media into the pack (and filling a media slot as part of an import), and reading
+//! media and thumbnails back. Author edits to media go through `crate::session::Session`.
 
-use super::behaviour::{fill_media_slot_tx, slot_label};
-use super::labels::apply_tag;
+use super::behaviour::fill_media_slot_tx;
 use super::*;
 
 use std::{io, path::Path};
@@ -10,11 +9,9 @@ use std::{io, path::Path};
 use crate::{editor_db, history};
 use anyhow::{anyhow, Result};
 use rusqlite::{named_params, params, OptionalExtension, TransactionBehavior};
-use shared::behaviour::editor as behaviour_editor;
 use shared::{
     behaviour::MediaSlot,
     encode::{EncodedFile, FileInfo, FileInfoParts},
-    pack::Metadata,
     tags,
 };
 
@@ -426,45 +423,8 @@ impl MediaPack {
         Ok(self.thumbnails(&[id])?.pop().map(|(_, bytes)| bytes))
     }
 
-    pub async fn remove_files(&self, ids: Vec<u64>) -> Result<()> {
-        self.db_execute(move |conn| ops::library::remove_files(&conn, &ids))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
     pub async fn history_status(&self) -> Result<history::Status> {
         self.db_execute(move |conn| history::status(&conn)).await
-    }
-
-    pub async fn undo(&self) -> Result<history::Status> {
-        let status = self.db_execute(move |conn| history::undo(&conn)).await?;
-        self.reload_metadata_from_db().await?;
-        if status.at_saved_state {
-            self.mark_saved();
-        } else {
-            self.mark_unsaved();
-        }
-        Ok(status)
-    }
-
-    pub async fn redo(&self) -> Result<history::Status> {
-        let status = self.db_execute(move |conn| history::redo(&conn)).await?;
-        self.reload_metadata_from_db().await?;
-        if status.at_saved_state {
-            self.mark_saved();
-        } else {
-            self.mark_unsaved();
-        }
-        Ok(status)
-    }
-
-    pub(super) async fn reload_metadata_from_db(&self) -> Result<()> {
-        let metadata = self
-            .db_execute(move |conn| Metadata::read(&conn).map_err(Into::into))
-            .await?;
-        *self.metadata.write().unwrap() = metadata;
-        Ok(())
     }
 
     #[cfg(test)]
@@ -520,54 +480,6 @@ impl MediaPack {
         .await
     }
 
-    pub async fn add_mode(&self, file: Vec<u8>) -> Result<u64> {
-        let storage_bytes = file.len() as u64;
-        let id = self
-            .db_execute(move |connection| {
-                history::record(&connection, "Add custom mode", storage_bytes, &[], |tx| {
-                    tx.query_row(
-                        "INSERT INTO modes (file) VALUES (?) RETURNING id",
-                        params![file],
-                        |row| row.get(0),
-                    )
-                    .map_err(Into::into)
-                })
-            })
-            .await?;
-        self.mark_unsaved();
-        Ok(id)
-    }
-
-    pub async fn remove_mode(&self, id: u64) -> Result<()> {
-        self.db_execute(move |connection| {
-            let storage_bytes: u64 = connection.query_row(
-                "SELECT length(file) FROM modes WHERE id = ?",
-                [id],
-                |row| row.get(0),
-            )?;
-            history::record(
-                &connection,
-                "Remove custom mode",
-                storage_bytes,
-                &[],
-                |tx| {
-                    tx.execute("DELETE FROM modes WHERE id = ?", [id])?;
-                    Ok(())
-                },
-            )
-        })
-        .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    pub async fn set_source_url(&self, id: u64, url: Option<String>) -> Result<()> {
-        self.db_execute(move |conn| ops::set_source_url(&conn, id, url.as_deref()))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
     /// The active file with these bytes, if the pack already has one. `check_hash`'s answer with
     /// the identity attached, for the slot path -- which points at the existing file rather than
     /// skipping.
@@ -611,50 +523,6 @@ impl MediaPack {
         .await
     }
 
-    /// Unlike `add_file`, a name collision here is a deliberate user action (renaming an existing
-    /// file to a name they typed), so it's rejected with a clear error rather than silently
-    /// adjusted -- auto-renaming would mean the name shown afterwards isn't the one they asked
-    /// for, with no indication why.
-    /// The behaviour document is deliberately untouched: its media slots hold ids, so a rename
-    /// cannot invalidate one. This used to have to rewrite every slot naming the old name and
-    /// hand the document back for the front end to adopt -- the round trip that referencing by
-    /// id exists to remove (`design/behaviour-storage.md`, step 1).
-    pub async fn set_title(&self, id: u64, name: String) -> Result<()> {
-        self.db_execute(move |connection| ops::library::set_file_name(&connection, id, &name))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    /// Points a media slot at `media_id`, marking that file as scenery rather than popup content
-    /// if `new_to_pack` (see [`MediaAddition::new_to_pack`]).
-    ///
-    /// The two halves are one operation because they mean one thing to the author ("this is the
-    /// wallpaper") and because a slot filled without the marker would put the desktop background
-    /// in a popup. One history entry, so undo takes both back together.
-    pub async fn fill_media_slot(
-        &self,
-        slot: MediaSlot,
-        media_id: u64,
-        new_to_pack: bool,
-    ) -> Result<Option<u64>> {
-        let (result, changed) = self
-            .db_execute(move |conn| {
-                history::record_with_media_refs(&conn, slot_label(&slot), 0, |tx| {
-                    let deleted = fill_media_slot_tx(tx, &slot, media_id, new_to_pack)?;
-                    // The displaced file's bytes have to outlive the entry that dropped it, or undo
-                    // would restore a slot pointing at media the collector has taken away.
-                    let refs = [Some(media_id), deleted].into_iter().flatten().collect();
-                    Ok((deleted, refs))
-                })
-            })
-            .await?;
-        if changed {
-            self.mark_unsaved();
-        }
-        Ok(result)
-    }
-
     /// `fill_media_slot` folded into a media import that is still open, so importing the file and
     /// pointing the slot at it land as one undo step -- see `history::record_into_pending`. The
     /// caller finishes the import afterwards, naming the entry for the whole action.
@@ -681,79 +549,6 @@ impl MediaPack {
             .await?;
         self.mark_unsaved();
         Ok(result)
-    }
-
-    /// Empties a media slot, deleting the file it held if that file was only ever scenery.
-    ///
-    /// A file still carrying `__lewdware-non-popup` exists for this slot and nothing else, so
-    /// leaving it behind would litter the pack with images the author can't see in the media grid
-    /// as anything but clutter. One that has been un-marked ("show as popup") is real content and
-    /// stays. Either way it stays if another slot still references it -- a base wallpaper reused
-    /// by a timeline stage is Edgeware's ordinary case, and clearing the stage must not take the
-    /// pack's main wallpaper with it.
-    ///
-    /// Returns the id of the file it deleted, if any.
-    pub async fn clear_media_slot(&self, slot: MediaSlot) -> Result<Option<u64>> {
-        let (result, changed) = self
-            .db_execute(move |conn| {
-                history::record_with_media_refs(&conn, slot_label(&slot), 0, |tx| {
-                    let Some(media) = behaviour_editor::slot_value(tx, &slot)? else {
-                        return Ok((None, vec![]));
-                    };
-                    behaviour_editor::set_media_slot(tx, &slot, None)?;
-                    // After the slot is emptied, so "still referenced" means what it means once
-                    // the slot has let go of it.
-                    let deleted = delete_unreferenced_scenery(tx, media)?;
-                    let refs = deleted.map(|id| vec![id]).unwrap_or_default();
-                    Ok((deleted, refs))
-                })
-            })
-            .await?;
-        if changed {
-            self.mark_unsaved();
-        }
-        Ok(result)
-    }
-
-    /// Adds or removes `__lewdware-non-popup` on one file -- the "show as popup" toggle.
-    ///
-    /// Slot media carries the marker by default, and clearing it is how an author says "this is
-    /// also real content": the file stays the wallpaper and starts appearing in popups too. The
-    /// same toggle keeps any other file out of popups without involving a slot at all.
-    pub async fn set_shown_as_popup(&self, id: u64, shown: bool) -> Result<()> {
-        self.db_execute(move |conn| {
-            let label = if shown {
-                "Show media in popups"
-            } else {
-                "Hide media from popups"
-            };
-            history::record(&conn, label, 0, &[id], |tx| {
-                if shown {
-                    tx.execute(
-                        "DELETE FROM media_tags WHERE media_id = ? AND tag_id IN
-                         (SELECT id FROM tags WHERE name = ?)",
-                        params![id, tags::NON_POPUP_TAG],
-                    )?;
-                    Ok(())
-                } else {
-                    apply_tag(tx, id, tags::NON_POPUP_TAG)
-                }
-            })
-        })
-        .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    /// Moves audio between the mutually-exclusive background (unmarked) and popup roles.
-    pub async fn set_popup_audio(&self, ids: Vec<u64>, popup: bool) -> Result<()> {
-        if ids.is_empty() {
-            return Ok(());
-        }
-        self.db_execute(move |conn| ops::library::set_popup_audio(&conn, &ids, popup))
-            .await?;
-        self.mark_unsaved();
-        Ok(())
     }
 }
 

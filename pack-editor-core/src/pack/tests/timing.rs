@@ -4,8 +4,8 @@
 //! Ignored by default: it's a measurement, not a check. Run with
 //! `cargo test -p pack-editor-core --release timing -- --ignored --nocapture`.
 //!
-//! The times include a `spawn_blocking` hop and a pool checkout per call, which the synchronous
-//! `Session` won't have, so they're an upper bound on the database work itself.
+//! The first few times (the pool round trip, a bare write, reads) go through `spawn_blocking` and
+//! a pool checkout, as imports and saves do; the edits go through a `Session`, as the editor's do.
 
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ const TAGS: u64 = 100;
 const TAGS_PER_FILE: u64 = 3;
 const RUNS: usize = 5;
 
-async fn large_pack(dir: &Path) -> MediaPack {
+async fn large_pack(dir: &Path) -> Arc<MediaPack> {
     let pack = new_test_pack(&dir.join("big.lwpack"), dir, "Big").await;
     pack.db_execute(|mut conn| {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -63,21 +63,23 @@ async fn large_pack(dir: &Path) -> MediaPack {
         .unwrap();
     *pack.tail.lock().await = end;
 
-    pack.behaviour_edit(BehaviourAction::new("Enable", |tx: &Transaction<'_>| {
-        behaviour_editor::set_timeline_enabled(tx, true)
-    }))
-    .await
-    .unwrap();
-    for n in 0..8 {
-        pack.behaviour_edit(BehaviourAction::new(
-            "Add stage",
-            move |tx: &Transaction<'_>| {
-                behaviour_editor::add_stage(tx, None, None, &format!("Stage {n}")).map(|_| ())
-            },
-        ))
-        .await
+    let mut session = pack.session();
+    session
+        .edit(BehaviourAction::new("Enable", |tx: &Transaction<'_>| {
+            behaviour_editor::set_timeline_enabled(tx, true)
+        }))
         .unwrap();
+    for n in 0..8 {
+        session
+            .edit(BehaviourAction::new(
+                "Add stage",
+                move |tx: &Transaction<'_>| {
+                    behaviour_editor::add_stage(tx, None, None, &format!("Stage {n}")).map(|_| ())
+                },
+            ))
+            .unwrap();
     }
+    drop(session);
     pack
 }
 
@@ -161,90 +163,6 @@ async fn timing() {
     })
     .await;
 
-    time("set timeline label", |i| {
-        let pack = &pack;
-        async move {
-            pack.behaviour_edit(BehaviourAction::new(
-                "Rename",
-                move |tx: &Transaction<'_>| {
-                    behaviour_editor::set_timeline_label(tx, Some(&format!("Run {i}")))
-                },
-            ))
-            .await
-            .unwrap();
-        }
-    })
-    .await;
-
-    time("set stage label", |i| {
-        let (pack, stage) = (&pack, stage.clone());
-        async move {
-            pack.behaviour_edit(BehaviourAction::new(
-                "Rename",
-                move |tx: &Transaction<'_>| {
-                    behaviour_editor::set_stage_label(tx, &stage, &format!("Renamed {i}"))
-                },
-            ))
-            .await
-            .unwrap();
-        }
-    })
-    .await;
-
-    time("add stage", |i| {
-        let pack = &pack;
-        async move {
-            pack.behaviour_edit(BehaviourAction::new("Add", move |tx: &Transaction<'_>| {
-                behaviour_editor::add_stage(tx, None, None, &format!("Extra {i}")).map(|_| ())
-            }))
-            .await
-            .unwrap();
-        }
-    })
-    .await;
-
-    time("tag one file", |i| {
-        let pack = &pack;
-        async move {
-            pack.add_tag_to_files(vec![1], format!("single-{i}"))
-                .await
-                .unwrap();
-        }
-    })
-    .await;
-
-    time("rename tag", |i| {
-        let pack = &pack;
-        async move {
-            let from = if i == 0 {
-                "tag-1".to_string()
-            } else {
-                format!("renamed-{}", i - 1)
-            };
-            pack.rename_tag(from, format!("renamed-{i}")).await.unwrap();
-        }
-    })
-    .await;
-
-    time("tag every file (bulk)", |i| {
-        let (pack, all) = (&pack, all.clone());
-        async move {
-            pack.add_tag_to_files(all, format!("bulk-{i}"))
-                .await
-                .unwrap();
-        }
-    })
-    .await;
-
-    time("undo (alternating with redo)", |_| {
-        let pack = &pack;
-        async move {
-            pack.undo().await.unwrap();
-            pack.redo().await.unwrap();
-        }
-    })
-    .await;
-
     time("history status", |_| {
         let pack = &pack;
         async move {
@@ -271,9 +189,8 @@ async fn timing() {
     })
     .await;
 
-    // The same kinds of edit through `Session`, which adds a changeset observer and re-reads the
-    // files an edit touched into its index.
-    let pack = std::sync::Arc::new(pack);
+    // Edits, through `Session`: a changeset observer, and a re-read of the files an edit touched
+    // into its index.
     let mut session = crate::session::Session::open(pack.clone()).unwrap();
     let sync_time = |name: &str, run: &mut dyn FnMut(usize)| {
         let mut times = Vec::new();
@@ -286,6 +203,23 @@ async fn timing() {
     };
     sync_time("session: open (index every file)", &mut |_| {
         crate::session::Session::open(pack.clone()).unwrap();
+    });
+    sync_time("session: set timeline label", &mut |i| {
+        session
+            .edit(BehaviourAction::new(
+                "Rename",
+                move |tx: &Transaction<'_>| {
+                    behaviour_editor::set_timeline_label(tx, Some(&format!("Run {i}")))
+                },
+            ))
+            .unwrap();
+    });
+    sync_time("session: add stage", &mut |i| {
+        session
+            .edit(BehaviourAction::new("Add", move |tx: &Transaction<'_>| {
+                behaviour_editor::add_stage(tx, None, None, &format!("Extra {i}")).map(|_| ())
+            }))
+            .unwrap();
     });
     sync_time("session: set stage label", &mut |i| {
         let stage = stage.clone();

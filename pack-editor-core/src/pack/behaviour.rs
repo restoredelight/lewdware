@@ -17,26 +17,6 @@ use shared::{
 };
 
 impl MediaPack {
-    /// Writes a named blob into the pack's generic `pack_data` table (e.g. `"behaviour"` for the
-    /// Edgeware importer's converted behaviour.json) -- `name` is the table's primary key, so a
-    /// repeat write for the same name replaces it.
-    pub async fn set_pack_data(&self, name: &str, blob: Vec<u8>) -> Result<()> {
-        let name = name.to_string();
-        let label = format!("Edit pack data \"{name}\"");
-        self.db_execute(move |connection| {
-            history::record(&connection, &label, 0, &[], |tx| {
-                tx.execute(
-                    "INSERT OR REPLACE INTO pack_data (name, blob) VALUES (?, ?)",
-                    params![name, blob],
-                )?;
-                Ok(())
-            })
-        })
-        .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
     /// Reads a named blob from the pack's `pack_data` table (e.g. `"behaviour"`). `None` if the
     /// pack doesn't carry an entry with this name -- a pack predating this key, or never written
     /// by a tool that populates it, is expected, not an error. Mirrors the engine's own
@@ -86,21 +66,6 @@ impl MediaPack {
         Ok(())
     }
 
-    /// Replaces the whole document in one history entry.
-    ///
-    /// Author edits normally go through [`MediaPack::behaviour_edit`]. This remains available for
-    /// callers that genuinely need an undoable whole-document replacement and for test setup.
-    pub async fn replace_behaviour(&self, behaviour: Behaviour, label: String) -> Result<()> {
-        self.db_execute(move |connection| {
-            history::record(&connection, &label, 0, &[], |tx| {
-                write_behaviour(tx, &behaviour)
-            })
-        })
-        .await?;
-        self.mark_unsaved();
-        Ok(())
-    }
-
     /// Points each of `slots` at `media_id`, but only those still empty.
     pub async fn fill_empty_slots_from_conversion(
         &self,
@@ -135,10 +100,7 @@ impl MediaPack {
         Ok(filled)
     }
 
-    /// Runs one read against the behaviour tables.
-    ///
-    /// The query half of [`MediaPack::behaviour_edit`]: hops to the blocking pool and hands the
-    /// closure a connection.
+    /// Runs one read against the behaviour tables, on a pooled connection off the calling thread.
     pub async fn behaviour_query<T, F>(&self, query: F) -> Result<T>
     where
         T: Send + 'static,
@@ -146,50 +108,32 @@ impl MediaPack {
     {
         self.db_execute(move |conn| query(&conn)).await
     }
-
-    /// Runs one author action against the behaviour tables.
-    ///
-    /// Every typed behaviour mutation goes through here, because they all need the same envelope
-    /// and getting it subtly different in twenty places is exactly how the old whole-document
-    /// writer accumulated its defects. The envelope is:
-    ///
-    /// - **One transaction, one undo entry.** `edit` runs inside `history::record_with_media_refs`,
-    ///   which records a changeset the size of what actually changed and skips the entry entirely
-    ///   when nothing did. `label` is the author's word for what they did ("Edit caption"), because
-    ///   that is what they will look for in the undo list.
-    /// - **The action is prepared first**, inside the same transaction, and what it works out is
-    ///   what the rest of it runs on. [`Prepared::tag_actions`] run before the document write and
-    ///   [`Prepared::retiring`] after it, so a rename and the tag it renames cannot come apart under
-    ///   undo, and "is this still referenced?" is asked of the document the edit produced.
-    /// - **The two phases share one decision, by value.** `prepare` returns it and `apply` receives
-    ///   it. Restricting a stage names its new tag once; naming it again in the second phase would
-    ///   give a different answer, because the first has already taken the name.
-    ///
-    /// `apply` writes; it does not first check whether writing is necessary. An `oninput` that
-    /// lands on the value already stored still runs its UPDATE, and still spends no undo entry and
-    /// leaves the pack saved -- because the changeset it produces is empty, which is what both of
-    /// those now key off. Asking the database what it already holds, so as to not write it again,
-    /// only bought a second answer to a question the changeset was already answering.
-    pub async fn behaviour_edit<P: Send + 'static>(
-        &self,
-        action: BehaviourAction<P>,
-    ) -> Result<BehaviourOutcome> {
-        let mut action = Some(action);
-        let (outcome, changed) = self
-            .db_execute(move |connection| {
-                behaviour_edit_on(&connection, action.take().expect("the edit runs once"))
-            })
-            .await?;
-        if changed {
-            self.mark_unsaved();
-        }
-        Ok(outcome)
-    }
 }
 
-/// The body of [`MediaPack::behaviour_edit`], on a connection the caller holds: one transaction,
-/// one undo entry. Returns the outcome and whether the edit changed anything (an empty changeset
-/// is not a change, and records no entry). Doesn't mark the pack unsaved.
+/// Runs one author action against the behaviour tables, on a connection the caller holds
+/// ([`Session::edit`](crate::session::Session::edit) is the caller). Returns the outcome and
+/// whether the edit changed anything. Doesn't mark the pack unsaved.
+///
+/// Every typed behaviour mutation goes through here, because they all need the same envelope
+/// and getting it subtly different in twenty places is exactly how the old whole-document
+/// writer accumulated its defects. The envelope is:
+///
+/// - **One transaction, one undo entry.** `edit` runs inside `history::record_with_media_refs`,
+///   which records a changeset the size of what actually changed and skips the entry entirely
+///   when nothing did. `label` is the author's word for what they did ("Edit caption"), because
+///   that is what they will look for in the undo list.
+/// - **The action is prepared first**, inside the same transaction, and what it works out is
+///   what the rest of it runs on. [`Prepared::tag_actions`] run before the document write and
+///   [`Prepared::retiring`] after it, so a rename and the tag it renames cannot come apart under
+///   undo, and "is this still referenced?" is asked of the document the edit produced.
+/// - **The two phases share one decision, by value.** `prepare` returns it and `apply` receives
+///   it. Restricting a stage names its new tag once; naming it again in the second phase would
+///   give a different answer, because the first has already taken the name.
+///
+/// `apply` writes; it does not first check whether writing is necessary. An `oninput` that
+/// lands on the value already stored still runs its UPDATE, and still spends no undo entry and
+/// leaves the pack saved -- because the changeset it produces is empty, which is what both of
+/// those now key off.
 pub fn behaviour_edit_on<P: Send + 'static>(
     connection: &rusqlite::Connection,
     action: BehaviourAction<P>,

@@ -5,9 +5,11 @@ use crate::session::Session;
 #[tokio::test]
 async fn discarded_working_copy_waits_for_checked_out_connection() {
     let data = tempfile::tempdir().unwrap();
-    let pack = MediaPack::new_unsaved(data.path(), "Discard")
-        .await
-        .unwrap();
+    let pack = Arc::new(
+        MediaPack::new_unsaved(data.path(), "Discard")
+            .await
+            .unwrap(),
+    );
     let dir = pack.dir().to_path_buf();
     let lock = draft_lock_path(data.path(), pack.id());
     let connection = pack.connection().unwrap();
@@ -40,7 +42,7 @@ async fn lifecycle_cleanup_with_session_owning_final_pack_reference() {
     let data = tempfile::tempdir().unwrap();
     let original = data.path().join("original.lwpack");
     let copy = data.path().join("copy.lwpack");
-    let pack = Arc::new(new_test_pack(&original, data.path(), "Original").await);
+    let pack = new_test_pack(&original, data.path(), "Original").await;
     pack.save().await.unwrap();
     let old_dir = pack.dir().to_path_buf();
     let mut session = Session::open(pack.clone()).unwrap();
@@ -64,11 +66,11 @@ async fn lifecycle_cleanup_with_session_owning_final_pack_reference() {
     drop(session);
     assert!(!copy_dir.exists());
 
-    let reopened = MediaPack::open(copy, data.path()).await.unwrap();
+    let reopened = Arc::new(MediaPack::open(copy, data.path()).await.unwrap());
     assert_eq!(reopened.name(), "Edited copy");
     reopened.close().await;
 
-    let original = MediaPack::open(original, data.path()).await.unwrap();
+    let original = Arc::new(MediaPack::open(original, data.path()).await.unwrap());
     assert_eq!(original.name(), "Original");
     original.close().await;
 }

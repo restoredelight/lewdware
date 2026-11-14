@@ -16,14 +16,14 @@ async fn embedded_modes_roundtrip_through_database_history() {
     let pack = new_test_pack(&output.path().join("modes.lwpack"), data.path(), "Modes").await;
     let bytes = include_bytes!("../../../../default-modes/sandbox/build/Sandbox.lwmode").to_vec();
 
-    let id = pack.add_mode(bytes.clone()).await.unwrap();
+    let id = pack.session().add_mode(bytes.clone()).unwrap().value.id;
     assert_eq!(pack.get_modes().await.unwrap(), vec![(id, bytes.clone())]);
 
-    pack.remove_mode(id).await.unwrap();
+    pack.session().remove_mode(id).unwrap();
     assert!(pack.get_modes().await.unwrap().is_empty());
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert_eq!(pack.get_modes().await.unwrap().len(), 1);
-    pack.redo().await.unwrap();
+    pack.session().redo().unwrap();
     assert!(pack.get_modes().await.unwrap().is_empty());
 }
 
@@ -62,9 +62,9 @@ async fn imported_media_undo_keeps_its_bytes_in_the_pack_for_redo() {
 
     // The encoded file went into the pack; the copy the encoder wrote is gone.
     assert!(!staged.exists());
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert!(pack.get_files().await.unwrap().is_empty());
-    pack.redo().await.unwrap();
+    pack.session().redo().unwrap();
     let restored = pack.get_files().await.unwrap();
     assert_eq!(restored[0].id, media.file().id);
     assert_eq!(
@@ -109,7 +109,7 @@ async fn reimporting_soft_deleted_content_restores_its_existing_media_row() {
         .unwrap()
         .unwrap();
     pack.finish_media_import(first_history, None).await.unwrap();
-    pack.remove_files(vec![first.file().id]).await.unwrap();
+    pack.session().remove_files(&[first.file().id]).unwrap();
 
     let redundant_path = pack.dir.join("second.opus");
     tokio::fs::write(&redundant_path, bytes).await.unwrap();
@@ -136,9 +136,9 @@ async fn reimporting_soft_deleted_content_restores_its_existing_media_row() {
 
     assert_eq!(restored.file().id, first.file().id);
     assert!(!redundant_path.exists());
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert!(pack.get_files().await.unwrap().is_empty());
-    pack.redo().await.unwrap();
+    pack.session().redo().unwrap();
     assert_eq!(pack.get_files().await.unwrap()[0].id, first.file().id);
 }
 
@@ -155,7 +155,6 @@ async fn pending_import_is_not_trimmed_by_concurrent_history_entries() {
     let history_id = pack.begin_media_import().await.unwrap();
     for index in 0u64..105 {
         pack.set_pack_data("test", index.to_le_bytes().to_vec())
-            .await
             .unwrap();
     }
     let pending_exists = pack
@@ -199,11 +198,11 @@ async fn pending_import_is_not_trimmed_by_concurrent_history_entries() {
     }
     assert_eq!(stored(&pack).await, 104);
     assert!(pack.history_status().await.unwrap().can_undo);
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert_eq!(stored(&pack).await, 103);
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert_eq!(stored(&pack).await, 102);
-    pack.redo().await.unwrap();
+    pack.session().redo().unwrap();
     assert_eq!(stored(&pack).await, 103);
 }
 
@@ -224,7 +223,6 @@ async fn trimming_the_oldest_entries_leaves_the_rest_undoable_in_order() {
 
     for index in 0u64..105 {
         pack.set_pack_data("counter", index.to_le_bytes().to_vec())
-            .await
             .unwrap();
     }
     assert_eq!(stored(&pack).await, 104);
@@ -241,7 +239,7 @@ async fn trimming_the_oldest_entries_leaves_the_rest_undoable_in_order() {
 
     // The hundred that survived, newest first. Undoing the write that stored `n` leaves `n - 1`.
     for expected in (4u64..104).rev() {
-        pack.undo().await.unwrap();
+        pack.session().undo().unwrap();
         assert_eq!(stored(&pack).await, expected);
     }
 
@@ -278,15 +276,14 @@ async fn undo_does_not_resurrect_garbage_from_a_discarded_redo_branch() {
     .await
     .unwrap();
     pack.finish_media_import(history_id, None).await.unwrap();
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
 
     pack.set_metadata(&Metadata {
         name: "A new branch".into(),
         ..Default::default()
     })
-    .await
     .unwrap();
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert!(pack.get_files().await.unwrap().is_empty());
     assert_eq!(
         pack.history_status().await.unwrap().redo_label.as_deref(),
@@ -328,10 +325,10 @@ async fn bulk_remove_and_restore_exceeds_sqlite_variable_limit() {
     .unwrap();
 
     let ids = (1..=COUNT).collect::<Vec<_>>();
-    pack.remove_files(ids.clone()).await.unwrap();
+    pack.session().remove_files(&ids).unwrap();
     assert!(pack.get_files().await.unwrap().is_empty());
     assert!(pack.history_status().await.unwrap().can_undo);
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert_eq!(pack.get_files().await.unwrap().len() as u64, COUNT);
 }
 
@@ -352,16 +349,14 @@ async fn undo_survives_a_changeset_whose_own_cascade_beat_it_to_a_row() {
     .await;
     let media = insert_staged_audio(&pack, b"tagged").await;
 
-    pack.create_and_add_tag(media, "fresh".to_string())
-        .await
-        .unwrap();
+    pack.session().add_tag_to_files(&[media], "fresh").unwrap();
     assert_eq!(pack.get_tags(media).await.unwrap(), vec!["fresh"]);
 
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert!(pack.get_tags(media).await.unwrap().is_empty());
     assert!(pack.get_all_tags().await.unwrap().is_empty());
 
-    pack.redo().await.unwrap();
+    pack.session().redo().unwrap();
     assert_eq!(pack.get_tags(media).await.unwrap(), vec!["fresh"]);
 }
 
@@ -378,7 +373,7 @@ async fn removed_media_can_be_restored_with_its_row_tags_and_bytes_after_save() 
         .unwrap();
     let original = pack.get_files().await.unwrap().remove(0);
 
-    pack.remove_files(vec![id]).await.unwrap();
+    pack.session().remove_files(&[id]).unwrap();
     assert!(pack.get_files().await.unwrap().is_empty());
     pack.save().await.unwrap();
 
@@ -387,7 +382,7 @@ async fn removed_media_can_be_restored_with_its_row_tags_and_bytes_after_save() 
     }).await.unwrap();
     assert_eq!(history_tables_in_pack_index, 0);
 
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     let restored = pack.get_files().await.unwrap().remove(0);
     assert_eq!(restored.id, original.id);
     assert_eq!(restored.file_name, original.file_name);
@@ -398,7 +393,7 @@ async fn removed_media_can_be_restored_with_its_row_tags_and_bytes_after_save() 
     let (restored_bytes, _) = pack.get_view().unwrap().get_file_data(id).await.unwrap();
     assert_eq!(restored_bytes, bytes);
 
-    pack.remove_files(vec![id]).await.unwrap();
+    pack.session().remove_files(&[id]).unwrap();
     assert!(pack.get_files().await.unwrap().is_empty());
 }
 
@@ -420,7 +415,7 @@ async fn purging_evicted_media_history_removes_only_its_rows_and_clears_its_byte
         })
         .await
         .unwrap();
-    pack.remove_files(vec![staged]).await.unwrap();
+    pack.session().remove_files(&[staged]).unwrap();
     pack.db_execute(|conn| {
         conn.execute("DELETE FROM history_entries", [])?;
         Ok(())
@@ -464,7 +459,7 @@ async fn closing_a_saved_pack_removes_its_working_copy() {
     )
     .await;
     let id = insert_staged_audio(&pack, b"temporary").await;
-    pack.remove_files(vec![id]).await.unwrap();
+    pack.session().remove_files(&[id]).unwrap();
     pack.save().await.unwrap();
     let working_dir = pack.dir().to_path_buf();
     assert!(working_dir.exists());
@@ -643,8 +638,8 @@ async fn set_title_rejects_a_colliding_name() {
         .unwrap();
 
     let err = pack
-        .set_title(second.id, first.file_name.clone())
-        .await
+        .session()
+        .rename_file(second.id, &first.file_name)
         .unwrap_err();
     assert!(err.to_string().contains("already exists"));
 
@@ -663,12 +658,9 @@ async fn renaming_media_leaves_the_slots_pointing_at_it_alone() {
     let pack = new_test_pack(&tmp.path().join("refs.lwpack"), data_dir.path(), "Refs").await;
     let media = insert_staged_audio(&pack, b"wallpaper").await;
     pack.fill_media_slot(MediaSlot::Wallpaper, media, true)
-        .await
         .unwrap();
 
-    pack.set_title(media, "renamed.png".to_string())
-        .await
-        .unwrap();
+    pack.session().rename_file(media, "renamed.png").unwrap();
 
     let behaviour = read_pack_behaviour(&pack).await;
     assert_eq!(behaviour.content.wallpaper, Some(media));
@@ -680,11 +672,11 @@ async fn renaming_media_leaves_the_slots_pointing_at_it_alone() {
 
     // Deleting it is the one thing that does have to clear the slot, or it is left pointing
     // at media the pack no longer has.
-    pack.remove_files(vec![media]).await.unwrap();
+    pack.session().remove_files(&[media]).unwrap();
     let behaviour = read_pack_behaviour(&pack).await;
     assert_eq!(behaviour.content.wallpaper, None);
 
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert_eq!(
         read_pack_behaviour(&pack).await.content.wallpaper,
         Some(media)
@@ -696,7 +688,7 @@ async fn renaming_media_leaves_the_slots_pointing_at_it_alone() {
         .iter()
         .any(|file| file.id == media));
 
-    pack.redo().await.unwrap();
+    pack.session().redo().unwrap();
     assert_eq!(read_pack_behaviour(&pack).await.content.wallpaper, None);
     assert!(!pack
         .get_files()

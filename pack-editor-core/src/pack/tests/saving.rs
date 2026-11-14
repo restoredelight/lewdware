@@ -15,9 +15,11 @@ use std::{
 #[tokio::test]
 async fn draft_lock_blocks_concurrent_recovery_and_normal_close_preserves_the_draft() {
     let data = tempdir().unwrap();
-    let pack = MediaPack::new_unsaved(data.path(), "Locked draft")
-        .await
-        .unwrap();
+    let pack = Arc::new(
+        MediaPack::new_unsaved(data.path(), "Locked draft")
+            .await
+            .unwrap(),
+    );
     let id = pack.id();
     let dir = pack.dir().to_path_buf();
     let lock_path = draft_lock_path(data.path(), id);
@@ -34,7 +36,7 @@ async fn draft_lock_blocks_concurrent_recovery_and_normal_close_preserves_the_dr
     assert!(dir.join("index.db").is_file());
     assert!(!lock_path.exists());
 
-    let recovered = MediaPack::recover_unsaved(data.path(), id).await.unwrap();
+    let recovered = Arc::new(MediaPack::recover_unsaved(data.path(), id).await.unwrap());
     assert!(lock_path.is_file());
     recovered.close_and_discard().await;
     drop(recovered);
@@ -46,9 +48,11 @@ async fn draft_lock_blocks_concurrent_recovery_and_normal_close_preserves_the_dr
 async fn destinationless_pack_uses_its_generated_id_on_first_save() {
     let output = tempdir().unwrap();
     let data = tempdir().unwrap();
-    let pack = MediaPack::new_unsaved(data.path(), "Untitled Pack")
-        .await
-        .unwrap();
+    let pack = Arc::new(
+        MediaPack::new_unsaved(data.path(), "Untitled Pack")
+            .await
+            .unwrap(),
+    );
     let id = pack.header.read().unwrap().id;
     assert!(pack.path().is_none());
     assert!(pack.dir().ends_with(id.to_string()));
@@ -67,14 +71,16 @@ async fn destinationless_pack_uses_its_generated_id_on_first_save() {
 #[tokio::test]
 async fn destinationless_pack_can_be_recovered_from_its_working_directory() {
     let data = tempdir().unwrap();
-    let pack = MediaPack::new_unsaved(data.path(), "Crash draft")
-        .await
-        .unwrap();
+    let pack = Arc::new(
+        MediaPack::new_unsaved(data.path(), "Crash draft")
+            .await
+            .unwrap(),
+    );
     let id = pack.id();
     pack.close().await;
     drop(pack);
 
-    let recovered = MediaPack::recover_unsaved(data.path(), id).await.unwrap();
+    let recovered = Arc::new(MediaPack::recover_unsaved(data.path(), id).await.unwrap());
     assert_eq!(recovered.name(), "Crash draft");
     assert_eq!(recovered.id(), id);
     assert!(recovered.path().is_none());
@@ -92,7 +98,7 @@ async fn save_and_reopen_preserves_metadata() {
     pack.close().await;
     drop(pack);
 
-    let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
+    let pack2 = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
     assert_eq!(pack2.name(), "My Pack");
     assert!(pack2.is_saved());
 }
@@ -104,20 +110,20 @@ async fn granular_metadata_edits_are_independent_undo_entries() {
     let pack_path = tmp.path().join("metadata-fields.lwpack");
     let pack = new_test_pack(&pack_path, data_dir.path(), "Original").await;
 
-    pack.set_metadata_name("Renamed".into(), "Edit pack name".into())
-        .await
+    pack.session()
+        .set_metadata(MetadataField::Name("Renamed".into()))
         .unwrap();
-    pack.set_metadata_creator(Some("Creator".into()), "Edit pack creator".into())
-        .await
+    pack.session()
+        .set_metadata(MetadataField::Creator(Some("Creator".into())))
         .unwrap();
     assert_eq!(pack.metadata().name, "Renamed");
     assert_eq!(pack.metadata().creator.as_deref(), Some("Creator"));
 
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert_eq!(pack.metadata().name, "Renamed");
     assert_eq!(pack.metadata().creator, None);
 
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     assert_eq!(pack.metadata().name, "Original");
 }
 
@@ -168,7 +174,7 @@ async fn an_edit_after_the_export_stays_out_of_that_commit_and_dirty() {
     let tmp = tempdir().unwrap();
     let data_dir = tempdir().unwrap();
     let pack_path = tmp.path().join("snapshot.lwpack");
-    let pack = Arc::new(new_test_pack(&pack_path, data_dir.path(), "Before snapshot").await);
+    let pack = new_test_pack(&pack_path, data_dir.path(), "Before snapshot").await;
     insert_staged_audio(&pack, &vec![7; 2 * 1024 * 1024]).await;
 
     edit_after_export(&pack, &pack_path, || async {
@@ -177,7 +183,6 @@ async fn an_edit_after_the_export_stays_out_of_that_commit_and_dirty() {
             name: "Edited while saving".into(),
             ..Default::default()
         })
-        .await
         .unwrap();
     })
     .await;
@@ -211,7 +216,7 @@ async fn a_file_imported_after_the_export_waits_for_the_next_save() {
     let tmp = tempdir().unwrap();
     let data_dir = tempdir().unwrap();
     let pack_path = tmp.path().join("staged.lwpack");
-    let pack = Arc::new(new_test_pack(&pack_path, data_dir.path(), "Staged").await);
+    let pack = new_test_pack(&pack_path, data_dir.path(), "Staged").await;
     let first = insert_staged_audio(&pack, &[1; 5000]).await;
     let mut late = None;
     edit_after_export(&pack, &pack_path, || async {
@@ -228,11 +233,11 @@ async fn a_file_imported_after_the_export_waits_for_the_next_save() {
     assert_eq!(committed.keys().copied().collect::<Vec<_>>(), vec![first]);
     let offset: u64 = pack
         .db_execute(move |conn| {
-            Ok(conn.query_row(
-                "SELECT \"offset\" FROM media WHERE id = ?",
-                [late],
-                |row| row.get(0),
-            )?)
+            Ok(
+                conn.query_row("SELECT \"offset\" FROM media WHERE id = ?", [late], |row| {
+                    row.get(0)
+                })?,
+            )
         })
         .await
         .unwrap();
@@ -252,7 +257,7 @@ async fn removing_media_during_save_keeps_undo_bytes_alive() {
     let tmp = tempdir().unwrap();
     let data_dir = tempdir().unwrap();
     let pack_path = tmp.path().join("snapshot-remove.lwpack");
-    let pack = Arc::new(new_test_pack(&pack_path, data_dir.path(), "Snapshot remove").await);
+    let pack = new_test_pack(&pack_path, data_dir.path(), "Snapshot remove").await;
     let bytes = vec![9; 2 * 1024 * 1024];
     let path = pack.dir.join("snapshot-remove.opus");
     tokio::fs::write(&path, &bytes).await.unwrap();
@@ -273,12 +278,12 @@ async fn removing_media_during_save_keeps_undo_bytes_alive() {
         .unwrap();
 
     edit_after_export(&pack, &pack_path, || async {
-        pack.remove_files(vec![media.id]).await.unwrap();
+        pack.session().remove_files(&[media.id]).unwrap();
     })
     .await;
 
     assert!(!pack.is_saved());
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
     let (restored, _) = pack
         .get_view()
         .unwrap()
@@ -298,7 +303,7 @@ async fn a_compaction_does_not_block_archive_previews_while_copying() {
     let second_bytes = vec![2; 2 * 1024 * 1024];
     let second = insert_staged_audio(&pack, &second_bytes).await;
     pack.save().await.unwrap();
-    pack.remove_files(vec![first]).await.unwrap();
+    pack.session().remove_files(&[first]).unwrap();
     pack.save().await.unwrap();
 
     let view = pack.get_view().unwrap();
@@ -354,7 +359,7 @@ async fn a_compaction_writes_only_live_media_contiguously_in_order() {
         ids.push(insert_staged_audio(&pack, content).await);
     }
     pack.save().await.unwrap();
-    pack.remove_files(vec![ids[1], ids[4]]).await.unwrap();
+    pack.session().remove_files(&[ids[1], ids[4]]).unwrap();
     pack.save().await.unwrap();
     // Otherwise undo could bring the deleted files back, and the compaction would keep them.
     drop_history(&pack).await;
@@ -385,7 +390,7 @@ async fn a_compaction_writes_only_live_media_contiguously_in_order() {
     pack.close().await;
     drop(pack);
 
-    let reopened = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
+    let reopened = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
     let view = reopened.get_view().unwrap();
     for &i in &live {
         assert_eq!(view.get_file_data(ids[i]).await.unwrap().0, contents[i]);
@@ -406,7 +411,7 @@ async fn file_content_survives_save_and_reopen() {
     pack.close().await;
     drop(pack);
 
-    let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
+    let pack2 = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
     let view = pack2.get_view().unwrap();
     let (data, _) = view.get_file_data(file_id).await.unwrap();
     assert_eq!(data.as_slice(), content.as_slice());
@@ -423,13 +428,12 @@ async fn unsaved_recovery_reads_metadata_from_the_working_database() {
         name: "Modified Name".to_string(),
         ..Default::default()
     })
-    .await
     .unwrap();
     // Drop without calling save(): the working copy has work to commit, so it stays.
     pack.close().await;
     drop(pack);
 
-    let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
+    let pack2 = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
     assert_eq!(pack2.name(), "Modified Name");
     assert!(!pack2.is_saved());
 }
@@ -443,7 +447,7 @@ async fn unsaved_recovery_tolerates_an_interrupted_in_place_archive_tail() {
     let bytes = b"media remains before the damaged database tail";
     let media_id = insert_staged_audio(&pack, bytes).await;
     pack.save().await.unwrap();
-    pack.set_pack_data("unsaved", vec![1]).await.unwrap();
+    pack.set_pack_data("unsaved", vec![1]).unwrap();
 
     let index_offset = pack.header.read().unwrap().index_offset;
     fs::OpenOptions::new()
@@ -455,7 +459,7 @@ async fn unsaved_recovery_tolerates_an_interrupted_in_place_archive_tail() {
     pack.close().await;
     drop(pack);
 
-    let reopened = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
+    let reopened = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
     assert!(!reopened.is_saved());
     assert_eq!(
         reopened
@@ -478,7 +482,7 @@ async fn unsaved_recovery_tolerates_a_readable_but_corrupt_archive_index() {
     let bytes = b"media remains valid before the overwritten database";
     let media_id = insert_staged_audio(&pack, bytes).await;
     pack.save().await.unwrap();
-    pack.set_pack_data("unsaved", vec![1]).await.unwrap();
+    pack.set_pack_data("unsaved", vec![1]).unwrap();
 
     let (index_offset, index_length) = {
         let header = pack.header.read().unwrap();
@@ -493,7 +497,7 @@ async fn unsaved_recovery_tolerates_a_readable_but_corrupt_archive_index() {
     pack.close().await;
     drop(pack);
 
-    let reopened = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
+    let reopened = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
     assert!(!reopened.is_saved());
     assert_eq!(
         reopened
@@ -519,13 +523,12 @@ async fn metadata_needs_no_separate_recovery_file() {
         name: "Modified Name".to_string(),
         ..Default::default()
     })
-    .await
     .unwrap();
     assert!(!pack.dir().join("Metadata").exists());
     pack.close().await;
     drop(pack);
 
-    let recovered = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
+    let recovered = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
     assert_eq!(recovered.name(), "Modified Name");
     assert!(!recovered.is_saved());
 }
@@ -545,7 +548,7 @@ async fn staged_file_recoverable_before_save() {
     pack.close().await;
     drop(pack);
 
-    let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
+    let pack2 = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
     let view = pack2.get_view().unwrap();
     let (data, _) = view.get_file_data(file_id).await.unwrap();
     assert_eq!(data.as_slice(), content.as_slice());
@@ -568,7 +571,7 @@ async fn all_files_survive_multi_file_save_and_reopen() {
     pack.close().await;
     drop(pack);
 
-    let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
+    let pack2 = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
     let view = pack2.get_view().unwrap();
     for (i, expected) in payloads.iter().enumerate() {
         let (data, _) = view.get_file_data(ids[i]).await.unwrap();
@@ -605,7 +608,7 @@ async fn deleting_files_then_resaving_preserves_surviving_content() {
     // writer has to shift several contiguous runs by different amounts.
     let deleted_indices = [2usize, 3, 9, 15, 20];
     let deleted_ids: Vec<u64> = deleted_indices.iter().map(|&i| ids[i]).collect();
-    pack.remove_files(deleted_ids).await.unwrap();
+    pack.session().remove_files(&deleted_ids).unwrap();
 
     // The save appends; the compaction after it leaves no gaps (with history gone, so it has
     // no deleted media to keep for undo).
@@ -627,7 +630,7 @@ async fn deleting_files_then_resaving_preserves_surviving_content() {
     pack.close().await;
     drop(pack);
 
-    let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
+    let pack2 = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
     let view = pack2.get_view().unwrap();
 
     for (i, content) in contents.iter().enumerate() {
@@ -668,7 +671,7 @@ async fn many_new_files_survive_sequential_first_save() {
     pack.close().await;
     drop(pack);
 
-    let pack2 = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
+    let pack2 = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
     let view = pack2.get_view().unwrap();
 
     for (i, content) in contents.iter().enumerate() {
@@ -704,7 +707,7 @@ async fn stress_large_pack_resave_does_not_hang() {
     // Scatter deletions every 7th file, matching the "delete scattered files"
     // scenario the parallel gap-closing loop is meant for.
     let deleted: Vec<u64> = (0..n).step_by(7).map(|i| ids[i]).collect();
-    pack.remove_files(deleted).await.unwrap();
+    pack.session().remove_files(&deleted).unwrap();
 
     tokio::time::timeout(std::time::Duration::from_secs(30), pack.save())
         .await
@@ -748,7 +751,7 @@ async fn stress_repeated_cycles_with_larger_files_does_not_hang() {
             break;
         }
         let to_delete: Vec<u64> = remaining.iter().step_by(9).map(|f| f.id).collect();
-        pack.remove_files(to_delete).await.unwrap();
+        pack.session().remove_files(&to_delete).unwrap();
     }
     let _ = ids;
 }
@@ -793,7 +796,7 @@ async fn an_imported_file_survives_pack_drop_and_leftovers_are_swept_on_reopen()
 
     drop(pack);
 
-    let reopened = MediaPack::open(pack_path, data_dir.path()).await.unwrap();
+    let reopened = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
     assert!(!abandoned_staging.exists());
     assert_eq!(reopened.get_files().await.unwrap()[0].id, media.id);
     assert_eq!(
@@ -822,7 +825,7 @@ async fn save_as_writes_the_live_media_back_to_back_and_leaves_the_original() {
     pack.save().await.unwrap();
     let original = engine_view(&path).unwrap();
     // Unsaved: B deleted (undo could still bring it back), C imported.
-    pack.remove_files(vec![b]).await.unwrap();
+    pack.session().remove_files(&[b]).unwrap();
     let c = insert_staged_audio(&pack, &[0xc; 2000]).await;
 
     let saved_as = pack.save_as(&copy, |_, _| {}).await.unwrap().unwrap();

@@ -419,8 +419,7 @@ fn clear_label(slot: &MediaSlot) -> &'static str {
     }
 }
 
-/// Points `slot` at a file the pack already has (`MediaPack::fill_media_slot` with
-/// `new_to_pack: false`). Unlike filling it from an import, this never changes the file's role:
+/// Points `slot` at a file the pack already has. Unlike filling it from an import, this never changes the file's role:
 /// choosing an existing popup for the wallpaper must not take it out of popups. The file the slot
 /// held before leaves the pack if it was only ever that slot's scenery; its id is returned.
 pub fn set_media_slot(
@@ -439,7 +438,7 @@ pub fn set_media_slot(
 }
 
 /// Empties `slot`, deleting the file it held if that file was only ever scenery and nothing else
-/// points at it (`MediaPack::clear_media_slot`). Returns the deleted file's id.
+/// points at it. Returns the deleted file's id.
 pub fn clear_media_slot(connection: &Connection, slot: &MediaSlot) -> Result<Option<u64>> {
     let (deleted, _) = history::record_with_media_refs(connection, clear_label(slot), 0, |tx| {
         let Some(media) = behaviour_editor::slot_value(tx, slot)? else {

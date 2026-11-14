@@ -141,11 +141,11 @@ impl<P: Default> Default for Prepared<P> {
     }
 }
 
-/// One author action, as [`MediaPack::behaviour_edit`] takes it.
+/// One author action, as [`behaviour_edit_on`] takes it.
 ///
 /// Two closures rather than one, because an action happens in two phases and they cannot be
 /// interleaved: tag work runs before the document write and retirement after it (see
-/// [`MediaPack::behaviour_edit`]). Splitting them this way is what lets a decision be made *once*
+/// [`behaviour_edit_on`]). Splitting them this way is what lets a decision be made *once*
 /// and used by both — `prepare` returns it in [`Prepared::value`] and `apply` receives it — with
 /// ordinary ownership rather than a cell the two closures share and a runtime check that the first
 /// one ran.
@@ -160,7 +160,7 @@ pub struct BehaviourAction<P> {
     /// actually has stays behind with nothing pointing at it.
     prepare: Prepare<P>,
     /// Writes the rows. Whether that came to anything is the changeset's answer to give, not
-    /// this closure's -- see [`MediaPack::behaviour_edit`].
+    /// this closure's -- see [`behaviour_edit_on`].
     apply: Apply<P>,
 }
 
@@ -468,16 +468,6 @@ impl MetadataEdit {
             }
         };
         Ok(changed != 0)
-    }
-
-    fn update_cached(self, metadata: &mut Metadata) {
-        match self {
-            Self::Name(value) => metadata.name = value,
-            Self::Creator(value) => metadata.creator = value,
-            Self::Description(value) => metadata.description = value,
-            Self::Version(value) => metadata.version = value,
-            Self::RecommendedMode(value) => metadata.recommended_mode = value,
-        }
     }
 }
 
@@ -1011,7 +1001,10 @@ impl MediaPack {
             for entry in fs::read_dir(&dir)? {
                 let entry = entry?;
                 if entry.file_type()?.is_dir()
-                    && entry.file_name().to_string_lossy().starts_with("pack-editor-")
+                    && entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("pack-editor-")
                 {
                     fs::remove_dir_all(entry.path())?;
                 }
@@ -1136,66 +1129,6 @@ impl MediaPack {
     pub fn metadata(&self) -> Metadata {
         self.metadata.read().unwrap().clone()
     }
-
-    pub async fn set_metadata(&self, metadata: &Metadata) -> Result<()> {
-        let metadata_for_db = metadata.clone();
-        self.db_execute(move |connection| {
-            history::record(&connection, "Edit pack metadata", 0, &[], |tx| {
-                metadata_for_db.update(tx)?;
-                Ok(())
-            })
-        })
-        .await?;
-        *self.metadata.write().unwrap() = metadata.clone();
-        self.mark_unsaved();
-        Ok(())
-    }
-
-    async fn edit_metadata(&self, edit: MetadataEdit, label: String) -> Result<()> {
-        let db_edit = edit.clone();
-        let changed = self
-            .db_execute(move |connection| {
-                history::record(&connection, &label, 0, &[], |tx| db_edit.write(tx))
-            })
-            .await?;
-        edit.update_cached(&mut self.metadata.write().unwrap());
-        if changed {
-            self.mark_unsaved();
-        }
-        Ok(())
-    }
-
-    pub async fn set_metadata_name(&self, value: String, label: String) -> Result<()> {
-        self.edit_metadata(MetadataEdit::Name(value), label).await
-    }
-
-    pub async fn set_metadata_creator(&self, value: Option<String>, label: String) -> Result<()> {
-        self.edit_metadata(MetadataEdit::Creator(value), label)
-            .await
-    }
-
-    pub async fn set_metadata_description(
-        &self,
-        value: Option<String>,
-        label: String,
-    ) -> Result<()> {
-        self.edit_metadata(MetadataEdit::Description(value), label)
-            .await
-    }
-
-    pub async fn set_metadata_version(&self, value: Option<String>, label: String) -> Result<()> {
-        self.edit_metadata(MetadataEdit::Version(value), label)
-            .await
-    }
-
-    pub async fn set_metadata_recommended_mode(
-        &self,
-        value: Option<shared::pack::RecommendedMode>,
-        label: String,
-    ) -> Result<()> {
-        self.edit_metadata(MetadataEdit::RecommendedMode(value), label)
-            .await
-    }
 }
 
 impl Drop for MediaPack {
@@ -1212,7 +1145,7 @@ impl Drop for MediaPack {
 /// Whether `err` (as returned by a query through `db_execute`, which wraps the
 /// underlying `rusqlite::Error` in an `anyhow::Error`) is a `UNIQUE` constraint
 /// violation on `media.{column}` specifically -- `media` has two unique columns
-/// (`hash`, `file_name`), which need different handling (see `add_file`/`set_title`), so
+/// (`hash`, `file_name`), which need different handling (see `add_file_to_import` and `ops::library::set_file_name`), so
 /// the column has to be pulled out of SQLite's own failure message rather than just
 /// checking for "some constraint or other failed".
 fn violates_unique_constraint(err: &anyhow::Error, column: &str) -> bool {

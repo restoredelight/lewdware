@@ -47,14 +47,14 @@ async fn bulk_tag_edit_updates_every_selected_file() {
     let first = insert_staged_audio(&pack, b"first").await;
     let second = insert_staged_audio(&pack, b"second").await;
 
-    pack.add_tag_to_files(vec![first, second], "shared".to_string())
-        .await
+    pack.session()
+        .add_tag_to_files(&[first, second], "shared")
         .unwrap();
     assert_eq!(pack.get_tags(first).await.unwrap(), vec!["shared"]);
     assert_eq!(pack.get_tags(second).await.unwrap(), vec!["shared"]);
 
-    pack.remove_tag_from_files(vec![first, second], "shared".to_string())
-        .await
+    pack.session()
+        .remove_tag_from_files(&[first, second], "shared")
         .unwrap();
     assert!(pack.get_tags(first).await.unwrap().is_empty());
     assert!(pack.get_tags(second).await.unwrap().is_empty());
@@ -82,27 +82,21 @@ async fn managed_tags_are_rejected_on_every_author_reachable_command() {
         .unwrap();
 
     let reserved = tags::NON_POPUP_TAG.to_string();
-    assert!(pack.add_tag(media, reserved.clone()).await.is_err());
     assert!(pack
-        .create_and_add_tag(media, "__lewdware-mine".to_string())
-        .await
+        .session()
+        .add_tag_to_files(&[media], &reserved)
         .is_err());
     assert!(pack
-        .add_tag_to_files(vec![media], reserved.clone())
-        .await
+        .session()
+        .add_tag_to_files(&[media], "__lewdware-mine")
         .is_err());
     assert!(pack
-        .rename_tag(reserved.clone(), "scenery".to_string())
-        .await
+        .session()
+        .add_tag_to_files(&[media], &reserved)
         .is_err());
-    assert!(pack
-        .rename_tag("ordinary".to_string(), reserved.clone())
-        .await
-        .is_err());
-    assert!(pack
-        .merge_tag("ordinary".to_string(), reserved.clone())
-        .await
-        .is_err());
+    assert!(pack.session().rename_tag(&reserved, "scenery").is_err());
+    assert!(pack.session().rename_tag("ordinary", &reserved).is_err());
+    assert!(pack.session().merge_tag("ordinary", &reserved).is_err());
 
     // ...and it stays invisible to everything that offers or lists a tag.
     assert_eq!(pack.get_all_tags().await.unwrap(), vec!["ordinary"]);
@@ -142,12 +136,9 @@ async fn merging_a_tag_into_one_an_entry_already_has_leaves_a_single_mention() {
         ..Behaviour::new()
     };
     pack.replace_behaviour(behaviour, "Seed behaviour".to_string())
-        .await
         .unwrap();
 
-    pack.merge_tag("source".to_string(), "target".to_string())
-        .await
-        .unwrap();
+    pack.session().merge_tag("source", "target").unwrap();
     let after = read_pack_behaviour(&pack).await;
 
     assert_eq!(after.content.captions[0].tags, vec!["target".to_string()]);
@@ -207,12 +198,9 @@ async fn renaming_a_tag_carries_every_mention_in_the_document() {
         }),
     };
     pack.replace_behaviour(behaviour, "Seed behaviour".to_string())
-        .await
         .unwrap();
 
-    pack.rename_tag("old".to_string(), "new".to_string())
-        .await
-        .unwrap();
+    pack.session().rename_tag("old", "new").unwrap();
     let after = read_pack_behaviour(&pack).await;
 
     let expected = vec!["new".to_string()];
@@ -241,17 +229,14 @@ async fn tag_management_updates_associations_and_behaviour_together() {
         tags: vec!["old".to_string()],
     }];
     pack.replace_behaviour(behaviour.clone(), "Seed behaviour".to_string())
-        .await
         .unwrap();
-    pack.rename_tag("old".to_string(), "new".to_string())
-        .await
-        .unwrap();
+    pack.session().rename_tag("old", "new").unwrap();
     let behaviour = read_pack_behaviour(&pack).await;
 
     assert_eq!(pack.get_tags(media).await.unwrap(), vec!["new"]);
     assert_eq!(behaviour.content.captions[0].tags, vec!["new"]);
 
-    pack.delete_tag("new".to_string()).await.unwrap();
+    pack.session().delete_tag("new").unwrap();
     let behaviour = read_pack_behaviour(&pack).await;
     assert!(behaviour.content.captions[0].tags.is_empty());
     assert!(pack.get_tags(media).await.unwrap().is_empty());
@@ -282,12 +267,9 @@ async fn undoing_a_merge_recovers_source_target_and_dual_associations_atomically
         tags: vec!["source".into()],
     }];
     pack.replace_behaviour(before.clone(), "Seed behaviour".to_string())
-        .await
         .unwrap();
 
-    pack.merge_tag("source".into(), "target".into())
-        .await
-        .unwrap();
+    pack.session().merge_tag("source", "target").unwrap();
     let retained_media: u64 = pack
         .db_execute(move |connection| {
             connection
@@ -304,7 +286,7 @@ async fn undoing_a_merge_recovers_source_target_and_dual_associations_atomically
         .await
         .unwrap();
     assert_eq!(retained_media, 2);
-    pack.undo().await.unwrap();
+    pack.session().undo().unwrap();
 
     assert_eq!(pack.get_tags(source_only).await.unwrap(), vec!["source"]);
     assert_eq!(pack.get_tags(target_only).await.unwrap(), vec!["target"]);
@@ -336,10 +318,9 @@ async fn undoing_a_deleted_tag_recovers_associations_and_behaviour() {
         tags: vec!["restore-me".into()],
     }];
     pack.replace_behaviour(before.clone(), "Seed behaviour".to_string())
-        .await
         .unwrap();
-    pack.delete_tag("restore-me".into()).await.unwrap();
-    pack.undo().await.unwrap();
+    pack.session().delete_tag("restore-me").unwrap();
+    pack.session().undo().unwrap();
     assert_eq!(pack.get_tags(media).await.unwrap(), vec!["restore-me"]);
     let stored = pack.get_behaviour().await.unwrap();
     assert_eq!(stored.content.captions[0].tags, vec!["restore-me"]);
@@ -354,9 +335,7 @@ async fn tag_rows_count_media_and_both_halves_of_the_document() {
     let data_dir = tempdir().unwrap();
     let pack = new_test_pack(&tmp.path().join("rows.lwpack"), data_dir.path(), "Rows").await;
     let media = insert_staged_audio(&pack, b"tagged").await;
-    pack.create_and_add_tag(media, "shared".to_string())
-        .await
-        .unwrap();
+    pack.session().add_tag_to_files(&[media], "shared").unwrap();
 
     let behaviour = Behaviour {
         content: shared::behaviour::Content {
@@ -387,7 +366,6 @@ async fn tag_rows_count_media_and_both_halves_of_the_document() {
         }),
     };
     pack.replace_behaviour(behaviour, "Seed behaviour".to_string())
-        .await
         .unwrap();
 
     let rows = pack.get_tag_rows().await.unwrap();
@@ -415,13 +393,9 @@ async fn tag_rows_show_the_new_name_after_a_rename() {
     )
     .await;
     let media = insert_staged_audio(&pack, b"tagged").await;
-    pack.create_and_add_tag(media, "old".to_string())
-        .await
-        .unwrap();
+    pack.session().add_tag_to_files(&[media], "old").unwrap();
 
-    pack.rename_tag("old".to_string(), "new".to_string())
-        .await
-        .unwrap();
+    pack.session().rename_tag("old", "new").unwrap();
 
     let rows = pack.get_tag_rows().await.unwrap();
     assert!(
