@@ -1,19 +1,25 @@
 //! The window's root: the start screen (new, open, recent packs, import from Edgeware) or the
-//! open pack's editor, and the lifecycle between them -- opening, recovering unsaved work, saving,
-//! saving as, discarding changes, closing, and asking first when closing would lose work. Also
-//! the window title, and the file pickers that start an import. Ported from
+//! open pack's editor, and the lifecycle between them -- opening, autosaving, saving a draft or
+//! saving as, closing (committing first, or asking what to do with a draft). Also the window
+//! title, and the file pickers that start an import.
+//!
+//! Autosave (`design/pack-storage.md`, "Autosave"): a saved pack is committed a couple of seconds
+//! after the last edit, sooner if edits keep coming, and before it closes. There's no "Discard
+//! changes": undo is the way back. Untitled drafts aren't autosaved; their working copy already
+//! keeps them, and their first save picks where the file goes. Ported from
 //! `pack-editor/src/lib/Start.svelte`, `Editor.svelte`, `packActions` and
 //! `src-tauri/src/commands/{lifecycle,upload}.rs`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context as _};
 use futures::{FutureExt, StreamExt};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    actions, div, px, AsyncApp, Context, Entity, FocusHandle, FontWeight, SharedString, WeakEntity,
-    Window,
+    actions, div, px, AsyncApp, Context, Entity, FocusHandle, FontWeight, SharedString, Task,
+    WeakEntity, Window,
 };
 use pack_editor_core::pack::{CompactWhen, Compacted, MediaPack};
 use pack_editor_core::recents::{self, RecentPack};
@@ -37,7 +43,6 @@ actions!(
         Save,
         SaveAs,
         ClosePack,
-        DiscardChanges,
         /// Start screen: a new draft.
         NewPack,
         /// Start screen: pick a pack to open.
@@ -59,9 +64,6 @@ enum Screen {
     Start,
     /// Opening or creating a pack; the message says which.
     Busy(SharedString),
-    /// A saved pack opened with work from an earlier session that was never saved: keep it or
-    /// throw it away, before the editor shows it.
-    Recovered(Box<Session>),
     Editor {
         editor: Entity<Editor>,
         shell: Entity<Shell>,
@@ -75,7 +77,16 @@ enum Screen {
 }
 
 /// How long after a save the editor waits before compacting, if nothing else has saved since.
-const IDLE_COMPACTION_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+const IDLE_COMPACTION_DELAY: Duration = Duration::from_secs(30);
+
+/// Autosave commits once edits have stopped for this long...
+const AUTOSAVE_QUIET: Duration = Duration::from_secs(2);
+/// ...or once there's been work to commit for this long, if they haven't (a long import, steady
+/// typing).
+const AUTOSAVE_MAX_WAIT: Duration = Duration::from_secs(15);
+/// After a failed commit, autosave tries again after this, doubling up to the cap.
+const AUTOSAVE_RETRY_FIRST: Duration = Duration::from_secs(2);
+const AUTOSAVE_RETRY_CAP: Duration = Duration::from_secs(60);
 
 /// What to open.
 enum Source {
@@ -93,8 +104,6 @@ struct Opened {
     session: Session,
     /// An Edgeware import: the media still to bring in, and what didn't convert.
     edgeware: Option<(EdgewareMedia, Vec<ConversionWarning>)>,
-    /// A saved pack with unsaved work recovered from an earlier session.
-    recovered: bool,
     /// Unsaved work from an earlier session was made against a version of the pack that's since
     /// been replaced, so it was discarded.
     discarded_stale_draft: bool,
@@ -107,15 +116,40 @@ enum CloseIntent {
     Window,
 }
 
+/// Closing is waiting on the author.
+enum CloseDialog {
+    /// An untitled draft: save it somewhere, keep it as a draft, or delete it.
+    Draft(CloseIntent),
+    /// The commit before closing failed with this: try again, or close and leave the work in the
+    /// working copy, which the next open picks up.
+    SaveFailed(CloseIntent, SharedString),
+}
+
+/// When autosave next commits the open pack, and how the last one went.
+#[derive(Default)]
+struct Autosave {
+    /// Waits for the next commit. Replacing it cancels the one before.
+    timer: Option<Task<()>>,
+    /// The pack's revision when the timer was set: a notify that isn't an edit leaves it be.
+    revision: Option<u64>,
+    /// Since when the working copy has had work the pack doesn't, for `AUTOSAVE_MAX_WAIT`.
+    dirty_since: Option<Instant>,
+    /// A commit is running.
+    running: bool,
+    /// Commits that have failed in a row.
+    failures: u32,
+    /// Close once the working copy is committed.
+    then_close: Option<CloseIntent>,
+}
+
 pub struct Root {
     screen: Screen,
     recents: Vec<RecentPack>,
     /// A failure from the start screen (opening, creating). The editor shows its own.
     error: Option<SharedString>,
-    /// Closing is waiting on the unsaved-changes dialog.
-    confirm_close: Option<CloseIntent>,
-    /// "Discard changes" is waiting on its confirmation.
-    confirm_discard: bool,
+    /// Closing is waiting on a dialog.
+    confirm_close: Option<CloseDialog>,
+    autosave: Autosave,
     /// The open pack's name, while the editor says its old unsaved changes were discarded.
     stale_draft_notice: Option<String>,
     stale_draft_focused: bool,
@@ -145,7 +179,7 @@ impl Root {
             recents: Vec::new(),
             error: None,
             confirm_close: None,
-            confirm_discard: false,
+            autosave: Autosave::default(),
             stale_draft_notice: None,
             stale_draft_focused: false,
             title: APP_TITLE.to_string(),
@@ -215,10 +249,6 @@ impl Root {
             let _ = cx.update_window(window_handle, |_, window, cx| {
                 let _ = this.update(cx, |this, cx| {
                     match opened {
-                        Ok(Some(opened)) if opened.recovered => {
-                            this.screen = Screen::Recovered(Box::new(opened.session));
-                            window.focus(&this.dialog_focus, cx);
-                        }
                         Ok(Some(opened)) => this.show_editor(opened, window, cx),
                         Ok(None) => this.screen = Screen::Start,
                         Err(error) => {
@@ -257,6 +287,8 @@ impl Root {
         self.stale_draft_notice = stale_draft_notice;
         self.stale_draft_focused = false;
         window.focus(&self.focus, cx);
+        // Work recovered from an earlier session is committed like any other.
+        self.edited(cx);
     }
 
     fn dismiss_stale_draft_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -305,13 +337,19 @@ impl Root {
     }
 
     fn new_editor(&mut self, session: Session, cx: &mut Context<Self>) -> Entity<Editor> {
+        // A new pack: nothing scheduled for the last one carries over.
+        self.autosave = Autosave::default();
         let editor = cx.new(|_| Editor::new(session));
-        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        cx.observe(&editor, |this, _, cx| {
+            this.edited(cx);
+            cx.notify();
+        })
+        .detach();
         editor
     }
 
-    /// Swaps in a fresh editor for the pack the shell is showing (Save As, discarding changes),
-    /// keeping the view it was on.
+    /// Swaps in a fresh editor for the pack the shell is showing (Save As), keeping the view it
+    /// was on.
     fn replace_editor(&mut self, session: Session, cx: &mut Context<Self>) {
         let editor = self.new_editor(session, cx);
         if let Screen::Editor { shell, .. } = &self.screen {
@@ -319,135 +357,7 @@ impl Root {
             shell.update(cx, |shell, cx| shell.set_editor(editor.clone(), cx));
             self.screen = Screen::Editor { editor, shell };
         }
-    }
-
-    // ── Recovered work ──────────────────────────────────────────────────────────────────────
-
-    /// Answers the "Unsaved changes found" dialog: keep the recovered work, throw it away, or
-    /// (`None`) not open the pack after all.
-    fn resolve_recovered(
-        &mut self,
-        keep: Option<bool>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Screen::Recovered(session) = std::mem::replace(&mut self.screen, Screen::Start) else {
-            return;
-        };
-        let session = *session;
-        match keep {
-            Some(true) => {
-                let opened = Opened {
-                    session,
-                    edgeware: None,
-                    recovered: false,
-                    discarded_stale_draft: false,
-                };
-                self.show_editor(opened, window, cx);
-            }
-            Some(false) => {
-                self.screen = Screen::Busy("Discarding changes...".into());
-                let pack = session.pack().clone();
-                drop(session);
-                let window_handle = window.window_handle();
-                cx.spawn(async move |this, cx| {
-                    let reopened = discard_and_reopen(pack).await;
-                    let _ = cx.update_window(window_handle, |_, window, cx| {
-                        let _ = this.update(cx, |this, cx| {
-                            match reopened {
-                                Ok(session) => {
-                                    let opened = Opened {
-                                        session,
-                                        edgeware: None,
-                                        recovered: false,
-                                        discarded_stale_draft: false,
-                                    };
-                                    this.show_editor(opened, window, cx);
-                                }
-                                Err(error) => {
-                                    this.screen = Screen::Start;
-                                    this.error = Some(
-                                        format!("Couldn't discard the changes: {error:#}").into(),
-                                    );
-                                }
-                            }
-                            cx.notify();
-                        });
-                    });
-                })
-                .detach();
-            }
-            None => {
-                // Closing keeps the recovered work on disk for next time.
-                let pack = session.pack().clone();
-                drop(session);
-                runtime::spawn(async move { pack.close().await });
-                window.focus(&self.focus, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    // ── Discarding ──────────────────────────────────────────────────────────────────────────
-
-    fn request_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor().cloned() else {
-            return;
-        };
-        let (busy, importing, can_discard) = {
-            let editor = editor.read(cx);
-            (
-                editor.saving.is_some(),
-                editor.importing(),
-                editor.is_dirty() && !editor.pack().is_untitled(),
-            )
-        };
-        if busy || !can_discard {
-            return;
-        }
-        if importing {
-            editor.update(cx, |editor, cx| {
-                editor.report("Stop the import before discarding changes.", cx)
-            });
-            return;
-        }
-        self.confirm_discard = true;
-        window.focus(&self.dialog_focus, cx);
-        cx.notify();
-    }
-
-    /// Restores the pack from its file, throwing away everything since the last save.
-    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_discard = false;
-        window.focus(&self.focus, cx);
-        let Some(editor) = self.editor().cloned() else {
-            return;
-        };
-        let (pack, stop) = {
-            let editor = editor.read(cx);
-            (editor.pack().clone(), editor.imports().stop())
-        };
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let reopened = async {
-                runtime::run(stop).await?;
-                discard_and_reopen(pack).await
-            }
-            .await;
-            let _ = this.update(cx, |this, cx| {
-                match reopened {
-                    Ok(session) => this.replace_editor(session, cx),
-                    Err(error) => {
-                        tracing::warn!("couldn't discard changes: {error:#}");
-                        editor.update(cx, |editor, cx| {
-                            editor.report(format!("Couldn't discard the changes: {error:#}"), cx)
-                        });
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.edited(cx);
     }
 
     // ── Importing ───────────────────────────────────────────────────────────────────────────
@@ -500,7 +410,174 @@ impl Root {
 
     // ── Saving ──────────────────────────────────────────────────────────────────────────────
 
-    fn save(&mut self, save_as: bool, then_close: Option<CloseIntent>, cx: &mut Context<Self>) {
+    /// The editor changed: (re)schedule autosave if the pack has work to commit. Every notify
+    /// lands here, so only a new revision moves the timer.
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor() else {
+            return;
+        };
+        let editor = editor.read(cx);
+        if editor.pack().is_untitled() || editor.saving.is_some() {
+            return;
+        }
+        if !editor.is_dirty() {
+            if !self.autosave.running {
+                self.autosave.timer = None;
+                self.autosave.revision = None;
+                self.autosave.dirty_since = None;
+            }
+            return;
+        }
+        let revision = editor.pack().revision();
+        let autosave = &mut self.autosave;
+        // A commit that's running picks this up when it's done. A failure's retry keeps its
+        // backoff, whatever is edited meanwhile.
+        if autosave.running
+            || (autosave.timer.is_some()
+                && (autosave.revision == Some(revision) || autosave.failures > 0))
+        {
+            return;
+        }
+        let now = Instant::now();
+        let dirty_since = *autosave.dirty_since.get_or_insert(now);
+        let delay = AUTOSAVE_QUIET.min(AUTOSAVE_MAX_WAIT.saturating_sub(now - dirty_since));
+        self.schedule_commit(delay, revision, cx);
+    }
+
+    fn schedule_commit(&mut self, delay: Duration, revision: u64, cx: &mut Context<Self>) {
+        self.autosave.revision = Some(revision);
+        self.autosave.timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |this, cx| {
+                this.autosave.timer = None;
+                this.commit(None, cx);
+            });
+        }));
+    }
+
+    /// Commits the open pack's working copy now (autosave, Ctrl+S, closing), then closes if
+    /// `then_close` says to. A commit already running is followed by another if there's still
+    /// work, rather than run alongside it.
+    fn commit(&mut self, then_close: Option<CloseIntent>, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor().cloned() else {
+            return;
+        };
+        if then_close.is_some() {
+            self.autosave.then_close = then_close;
+        }
+        if self.autosave.running {
+            return;
+        }
+        self.autosave.timer = None;
+        let pack = editor.read(cx).pack().clone();
+        if pack.is_untitled() || editor.read(cx).saving.is_some() {
+            return;
+        }
+        if !editor.read(cx).is_dirty() {
+            self.autosave.dirty_since = None;
+            if let Some(intent) = self.autosave.then_close.take() {
+                self.close(false, intent, cx);
+            }
+            return;
+        }
+        self.autosave.running = true;
+        self.autosave.dirty_since = None;
+        editor.update(cx, |editor, cx| {
+            editor.committing = true;
+            cx.notify();
+        });
+        cx.spawn(async move |this, cx| {
+            let committed = {
+                let pack = pack.clone();
+                runtime::run(async move {
+                    let _awake = keep_awake::acquire("Saving a pack").await;
+                    pack.save(|_, _| {}).await?;
+                    if let Some(path) = pack.path() {
+                        recents::remember_pack(path, pack.name())?;
+                    }
+                    anyhow::Ok(())
+                })
+                .await
+                .and_then(|result| result)
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.committed(&pack, committed, &editor, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// A commit of `pack` finished.
+    fn committed(
+        &mut self,
+        pack: &Arc<MediaPack>,
+        result: anyhow::Result<()>,
+        editor: &Entity<Editor>,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .editor()
+            .is_some_and(|current| Arc::ptr_eq(current.read(cx).pack(), pack));
+        if !current {
+            // The editor moved on (Save As); its own state is fresh.
+            return;
+        }
+        self.autosave.running = false;
+        let intent = self.autosave.then_close.take();
+        match result {
+            Ok(()) => {
+                self.autosave.failures = 0;
+                editor.update(cx, |editor, cx| {
+                    editor.committing = false;
+                    editor.save_failed = None;
+                    cx.notify();
+                });
+                self.schedule_idle_compaction(Arc::downgrade(pack), cx);
+                match intent {
+                    // Edited while committing: commit that too before closing.
+                    Some(intent) => self.commit(Some(intent), cx),
+                    None => self.edited(cx),
+                }
+            }
+            Err(error) => {
+                tracing::warn!("couldn't save: {error:#}");
+                let message: SharedString = format!("{error:#}").into();
+                editor.update(cx, |editor, cx| {
+                    editor.committing = false;
+                    editor.save_failed = Some(message.clone());
+                    cx.notify();
+                });
+                self.autosave.failures += 1;
+                if let Some(intent) = intent {
+                    self.confirm_close = Some(CloseDialog::SaveFailed(intent, message));
+                    cx.notify();
+                }
+                let delay = retry_delay(self.autosave.failures);
+                let revision = pack.revision();
+                self.schedule_commit(delay, revision, cx);
+            }
+        }
+    }
+
+    /// Ctrl+S: commits a saved pack now, or picks where an untitled draft goes.
+    fn save_now(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor() else {
+            return;
+        };
+        if editor.read(cx).pack().is_untitled() {
+            self.save_to_file(false, None, cx);
+        } else {
+            self.commit(None, cx);
+        }
+    }
+
+    /// Saves the pack to a file the author picks: an untitled draft's first save, or Save As.
+    fn save_to_file(
+        &mut self,
+        save_as: bool,
+        then_close: Option<CloseIntent>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(editor) = self.editor().cloned() else {
             return;
         };
@@ -510,13 +587,11 @@ impl Root {
         let pack = editor.read(cx).pack().clone();
         let imports_done = editor.read(cx).imports().exclusive();
         cx.spawn(async move |this, cx| {
-            let weak = Arc::downgrade(&pack);
-            let saved = save_pack(pack, save_as, imports_done, &editor, cx).await;
+            let saved = save_to_new_file(pack, save_as, imports_done, &editor, cx).await;
             let _ = this.update(cx, |this, cx| {
                 match saved {
                     Ok(Saved::Cancelled) => return,
-                    Ok(Saved::InPlace) => this.schedule_idle_compaction(weak, cx),
-                    // Save As opened the copy: edits from here on go to it.
+                    // The new file is the open pack: edits from here on go to it.
                     Ok(Saved::As(session)) => this.replace_editor(*session, cx),
                     Err(error) => {
                         tracing::warn!("couldn't save: {error:#}");
@@ -587,21 +662,17 @@ impl Root {
             });
             return;
         }
-        if editor.read(cx).is_dirty() {
-            self.confirm_close = Some(intent);
+        if editor.read(cx).pack().is_untitled() {
+            self.confirm_close = Some(CloseDialog::Draft(intent));
             window.focus(&self.dialog_focus, cx);
             cx.notify();
         } else {
-            self.close(false, intent, cx);
+            // Commits what autosave hasn't yet, then closes.
+            self.commit(Some(intent), cx);
         }
     }
 
     fn should_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Screen::Recovered(_) = self.screen {
-            // Not opened yet: closing it keeps the recovered work for next time.
-            self.resolve_recovered(None, window, cx);
-            return true;
-        }
         if let Screen::Compacting { pack, .. } = &self.screen {
             // Stop the compaction (the pack is already saved) and quit once it has.
             pack.cancel_compaction();
@@ -611,16 +682,18 @@ impl Root {
         if self.editor().is_none() {
             return true;
         }
-        // Closing the pack properly (and asking first if it has unsaved work) quits afterwards.
+        // Closing the pack properly (committing it, or asking about a draft) quits afterwards.
         self.after_commit(window, cx, |this, window, cx| {
             this.request_close(CloseIntent::Window, window, cx)
         });
         false
     }
 
-    /// Leaves the editor. `discard` throws away unsaved work (and a never-saved draft entirely).
+    /// Leaves the editor. `discard` deletes an untitled draft. A saved pack is committed first
+    /// (see [`commit`](Self::commit)); whatever isn't stays in its working copy for next time.
     fn close(&mut self, discard: bool, intent: CloseIntent, cx: &mut Context<Self>) {
         self.confirm_close = None;
+        self.autosave = Autosave::default();
         let Some(editor) = self.editor().cloned() else {
             return;
         };
@@ -885,125 +958,81 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let intent = self.confirm_close?;
+        let dialog = self.confirm_close.as_ref()?;
         let name = self.editor()?.read(cx).pack().name();
-        let cancel = cx.entity();
-        let discard = cx.entity();
-        let save = cx.entity();
-        let close = cx.entity();
-        Some(ui::dialog(
-            "Unsaved changes",
-            format!("Save the changes to \"{name}\" before closing?"),
-            vec![
-                DialogAction::new("Cancel", Variant::Secondary, move |_, _, cx| {
-                    cancel.update(cx, |this, cx| {
-                        this.confirm_close = None;
-                        cx.notify();
-                    })
-                }),
-                DialogAction::new("Discard", Variant::Destructive, move |_, _, cx| {
-                    discard.update(cx, |this, cx| this.close(true, intent, cx))
-                }),
-                DialogAction::new("Save", Variant::Primary, move |_, _, cx| {
-                    save.update(cx, |this, cx| {
-                        this.confirm_close = None;
-                        this.save(false, Some(intent), cx);
-                    })
-                }),
-            ],
-            move |_, cx| {
-                close.update(cx, |this, cx| {
-                    this.confirm_close = None;
-                    cx.notify();
-                })
-            },
-            &self.dialog_focus,
-            window,
-        ))
-    }
-
-    fn recovered_dialog(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
-        let Screen::Recovered(session) = &self.screen else {
-            return None;
-        };
-        let name = session.pack().name();
-        let (cancel, discard, keep, close) = (cx.entity(), cx.entity(), cx.entity(), cx.entity());
-        Some(ui::dialog(
-            "Unsaved changes found",
-            format!(
-                "\"{name}\" has changes from an earlier session that were never saved. Keep \
-                 them, or go back to the last saved version?"
-            ),
-            vec![
-                DialogAction::new("Cancel", Variant::Secondary, move |_, window, cx| {
-                    cancel.update(cx, |this, cx| this.resolve_recovered(None, window, cx))
-                }),
-                DialogAction::new(
-                    "Discard changes",
-                    Variant::Destructive,
-                    move |_, window, cx| {
-                        discard.update(cx, |this, cx| {
-                            this.resolve_recovered(Some(false), window, cx)
-                        })
-                    },
-                ),
-                DialogAction::new("Keep changes", Variant::Primary, move |_, window, cx| {
-                    keep.update(cx, |this, cx| {
-                        this.resolve_recovered(Some(true), window, cx)
-                    })
-                }),
-            ],
-            move |window, cx| close.update(cx, |this, cx| this.resolve_recovered(None, window, cx)),
-            &self.dialog_focus,
-            window,
-        ))
-    }
-
-    fn discard_dialog(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
-        if !self.confirm_discard {
-            return None;
-        }
-        self.editor()?;
-        let (cancel, discard, close) = (cx.entity(), cx.entity(), cx.entity());
         let dismiss = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.confirm_discard = false;
+            this.confirm_close = None;
             window.focus(&this.focus, cx);
             cx.notify();
         };
+        let (cancel, close) = (cx.entity(), cx.entity());
+        let cancel = DialogAction::new("Cancel", Variant::Secondary, move |_, window, cx| {
+            cancel.update(cx, |this, cx| dismiss(this, window, cx))
+        });
+        let (title, body, actions) = match dialog {
+            &CloseDialog::Draft(intent) => {
+                let (delete, keep, save) = (cx.entity(), cx.entity(), cx.entity());
+                (
+                    "Keep this draft?".to_string(),
+                    format!(
+                        "\"{name}\" hasn't been saved to a file yet. Keep it as a draft to come \
+                         back to from Recent, or delete it."
+                    ),
+                    vec![
+                        cancel,
+                        DialogAction::new("Delete draft", Variant::Destructive, move |_, _, cx| {
+                            delete.update(cx, |this, cx| this.close(true, intent, cx))
+                        }),
+                        DialogAction::new("Keep draft", Variant::Secondary, move |_, _, cx| {
+                            keep.update(cx, |this, cx| this.close(false, intent, cx))
+                        }),
+                        DialogAction::new("Save...", Variant::Primary, move |_, _, cx| {
+                            save.update(cx, |this, cx| {
+                                this.confirm_close = None;
+                                this.save_to_file(false, Some(intent), cx);
+                            })
+                        }),
+                    ],
+                )
+            }
+            CloseDialog::SaveFailed(intent, error) => {
+                let intent = *intent;
+                let (anyway, retry) = (cx.entity(), cx.entity());
+                (
+                    format!("Couldn't save \"{name}\""),
+                    format!(
+                        "{error}\n\nThe latest changes are kept on this computer, and are saved \
+                         the next time the pack is opened."
+                    ),
+                    vec![
+                        cancel,
+                        DialogAction::new("Close anyway", Variant::Secondary, move |_, _, cx| {
+                            anyway.update(cx, |this, cx| this.close(false, intent, cx))
+                        }),
+                        DialogAction::new("Try again", Variant::Primary, move |_, _, cx| {
+                            retry.update(cx, |this, cx| {
+                                this.confirm_close = None;
+                                this.commit(Some(intent), cx);
+                            })
+                        }),
+                    ],
+                )
+            }
+        };
         Some(ui::dialog(
-            "Discard changes?",
-            "Everything since the pack was last saved will be lost. This can't be undone.",
-            vec![
-                DialogAction::new("Cancel", Variant::Secondary, move |_, window, cx| {
-                    cancel.update(cx, |this, cx| dismiss(this, window, cx))
-                }),
-                DialogAction::new(
-                    "Discard changes",
-                    Variant::Destructive,
-                    move |_, window, cx| discard.update(cx, |this, cx| this.discard(window, cx)),
-                ),
-            ],
+            title,
+            body,
+            actions,
             move |window, cx| close.update(cx, |this, cx| dismiss(this, window, cx)),
             &self.dialog_focus,
             window,
         ))
     }
 
-    /// "Name - Lewdware pack editor", with a leading `*` while there's unsaved work.
+    /// "Name - Lewdware pack editor". No unsaved marker: autosave keeps the file current.
     fn update_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = match self.editor() {
-            Some(editor) => {
-                let editor = editor.read(cx);
-                window_title(&editor.pack().name(), editor.is_dirty())
-            }
+            Some(editor) => window_title(&editor.read(cx).pack().name()),
             None => APP_TITLE.to_string(),
         };
         if title != self.title {
@@ -1012,7 +1041,6 @@ impl Root {
         }
     }
 }
-
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.screen {
@@ -1024,7 +1052,6 @@ impl Render for Root {
                 .justify_center()
                 .child(ui::readout(message.clone()))
                 .into_any_element(),
-            Screen::Recovered(_) => div().size_full().into_any_element(),
             Screen::Editor { shell, .. } => shell.clone().into_any_element(),
             Screen::Compacting { pack, done, total } => {
                 let percent = (*done * 100).checked_div(*total).unwrap_or(0);
@@ -1049,8 +1076,6 @@ impl Render for Root {
         };
         self.update_title(window, cx);
         let dialog = self.close_dialog(window, cx);
-        let recovered = self.recovered_dialog(window, cx);
-        let discard = self.discard_dialog(window, cx);
         let stale_draft = self.stale_draft_dialog(window, cx);
 
         div()
@@ -1067,21 +1092,16 @@ impl Render for Root {
                 }
             }))
             .on_action(cx.listener(|this, _: &Save, window, cx| {
-                this.after_commit(window, cx, |this, _, cx| this.save(false, None, cx))
+                this.after_commit(window, cx, |this, _, cx| this.save_now(cx))
             }))
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| {
-                this.after_commit(window, cx, |this, _, cx| this.save(true, None, cx))
+                this.after_commit(window, cx, |this, _, cx| this.save_to_file(true, None, cx))
             }))
             .on_action(cx.listener(|this, _: &ClosePack, window, cx| {
                 this.after_commit(window, cx, |this, window, cx| {
                     this.request_close(CloseIntent::Pack, window, cx)
                 })
             }))
-            .on_action(
-                cx.listener(|this, _: &DiscardChanges, window, cx| {
-                    this.request_discard(window, cx)
-                }),
-            )
             .on_action(cx.listener(|this, _: &ImportFiles, _, cx| this.pick_import(false, cx)))
             .on_action(cx.listener(|this, _: &ImportFolder, _, cx| this.pick_import(true, cx)))
             .on_action(
@@ -1098,14 +1118,19 @@ impl Render for Root {
             .font_family(theme::FONT_SANS)
             .child(body)
             .children(dialog)
-            .children(recovered)
-            .children(discard)
             .children(stale_draft)
     }
 }
 
-fn window_title(name: &str, dirty: bool) -> String {
-    format!("{}{name} - {APP_TITLE}", if dirty { "*" } else { "" })
+fn window_title(name: &str) -> String {
+    format!("{name} - {APP_TITLE}")
+}
+
+/// How long autosave waits before trying again after `failures` commits have failed in a row.
+fn retry_delay(failures: u32) -> Duration {
+    AUTOSAVE_RETRY_FIRST
+        .saturating_mul(1 << failures.saturating_sub(1).min(16))
+        .min(AUTOSAVE_RETRY_CAP)
 }
 
 fn busy_message(source: &Source) -> SharedString {
@@ -1114,15 +1139,6 @@ fn busy_message(source: &Source) -> SharedString {
         Source::Edgeware(_) | Source::PickEdgeware => "Converting the Edgeware pack...".into(),
         _ => "Opening pack...".into(),
     }
-}
-
-/// Restores `pack` from its file and indexes it again.
-async fn discard_and_reopen(pack: Arc<MediaPack>) -> anyhow::Result<Session> {
-    let restored = pack.clone();
-    runtime::run(async move { restored.discard_changes().await }).await??;
-    runtime::blocking(move || Session::open(pack))
-        .await?
-        .context("Couldn't read the pack's media")
 }
 
 /// Opens or creates the pack and its session. `Ok(None)` when the author cancelled the picker.
@@ -1171,7 +1187,6 @@ async fn open_session(
         source => source,
     };
 
-    let from_file = matches!(source, Source::Path(_));
     let (pack, edgeware) = runtime::run(async move {
         let (pack, edgeware) = match source {
             Source::New => (
@@ -1196,8 +1211,7 @@ async fn open_session(
     })
     .await??;
 
-    // A saved pack with an unsaved working copy left over from an earlier session.
-    let recovered = from_file && !pack.is_saved_now();
+    // Work an earlier session didn't commit (a crash) is kept, and autosave commits it.
     let discarded_stale_draft = pack.discarded_stale_draft();
     let session = runtime::blocking(move || Session::open(Arc::new(pack)))
         .await?
@@ -1205,28 +1219,26 @@ async fn open_session(
     Ok(Some(Opened {
         session,
         edgeware,
-        recovered,
         discarded_stale_draft,
     }))
 }
 
 enum Saved {
     Cancelled,
-    InPlace,
     /// Saved to a new file, which is now the open pack.
     As(Box<Session>),
 }
 
-/// Saves the open pack, asking for a destination when it has none (or `save_as`). Progress is
+/// Saves the open pack to a file the author picks: a draft's first save, or Save As. Progress is
 /// shown on the editor while it runs.
-async fn save_pack<Guard: Send + 'static>(
+async fn save_to_new_file<Guard: Send + 'static>(
     pack: Arc<MediaPack>,
     save_as: bool,
     imports_done: impl std::future::Future<Output = Guard> + Send + 'static,
     editor: &Entity<Editor>,
     cx: &mut AsyncApp,
 ) -> anyhow::Result<Saved> {
-    let destination = if save_as || pack.path().is_none() {
+    let destination = {
         let suggested = format!("{}.lwpack", sanitize_file_name(&pack.name()));
         let title = if save_as { "Save pack as" } else { "Save pack" };
         let picked = runtime::run(async move {
@@ -1240,11 +1252,9 @@ async fn save_pack<Guard: Send + 'static>(
         })
         .await?;
         match picked {
-            Some(path) => Some(path),
+            Some(path) => path,
             None => return Ok(Saved::Cancelled),
         }
-    } else {
-        None
     };
 
     let set_progress = |progress: Option<SaveProgress>, cx: &mut AsyncApp| {
@@ -1256,7 +1266,7 @@ async fn save_pack<Guard: Send + 'static>(
     let importing = editor.update(cx, |editor, _| editor.importing());
     set_progress(
         Some(SaveProgress {
-            waiting_for_import: destination.is_some() && importing,
+            waiting_for_import: importing,
             ..SaveProgress::default()
         }),
         cx,
@@ -1264,15 +1274,12 @@ async fn save_pack<Guard: Send + 'static>(
 
     // Saving somewhere new moves the working copy, so a running import finishes first (and no
     // new one starts until the save is done).
-    let _imports = match destination {
-        Some(_) => match runtime::run(imports_done).await {
-            Ok(guard) => Some(guard),
-            Err(error) => {
-                set_progress(None, cx);
-                return Err(error);
-            }
-        },
-        None => None,
+    let _imports = match runtime::run(imports_done).await {
+        Ok(guard) => guard,
+        Err(error) => {
+            set_progress(None, cx);
+            return Err(error);
+        }
     };
     set_progress(Some(SaveProgress::default()), cx);
 
@@ -1289,10 +1296,7 @@ async fn save_pack<Guard: Send + 'static>(
         let destination = destination.clone();
         runtime::run(async move {
             let _awake = keep_awake::acquire("Saving a pack").await;
-            match destination {
-                Some(path) => pack.save_as(&path, on_progress).await,
-                None => pack.save(on_progress).await.map(|()| None),
-            }
+            pack.save_as(&destination, on_progress).await
         })
     };
     let mut work = Box::pin(work).fuse();
@@ -1307,13 +1311,12 @@ async fn save_pack<Guard: Send + 'static>(
         }
     };
     set_progress(None, cx);
-    let new_pack = saved??;
-
-    let Some(new_pack) = new_pack else {
+    let Some(new_pack) = saved?? else {
+        // Saving to the file it already is: that's a commit.
         if let Some(path) = pack.path() {
             recents::remember_pack(path, pack.name())?;
         }
-        return Ok(Saved::InPlace);
+        return Ok(Saved::Cancelled);
     };
 
     let was_untitled = pack.is_untitled();

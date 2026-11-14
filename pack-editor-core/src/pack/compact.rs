@@ -74,6 +74,8 @@ pub(super) struct Footprint {
     pub uncommitted: u64,
     /// The committed index's size.
     pub index: u64,
+    /// Garbage that's been cleared by punching a hole, so takes no disk space.
+    pub punched: u64,
 }
 
 impl Footprint {
@@ -91,8 +93,15 @@ impl Footprint {
 }
 
 /// Whether there's enough garbage for a compaction `when` to be worth it.
+///
+/// While editing, garbage that's been punched out is left alone: it costs no disk space, and
+/// autosave would otherwise rewrite a big pack every few dozen commits. Closing goes by the
+/// file's logical size, punched or not, because that's what an upload or a download sends.
 pub(super) fn should_compact(footprint: &Footprint, when: CompactWhen) -> bool {
-    let garbage = footprint.garbage();
+    let garbage = match when {
+        CompactWhen::Idle => footprint.garbage().saturating_sub(footprint.punched),
+        CompactWhen::Closing | CompactWhen::Always => footprint.garbage(),
+    };
     let (percent, bytes) = match when {
         CompactWhen::Always => return garbage > 0,
         CompactWhen::Idle => (IDLE_GARBAGE_PERCENT, IDLE_GARBAGE_BYTES),
@@ -189,6 +198,7 @@ impl MediaPack {
                 .map(|&(offset, length)| (offset + length).min(end).saturating_sub(offset))
                 .sum(),
             index: header.index_length,
+            punched: self.punched_before(end),
         };
         let wanted = should_compact(&footprint, when);
         tracing::info!(?footprint, ?when, wanted, "considered compacting");
@@ -439,7 +449,24 @@ mod tests {
             live_media,
             uncommitted: 0,
             index: 1000,
+            punched: 0,
         }
+    }
+
+    #[test]
+    fn idle_compaction_ignores_punched_garbage_and_closing_does_not() {
+        let overhead = HEADER_SIZE as u64 + 1000 + TRAILER_SIZE as u64;
+        let half_garbage = Footprint {
+            punched: 50_000,
+            ..footprint(100_000, 50_000 - overhead)
+        };
+        assert!(!should_compact(&half_garbage, CompactWhen::Idle));
+        assert!(should_compact(&half_garbage, CompactWhen::Closing));
+        let mostly_punched = Footprint {
+            punched: 24_000,
+            ..half_garbage
+        };
+        assert!(should_compact(&mostly_punched, CompactWhen::Idle));
     }
 
     #[test]

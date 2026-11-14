@@ -19,7 +19,7 @@ use gpui_kit::{
 use pack_editor_core::changes::{Scope, Scopes};
 use pack_editor_core::pack::ops::lifecycle::MetadataField;
 
-use crate::app::{ClosePack, DiscardChanges, ImportFiles, ImportFolder, Redo, Save, SaveAs, Undo};
+use crate::app::{ClosePack, ImportFiles, ImportFolder, Redo, Save, SaveAs, Undo};
 use crate::editor::{CommitPending, Editor, EditorEvent};
 use crate::imports::{self, ImportWindow};
 use crate::menu::{Menu, MenuEntry};
@@ -278,12 +278,15 @@ impl Shell {
         let history = editor.history().clone();
         let dirty = editor.is_dirty();
         let saving = editor.saving;
+        let committing = editor.committing;
+        let save_failed = editor.save_failed.clone();
         let error = editor.error.clone();
         let untitled = editor.pack().is_untitled();
         let busy = saving.is_some();
 
         // A routine state is a bare muted dot, with the detail in its tooltip; only saving
-        // progress is spelled out (`shared-ui/DESIGN.md`, "Routine states are not warnings").
+        // progress to a new file is spelled out, and a failed autosave is the one red state
+        // (`shared-ui/DESIGN.md`, "Routine states are not warnings").
         let progress: Option<SharedString> = saving.map(|progress| {
             if progress.waiting_for_import {
                 "Saving once the import finishes".into()
@@ -294,9 +297,11 @@ impl Shell {
             }
         });
         let state: Option<SharedString> = if untitled {
-            Some("Draft, not saved yet: choose where to save it on first save".into())
-        } else if dirty {
-            Some("Unsaved changes".into())
+            Some("Draft, not saved to a file yet: choose where on first save".into())
+        } else if save_failed.is_some() {
+            None
+        } else if committing || dirty {
+            Some("Saving...".into())
         } else {
             None
         };
@@ -319,21 +324,15 @@ impl Shell {
         };
         let dismiss = self.editor.clone();
 
-        let mut more = Menu::new("pack-menu", "More pack actions")
+        let more = Menu::new("pack-menu", "More pack actions")
             .icon_only(IconName::EllipsisVertical)
             .entry(
                 MenuEntry::item("Save as...", dispatch(Box::new(SaveAs)))
                     .hint(format!("{modifier}+Shift+S"))
                     .disabled(busy),
-            );
-        if dirty && !untitled {
-            more = more.entry(
-                MenuEntry::item("Discard changes", dispatch(Box::new(DiscardChanges)))
-                    .destructive()
-                    .disabled(busy),
-            );
-        }
-        let more = more.entry(MenuEntry::Separator).entry(
+            )
+            .entry(MenuEntry::Separator)
+            .entry(
             MenuEntry::item("Close pack", dispatch(Box::new(ClosePack)))
                 .hint(format!("{modifier}+W"))
                 .disabled(busy),
@@ -419,6 +418,21 @@ impl Shell {
                         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
                 )
             })
+            .children(save_failed.map(|failed| {
+                let tooltip: SharedString =
+                    format!("{failed}. Trying again; edits are kept meanwhile.").into();
+                div()
+                    .id("save-failed")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(px(12.))
+                    .text_color(c(theme::DANGER))
+                    .child(div().size(px(6.)).rounded_full().bg(c(theme::DANGER)))
+                    .child("Couldn't save")
+                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            }))
             .children(progress.map(ui::readout))
             .children(error.map(|error| {
                 div()
@@ -458,31 +472,17 @@ impl Shell {
                         .disabled(!history.can_redo || busy),
                     ),
             )
-            .child({
-                // The button says where things stand, not just the dot beside the title:
-                // red "Save" with work to save, "Saving" during, a quiet "Saved" after.
-                let saved = !busy && !dirty && !untitled;
-                let label = if busy {
-                    "Saving"
-                } else if saved {
-                    "Saved"
-                } else {
-                    "Save"
-                };
-                let button = Button::new("save", label)
-                    .variant(if saved {
-                        Variant::Secondary
-                    } else {
-                        Variant::Primary
-                    })
+            // A saved pack saves itself; only a draft needs telling where to go.
+            .when(untitled, |this| {
+                let button = Button::new("save", if busy { "Saving" } else { "Save" })
+                    .variant(Variant::Primary)
                     .size(Size::Compact)
                     .full_width()
                     .loading(busy)
-                    // A clean pack can still have a field awaiting commit. Save must
-                    // dispatch so after_commit can flush it before saving.
+                    // Dispatched so after_commit flushes the field being typed in first.
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(Save), cx));
-                // Wide enough for the longest label, so the toolbar doesn't shift between them.
-                div().flex_none().w(px(72.)).child(button)
+                // Wide enough for either label, so the toolbar doesn't shift between them.
+                this.child(div().flex_none().w(px(72.)).child(button))
             })
             .child(more)
     }

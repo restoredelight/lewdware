@@ -1076,6 +1076,11 @@ impl MediaPack {
         self.saved.load(Ordering::Relaxed)
     }
 
+    /// Bumped by every edit. Autosave waits for it to stop changing before it commits.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
     pub async fn is_saved(&self) -> bool {
         let _handle = self.saving.write().await;
         self.saved.load(Ordering::Relaxed)

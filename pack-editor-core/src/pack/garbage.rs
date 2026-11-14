@@ -97,9 +97,15 @@ pub(super) struct GarbageState {
     pub committed: Option<RangeSet>,
     /// What this session has already cleared, in the current file.
     pub cleared: RangeSet,
+    /// The part of `cleared` that got zeros written over it rather than a hole punched: it still
+    /// takes up disk space, so idle compaction counts it (`design/pack-storage.md`, "Autosave").
+    pub zeroed: RangeSet,
     /// Something was committed or imported this session, so there may be garbage to clear at
     /// close. A pack that was only looked at is left exactly as it was.
     pub wrote_this_session: bool,
+    /// Tests: clear by writing zeros even where a hole could be punched, as on FAT or a share.
+    #[cfg(test)]
+    pub zeros_only: bool,
 }
 
 /// The media ranges in a runtime index (the database embedded in a pack): each file's bytes and
@@ -150,40 +156,66 @@ pub(super) fn garbage(header: &Header, needed: &RangeSet) -> RangeSet {
         .complement_within(HEADER_SIZE as u64, header.index_end())
 }
 
-/// Clears each of `ranges` in `file` and syncs. Stops at the first error, returning what it had
-/// cleared by then along with it.
-pub(super) fn clear_ranges(file: &File, ranges: &RangeSet) -> (RangeSet, io::Result<()>) {
-    let mut cleared = Vec::new();
+/// What [`clear_ranges`] got done.
+#[derive(Debug, Default)]
+pub(super) struct Cleared {
+    /// Every range cleared.
+    pub ranges: RangeSet,
+    /// Those of them cleared by writing zeros, not punching a hole.
+    pub zeroed: RangeSet,
+}
+
+/// Clears each of `ranges` in `file` and syncs. `punch`: punch holes where the filesystem can
+/// (always, outside tests). Stops at the first error, returning what it had cleared by then along
+/// with it.
+pub(super) fn clear_ranges(file: &File, ranges: &RangeSet, punch: bool) -> (Cleared, io::Result<()>) {
+    let (mut cleared, mut zeroed) = (Vec::new(), Vec::new());
     let mut sparse = false;
+    let mut result = Ok(());
     for &(start, end) in ranges.ranges() {
         if !sparse {
             // Only Windows needs this, and only once per file.
             prepare_sparse(file);
             sparse = true;
         }
-        if let Err(error) = clear_range(file, start, end) {
-            return (RangeSet::from_ranges(cleared), Err(error));
+        match clear_range(file, start, end, punch) {
+            Ok(punched) => {
+                cleared.push((start, end));
+                if !punched {
+                    zeroed.push((start, end));
+                }
+            }
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
         }
-        cleared.push((start, end));
     }
-    let result = if cleared.is_empty() {
-        Ok(())
-    } else {
-        file.sync_data()
+    if result.is_ok() && !cleared.is_empty() {
+        result = file.sync_data();
+    }
+    let cleared = Cleared {
+        ranges: RangeSet::from_ranges(cleared),
+        zeroed: RangeSet::from_ranges(zeroed),
     };
-    (RangeSet::from_ranges(cleared), result)
+    (cleared, result)
 }
 
-/// Removes the content of `[start, end)`: a hole where the filesystem can punch one, zeros
-/// otherwise. Either way the bytes read back as zeros.
-pub(super) fn clear_range(file: &File, start: u64, end: u64) -> io::Result<()> {
+/// Removes the content of `[start, end)`: a hole where the filesystem can punch one (and `punch`
+/// allows), zeros otherwise. Either way the bytes read back as zeros. `Ok(true)` when it punched
+/// a hole, so the space is freed too.
+pub(super) fn clear_range(file: &File, start: u64, end: u64, punch: bool) -> io::Result<bool> {
     if start >= end {
-        return Ok(());
+        return Ok(true);
     }
-    match punch_hole(file, start, end) {
-        Ok(true) => Ok(()),
-        Ok(false) => write_zeros(file, start, end),
-        Err(error) if is_unsupported(&error) => write_zeros(file, start, end),
+    let punched = match punch {
+        true => punch_hole(file, start, end),
+        false => Ok(false),
+    };
+    match punched {
+        Ok(true) => Ok(true),
+        Ok(false) => write_zeros(file, start, end).map(|()| false),
+        Err(error) if is_unsupported(&error) => write_zeros(file, start, end).map(|()| false),
         Err(error) => Err(error),
     }
 }
@@ -438,10 +470,14 @@ impl MediaPack {
 
     async fn try_clear_garbage(&self, ignore_working: bool) -> Result<()> {
         let path = self.file.clone();
-        let (committed, cleared) = {
+        let (committed, cleared, punch) = {
             let state = self.garbage.lock().unwrap();
+            #[cfg(test)]
+            let punch = !state.zeros_only;
+            #[cfg(not(test))]
+            let punch = true;
             match &state.committed {
-                Some(committed) => (committed.clone(), state.cleared.clone()),
+                Some(committed) => (committed.clone(), state.cleared.clone(), punch),
                 None => return Ok(()),
             }
         };
@@ -449,28 +485,30 @@ impl MediaPack {
         let pool = self.db_pool.clone();
         let started = Instant::now();
         let (newly_cleared, bytes, result) =
-            spawn_blocking(move || -> Result<(RangeSet, u64, io::Result<()>)> {
+            spawn_blocking(move || -> Result<(Cleared, u64, io::Result<()>)> {
                 let working = match ignore_working {
                     true => RangeSet::default(),
                     false => working_media_ranges(&*pool.get()?)?,
                 };
                 let to_clear = garbage(&header, &committed.union(&working)).subtract(&cleared);
                 if to_clear.is_empty() {
-                    return Ok((to_clear, 0, Ok(())));
+                    return Ok((Cleared::default(), 0, Ok(())));
                 }
                 let bytes = to_clear.ranges().iter().map(|(s, e)| e - s).sum();
                 let file = fs::OpenOptions::new().read(true).write(true).open(&path)?;
-                let (cleared, result) = clear_ranges(&file, &to_clear);
+                let (cleared, result) = clear_ranges(&file, &to_clear, punch);
                 Ok((cleared, bytes, result))
             })
             .await??;
-        if !newly_cleared.is_empty() {
+        if !newly_cleared.ranges.is_empty() {
             let mut state = self.garbage.lock().unwrap();
-            state.cleared = state.cleared.union(&newly_cleared);
+            state.cleared = state.cleared.union(&newly_cleared.ranges);
+            state.zeroed = state.zeroed.union(&newly_cleared.zeroed);
             tracing::info!(
                 phase = "clear_garbage",
                 elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
-                ranges = newly_cleared.ranges().len(),
+                ranges = newly_cleared.ranges.ranges().len(),
+                zeroed = newly_cleared.zeroed.ranges().len(),
                 bytes,
                 "save phase completed"
             );
@@ -507,9 +545,23 @@ impl MediaPack {
     /// already there are only read.
     pub(super) fn forget_cleared_from(&self, offset: u64) {
         let mut state = self.garbage.lock().unwrap();
-        state.cleared = state
+        let from = RangeSet::from_ranges([(offset, u64::MAX)]);
+        state.cleared = state.cleared.subtract(&from);
+        state.zeroed = state.zeroed.subtract(&from);
+    }
+
+    /// The bytes before `end` this session has cleared by punching a hole: garbage that takes no
+    /// disk space, which idle compaction doesn't count.
+    pub(super) fn punched_before(&self, end: u64) -> u64 {
+        let state = self.garbage.lock().unwrap();
+        state
             .cleared
-            .subtract(&RangeSet::from_ranges([(offset, u64::MAX)]));
+            .subtract(&state.zeroed)
+            .subtract(&RangeSet::from_ranges([(end, u64::MAX)]))
+            .ranges()
+            .iter()
+            .map(|(start, end)| end - start)
+            .sum()
     }
 
     /// After media is appended to the pack: there's something for close to clear if it's let go.
@@ -525,6 +577,7 @@ impl MediaPack {
         state.wrote_this_session = true;
         if rewritten {
             state.cleared = RangeSet::default();
+            state.zeroed = RangeSet::default();
         }
     }
 }
@@ -552,7 +605,7 @@ mod tests {
         let mut file = tempfile::tempfile().unwrap();
         let content: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8 + 1).collect();
         io::Write::write_all(&mut file, &content).unwrap();
-        clear_range(&file, 1000, 150_123).unwrap();
+        clear_range(&file, 1000, 150_123, true).unwrap();
         let mut back = vec![0u8; content.len()];
         read_exact_at(&file, &mut back, 0).unwrap();
         assert_eq!(&back[..1000], &content[..1000]);
@@ -598,9 +651,11 @@ mod tests {
         let (cleared, result) = clear_ranges(
             &file,
             &RangeSet::from_ranges([(4096 + 17, 60 * 1024 * 1024 + 5)]),
+            true,
         );
         result.unwrap();
-        assert_eq!(cleared.ranges().len(), 1);
+        assert_eq!(cleared.ranges.ranges().len(), 1);
+        assert!(cleared.zeroed.is_empty(), "reported as zeroed, not punched");
         drop(file);
         let after = allocated(&path);
         let back = fs::read(&path).unwrap();

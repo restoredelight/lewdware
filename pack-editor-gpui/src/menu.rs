@@ -48,6 +48,7 @@ impl MenuEntry {
         self
     }
 
+    #[allow(dead_code)] // Nothing destructive in a menu since "Discard changes" went.
     pub fn destructive(mut self) -> Self {
         if let MenuEntry::Item { destructive, .. } = &mut self {
             *destructive = true;

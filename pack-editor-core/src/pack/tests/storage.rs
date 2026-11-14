@@ -498,6 +498,56 @@ async fn saves_append_and_idle_compaction_waits_for_enough_garbage() {
     pack.close().await;
 }
 
+/// Autosave commits often, so idle compaction only counts garbage that still takes disk space:
+/// punched out, it waits for close; zeroed (FAT, exFAT, shares), it compacts as before.
+#[tokio::test]
+async fn idle_compaction_leaves_punched_garbage_for_close() {
+    const SIZE: usize = 512 * 1024;
+    for zeros_only in [false, true] {
+        let tmp = tempdir().unwrap();
+        let data = tempdir().unwrap();
+        let path = tmp.path().join("punched.lwpack");
+        let pack = new_test_pack(&path, data.path(), "Punched").await;
+        pack.garbage.lock().unwrap().zeros_only = zeros_only;
+        let mut ids = Vec::new();
+        for value in 0..4u8 {
+            ids.push(insert_staged_audio(&pack, &vec![value; SIZE]).await);
+        }
+        pack.save(|_, _| {}).await.unwrap();
+        pack.remove_files(vec![ids[0], ids[1]]).await.unwrap();
+        drop_history(&pack).await;
+        // This commit clears the deleted media.
+        pack.set_pack_data("edit", vec![1]).await.unwrap();
+        pack.save(|_, _| {}).await.unwrap();
+        let punched = pack.punched_before(u64::MAX);
+        if zeros_only {
+            assert_eq!(punched, 0);
+        } else if punched == 0 {
+            eprintln!("can't punch holes here; skipping the punched half");
+            pack.close().await;
+            continue;
+        }
+        let expected = if zeros_only {
+            Compacted::Done
+        } else {
+            Compacted::NotNeeded
+        };
+        assert_eq!(
+            pack.compact(CompactWhen::Idle, |_, _| {}).await.unwrap(),
+            expected,
+            "zeros_only: {zeros_only}"
+        );
+        if !zeros_only {
+            assert_eq!(
+                pack.compact(CompactWhen::Closing, |_, _| {}).await.unwrap(),
+                Compacted::Done
+            );
+        }
+        assert_eq!(pack.punched_before(u64::MAX), 0, "a compaction starts afresh");
+        pack.close().await;
+    }
+}
+
 /// A torn header is repaired on open. Garbage is worked out afresh from the index each time, so
 /// nothing about the repair needs special handling: the next save appends as usual.
 ///

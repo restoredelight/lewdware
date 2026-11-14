@@ -42,7 +42,8 @@ pub struct CommitPending;
 
 impl EventEmitter<CommitPending> for Editor {}
 
-/// A save in progress: files written so far, out of how many.
+/// A save to a new file in progress (the first save of a draft, or Save As): files written so
+/// far, out of how many. Autosave's commits don't use this; see [`Editor::committing`].
 #[derive(Clone, Copy, Default)]
 pub struct SaveProgress {
     pub saved: usize,
@@ -56,6 +57,11 @@ pub struct Editor {
     session: Session,
     imports: Imports,
     pub saving: Option<SaveProgress>,
+    /// Autosave is committing the working copy to the pack. Nothing waits for it: edits carry on.
+    pub committing: bool,
+    /// The last autosave failed with this, and it's retrying. Cleared by the next commit that
+    /// lands.
+    pub save_failed: Option<SharedString>,
     /// The last write that failed, shown until the next one succeeds or it's dismissed.
     pub error: Option<SharedString>,
     /// Imports into this pack, running and finished, for the import window.
@@ -74,6 +80,8 @@ impl Editor {
             session,
             imports,
             saving: None,
+            committing: false,
+            save_failed: None,
             error: None,
             import_progress: ImportProgress::default(),
             preparing_imports: 0,
@@ -97,7 +105,8 @@ impl Editor {
         &self.imports
     }
 
-    /// Whether there is work the pack file doesn't have yet. Drafts that were never saved count.
+    /// Whether there is work the pack file doesn't have yet (autosave hasn't committed it). Drafts
+    /// that were never saved count.
     pub fn is_dirty(&self) -> bool {
         !self.pack().is_saved_now()
     }
