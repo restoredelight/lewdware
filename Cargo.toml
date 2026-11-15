@@ -25,6 +25,9 @@ pulseaudio = { git = "https://github.com/restoredelight/pulseaudio-rs.git", rev 
 [profile.dev]
 # Keep file/line backtraces without the large variable/type debug information.
 debug = "line-tables-only"
+# Leave debug info in per-object .dwo files instead of copying it into every linked binary
+# (about 200 MB per test/app binary, which added up to tens of GB in target/).
+split-debuginfo = "unpacked"
 
 # Image decoding unoptimised is 10-20x slower (a 1080p WebP took 2.2s to preview, against
 # 170ms optimised), which made previews and thumbnails slow in debug builds.
