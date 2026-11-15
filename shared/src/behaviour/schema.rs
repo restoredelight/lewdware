@@ -716,8 +716,41 @@ impl ContentSelection {
 
     /// Whether file `id`, carrying `tags`, is in the stage: added by hand, or selected by the tags
     /// and not removed by hand.
+    ///
+    /// Scans the by-hand lists, which is fine for one file. To ask about many, use
+    /// [`Self::matcher`].
     pub fn selects(&self, id: u64, tags: &[impl AsRef<str>]) -> bool {
         self.added.contains(&id) || (!self.removed.contains(&id) && self.tags_select(tags))
+    }
+
+    /// The selection with its by-hand lists indexed, for asking about many files: a pack's worth
+    /// of [`Self::selects`] calls would otherwise scan both lists once per file.
+    pub fn matcher(&self) -> ContentMatcher<'_> {
+        ContentMatcher {
+            selection: self,
+            added: self.added.iter().copied().collect(),
+            removed: self.removed.iter().copied().collect(),
+        }
+    }
+}
+
+/// A [`ContentSelection`] ready to answer for many files. See [`ContentSelection::matcher`].
+pub struct ContentMatcher<'a> {
+    selection: &'a ContentSelection,
+    added: HashSet<u64>,
+    removed: HashSet<u64>,
+}
+
+impl ContentMatcher<'_> {
+    /// [`ContentSelection::selects`].
+    pub fn selects(&self, id: u64, tags: &[impl AsRef<str>]) -> bool {
+        self.added.contains(&id)
+            || (!self.removed.contains(&id) && self.selection.tags_select(tags))
+    }
+
+    /// [`ContentSelection::tags_select`].
+    pub fn tags_select(&self, tags: &[impl AsRef<str>]) -> bool {
+        self.selection.tags_select(tags)
     }
 }
 

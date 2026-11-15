@@ -395,9 +395,10 @@ impl TimelineView {
             .stages
             .iter()
             .map(|stage| {
+                let matcher = stage.content.matcher();
                 let count = media
                     .iter()
-                    .filter(|file| stage.content.selects(file.id, &file.tags))
+                    .filter(|file| matcher.selects(file.id, &file.tags))
                     .count();
                 (stage.id.clone(), count)
             })

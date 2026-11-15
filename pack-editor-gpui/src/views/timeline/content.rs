@@ -171,12 +171,13 @@ impl StageContent {
             .ok()
             .flatten()
             .unwrap_or_default();
+        let matcher = selection.matcher();
         let media = session.media();
         let mut membership = HashMap::new();
         let mut counts = Counts::default();
         for file in media.iter() {
-            let member = selection.selects(file.id, &file.tags);
-            let overridden = member != selection.tags_select(&file.tags);
+            let member = matcher.selects(file.id, &file.tags);
+            let overridden = member != matcher.tags_select(&file.tags);
             counts.total += 1;
             counts.members += usize::from(member);
             counts.added += usize::from(member && overridden);

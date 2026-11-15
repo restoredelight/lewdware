@@ -95,6 +95,34 @@ StageTabs, StageEditor, TransitionEditor and EventScheduleEditor, apart from wha
 - **Not exercised in the UI:**
   - Dragging to reorder (I didn't try xdotool drags).
 
+## Content tab at 10,000 files
+
+Measured 2026-11-15 with `ui-check.sh --seed 10000`: timing printed around the work on the UI
+thread, then removed. The stage selects `blue` (3,333 files); the bulk edits select the other
+6,667 and add them by hand, then reset them.
+
+| Work | Release | Debug |
+| --- | --- | --- |
+| Refresh the Content tab (opening it, a rule edit, Show, each search keystroke) | 1-4 ms | 6-18 ms |
+| Stage-list counts | under 1 ms | under 1 ms |
+| Draw the timeline page / the grid, on average | 1.3 / 0.3 ms | |
+
+Bulk edit of 6,667 files, before and after the fix below:
+
+| Work | Release, before | Debug, before | Debug, after |
+| --- | --- | --- | --- |
+| Save the add | 100 ms | 1,856 ms | 121 ms |
+| Refresh after it | 12-23 ms | 230-970 ms | 15-18 ms |
+| Stage-list counts after it | 9 ms | 1,008 ms | 3 ms |
+| Save the reset | 85 ms | | 82 ms |
+
+The fix: the bulk edit grew with the square of the files it touched. `edit_overrides` scanned
+both by-hand lists and ran a tag query per file, `write_stage_overrides` rewrote every row with a
+freshly prepared statement, and `ContentSelection::selects` scanned the by-hand lists per file.
+Now the tags come from one query, the lists are sets, only changed rows are written, and many-file
+callers use `ContentSelection::matcher`. The release build wasn't re-measured after the fix (it
+takes about 11 minutes to build); the debug numbers give the scale.
+
 ## Not done
 
 _Written at the merge (2026-11-09). Items done since have been removed; the README's "Known caveats" is the current list._
@@ -102,7 +130,7 @@ _Written at the merge (2026-11-09). Items done since have been removed; the READ
 - **The entry notification is a single-line field.** Tauri used a two-row textarea.
 - **The Content tab and the stage-list counts work membership out on the UI thread,** one pass
   over the pack per refresh (and per stage, for the counts, cached until the timeline, tags or media
-  change). Fine at a few thousand files; not measured at 10,000.
+  change). Measured at 10,000 files; see "Content tab at 10,000 files" below.
 - **The corner mark's tooltip doesn't say which tag matched** ("Removed by hand; matches intense"
   in the design).
 - **No "reveal stage wallpaper" deep link** (Tauri's `experienceTargetStageId`).

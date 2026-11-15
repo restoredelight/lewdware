@@ -9,11 +9,15 @@
 //! holds if the tags change back. Setting a file's membership is the only thing that drops one: an
 //! answer the tags already give needs no override.
 
+use std::collections::{BTreeSet, HashMap};
+
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 
-use crate::behaviour::db::{read_stage_overrides, read_stage_tags, write_stage_overrides};
+use crate::behaviour::db::{
+    read_stage_overrides, read_stage_tags, sql_array, write_stage_overrides,
+};
 use crate::behaviour::schema::ContentSelection;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -100,25 +104,52 @@ pub fn reset_stage_membership(tx: &Transaction<'_>, stage: &str, media: &[u64]) 
 
 /// Rewrites the override of each of `media` to what `decide` says: `Some(added)`, or `None` for
 /// none at all.
+///
+/// One query for every file's tags, and the by-hand lists as sets, so changing a whole pack's
+/// worth of files at once costs a pass over them rather than a pass per file.
 fn edit_overrides(
     tx: &Transaction<'_>,
     stage: &str,
     media: &[u64],
     decide: impl Fn(&ContentSelection, &[String]) -> Option<bool>,
 ) -> Result<()> {
-    let Some(mut selection) = stage_selection(tx, stage)? else {
+    let Some(selection) = stage_selection(tx, stage)? else {
         bail!("that stage is no longer in the timeline");
     };
+    let tags = tags_of(tx, media)?;
+    let mut added: BTreeSet<u64> = selection.added.iter().copied().collect();
+    let mut removed: BTreeSet<u64> = selection.removed.iter().copied().collect();
     for &id in media {
-        selection.added.retain(|&other| other != id);
-        selection.removed.retain(|&other| other != id);
-        match decide(&selection, &media_tags(tx, id)?) {
-            Some(true) => selection.added.push(id),
-            Some(false) => selection.removed.push(id),
-            None => {}
-        }
+        added.remove(&id);
+        removed.remove(&id);
+        let file_tags = tags.get(&id).map(Vec::as_slice).unwrap_or_default();
+        match decide(&selection, file_tags) {
+            Some(true) => added.insert(id),
+            Some(false) => removed.insert(id),
+            None => false,
+        };
     }
-    write_stage_overrides(tx, stage, &selection.added, &selection.removed)
+    let added: Vec<u64> = added.into_iter().collect();
+    let removed: Vec<u64> = removed.into_iter().collect();
+    write_stage_overrides(tx, stage, &added, &removed)
+}
+
+/// The tags each of `media` carries, in one query. A file with none is absent.
+fn tags_of(conn: &Connection, media: &[u64]) -> Result<HashMap<u64, Vec<String>>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT mt.media_id, t.name FROM media_tags AS mt JOIN tags AS t ON t.id = mt.tag_id
+         WHERE mt.media_id IN (SELECT value FROM rarray(?1))",
+    )?;
+    let ids = sql_array(media.iter().map(|&id| id as i64))?;
+    let mut tags: HashMap<u64, Vec<String>> = HashMap::new();
+    let rows = statement.query_map(params![ids], |row| {
+        Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (id, name) = row?;
+        tags.entry(id).or_default().push(name);
+    }
+    Ok(tags)
 }
 
 /// Whether the stage restricts what it shows, rather than showing the whole pack.

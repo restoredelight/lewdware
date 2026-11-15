@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params, params};
 
@@ -124,29 +126,48 @@ pub fn read_stage_overrides(conn: &Connection, stage: &str, added: bool) -> Resu
 }
 
 /// Replaces a stage's overrides. A file in both lists is refused: it can't be in and out at once.
+///
+/// Writes only the rows that change, so an edit to a few files costs a few rows however many
+/// overrides the stage already has.
 pub fn write_stage_overrides(
     tx: &Transaction<'_>,
     stage: &str,
     added: &[u64],
     removed: &[u64],
 ) -> Result<()> {
-    if let Some(id) = added.iter().find(|id| removed.contains(id)) {
+    let removed_set: HashSet<u64> = removed.iter().copied().collect();
+    if let Some(id) = added.iter().find(|id| removed_set.contains(id)) {
         bail!("file {id} can't be both added to and removed from one stage");
     }
-    let keeping: Vec<i64> = added.iter().chain(removed).map(|&id| id as i64).collect();
-    tx.execute(
-        "DELETE FROM behaviour_stage_media WHERE stage_id = :stage
-         AND media_id NOT IN (SELECT value FROM rarray(:keeping))",
-        named_params![":stage": stage, ":keeping": sql_array(keeping)?],
+    let current: HashMap<u64, bool> = tx
+        .prepare_cached(
+            "SELECT media_id, added FROM behaviour_stage_media WHERE stage_id = :stage",
+        )?
+        .query_map(named_params![":stage": stage], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let keeping: HashSet<u64> = added.iter().chain(removed).copied().collect();
+    if current.keys().any(|id| !keeping.contains(id)) {
+        tx.execute(
+            "DELETE FROM behaviour_stage_media WHERE stage_id = :stage
+             AND media_id NOT IN (SELECT value FROM rarray(:keeping))",
+            named_params![
+                ":stage": stage,
+                ":keeping": sql_array(keeping.iter().map(|&id| id as i64))?
+            ],
+        )?;
+    }
+    let mut upsert = tx.prepare_cached(
+        "INSERT INTO behaviour_stage_media (stage_id, media_id, added)
+         VALUES (:stage, :id, :side)
+         ON CONFLICT(stage_id, media_id) DO UPDATE SET added = excluded.added",
     )?;
     for (side, ids) in [(true, added), (false, removed)] {
         for id in ids {
-            tx.execute(
-                "INSERT INTO behaviour_stage_media (stage_id, media_id, added)
-                 VALUES (:stage, :id, :side)
-                 ON CONFLICT(stage_id, media_id) DO UPDATE SET added = excluded.added",
-                named_params![":stage": stage, ":id": id, ":side": side],
-            )?;
+            if current.get(id) != Some(&side) {
+                upsert.execute(named_params![":stage": stage, ":id": id, ":side": side])?;
+            }
         }
     }
     Ok(())
