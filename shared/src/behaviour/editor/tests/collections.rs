@@ -74,18 +74,15 @@ fn a_tag_cannot_join_an_unrestricted_stage() {
     assert!(add_stage_tag(&tx, "a", "imp").is_err());
 }
 
-/// Ownership lives on the association row, so a stage that stops selecting by its tag stops owning
-/// it without a second step.
 #[test]
-fn removing_a_stages_owned_tag_removes_its_ownership() {
+fn removing_a_stages_last_tag_leaves_it_selecting_nothing() {
     let mut conn = timeline_pack(&["a", "b"]);
     tx_on(&mut conn, |tx| {
-        set_stage_content_tags(tx, "a", Some(&["stage-a".to_string()]), Some("stage-a")).unwrap();
-        remove_stage_tag(tx, "a", "stage-a").unwrap();
+        set_stage_content_tags(tx, "a", Some(&["soft".to_string()])).unwrap();
+        remove_stage_tag(tx, "a", "soft").unwrap();
     });
     let stage = read_one_stage(&conn, "a").unwrap().unwrap();
     assert_eq!(stage.content.tags.as_deref(), Some(&[][..]));
-    assert_eq!(stage.content.owned_tag, None);
 }
 
 /// Early builds stored one entry for a whole group. Ticking any member has to replace the broad

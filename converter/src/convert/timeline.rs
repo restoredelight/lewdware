@@ -106,8 +106,8 @@ pub(super) fn levels_to_timeline(levels: Vec<Level>) -> (Timeline, Vec<(MediaSlo
                     exclude: Vec::new(),
                     // Every tag here is an Edgeware mood the author wrote, so the stage owns none
                     // of them: renaming a converted stage must not rewrite `succubus`.
-                    owned_tag: None,
-                    owned_exclude_tag: None,
+                    added: Vec::new(),
+                    removed: Vec::new(),
                     // Filled in by the importer once the file has an id -- see the return value.
                     wallpaper: None,
                     audio: None,

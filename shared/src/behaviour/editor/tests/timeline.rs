@@ -90,7 +90,7 @@ fn a_duplicate_carries_the_settings_but_not_the_tag_ownership() {
             }),
         )
         .unwrap();
-        set_stage_content_tags(tx, "a", Some(&["stage-a".to_string()]), Some("stage-a")).unwrap();
+        set_stage_content_tags(tx, "a", Some(&["soft".to_string()])).unwrap();
     });
 
     let mut copy_id = String::new();
@@ -105,10 +105,7 @@ fn a_duplicate_carries_the_settings_but_not_the_tag_ownership() {
         copy.events.popup.unwrap().interval,
         Interval::Fixed { seconds: 20.0 }
     );
-    // The copy keeps the selection -- it would show nothing otherwise -- but owns none of it: two
-    // stages claiming one tag would mean renaming either rewrote a name the other reads.
-    assert_eq!(copy.content.tags, Some(vec!["stage-a".to_string()]));
-    assert_eq!(copy.content.owned_tag, None);
+    assert_eq!(copy.content.tags, Some(vec!["soft".to_string()]));
     assert_eq!(stage_ids(&conn), ["a", &copy_id, "b"]);
 }
 

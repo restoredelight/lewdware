@@ -265,6 +265,12 @@ pub fn clear_media_slots(tx: &Transaction<'_>, media_ids: &[u64]) -> Result<()> 
             "UPDATE behaviour_stage SET prompt_sound_media = NULL WHERE prompt_sound_media = ?",
             params![media_id],
         )?;
+        // Soft-deleted media keep their rows, so the foreign key never fires in the editor: a
+        // removed file has to leave every stage's overrides here, and undo puts them back.
+        tx.execute(
+            "DELETE FROM behaviour_stage_media WHERE media_id = ?",
+            params![media_id],
+        )?;
     }
     Ok(())
 }

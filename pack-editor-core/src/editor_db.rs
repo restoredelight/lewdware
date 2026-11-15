@@ -56,6 +56,7 @@ pub const BEHAVIOUR_TABLES: &[&str] = &[
     "behaviour_timeline",
     "behaviour_stage",
     "behaviour_stage_tag",
+    "behaviour_stage_media",
     "behaviour_stage_end",
     "behaviour_stage_movement",
     "behaviour_stage_mitosis",
@@ -87,6 +88,7 @@ const MEDIA_KEYED_BEHAVIOUR_TABLES: &[(&str, &[&str])] = &[
         &["popup_media_id", "audio_media_id"],
     ),
     ("behaviour_audio_media", &["media_id"]),
+    ("behaviour_stage_media", &["media_id"]),
 ];
 
 /// Copies every behaviour table across from the attached database `source`.

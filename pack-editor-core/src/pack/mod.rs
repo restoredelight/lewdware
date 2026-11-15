@@ -12,7 +12,7 @@ mod working_copy;
 pub use working_copy::SqliteConnectionManager;
 use working_copy::{Commit, WorkingCopy};
 
-pub use behaviour::{behaviour_edit_on, membership_tag_actions};
+pub use behaviour::behaviour_edit_on;
 pub use compact::{CompactWhen, Compacted};
 pub use labels::MediaUsage;
 pub use media::{read_files, RawMedia};

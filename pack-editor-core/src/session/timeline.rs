@@ -10,7 +10,7 @@ use shared::behaviour::{
     Easing, EndStrategy, EventKind, EventSchedule, MediaSlot, TransitionCategory,
 };
 
-use crate::pack::ops::timeline::{self as op, MembershipOutcome, StageAudioMode};
+use crate::pack::ops::timeline::{self as op, StageAudioMode};
 
 impl Session {
     // ── The timeline ────────────────────────────────────────────────────────────────────────
@@ -42,10 +42,8 @@ impl Session {
         self.write(WriteKind::Edit, |c| op::move_stage(c, id, to))
     }
 
-    pub fn remove_stage(&mut self, id: &str, also_remove_tag: bool) -> Result<Applied<()>> {
-        self.write(WriteKind::Edit, |c| {
-            op::remove_stage(c, id, also_remove_tag)
-        })
+    pub fn remove_stage(&mut self, id: &str) -> Result<Applied<()>> {
+        self.write(WriteKind::Edit, |c| op::remove_stage(c, id))
     }
 
     // ── One stage ───────────────────────────────────────────────────────────────────────────
@@ -211,13 +209,18 @@ impl Session {
 
     pub fn set_stage_membership(
         &mut self,
-        media: u64,
+        media: &[u64],
         stage: &str,
         member: bool,
-        approved: &[String],
-    ) -> Result<Applied<MembershipOutcome>> {
+    ) -> Result<Applied<()>> {
         self.write(WriteKind::Edit, |c| {
-            op::set_stage_membership(c, media, stage, member, approved)
+            op::set_stage_membership(c, media, stage, member)
+        })
+    }
+
+    pub fn reset_stage_membership(&mut self, media: &[u64], stage: &str) -> Result<Applied<()>> {
+        self.write(WriteKind::Edit, |c| {
+            op::reset_stage_membership(c, media, stage)
         })
     }
 

@@ -43,8 +43,8 @@ fn read_stages_where(
                         None
                     },
                     exclude: read_stage_tags(conn, &id, true)?,
-                    owned_tag: read_owned_stage_tag(conn, &id, false)?,
-                    owned_exclude_tag: read_owned_stage_tag(conn, &id, true)?,
+                    added: read_stage_overrides(conn, &id, true)?,
+                    removed: read_stage_overrides(conn, &id, false)?,
                     wallpaper: row.get("wallpaper")?,
                     audio: row.get("audio")?,
                     audio_random: row.get("audio_random")?,
@@ -109,22 +109,47 @@ pub fn read_stage_prompt(conn: &Connection, stage: &str) -> Result<StagePrompt> 
         .unwrap_or_default())
 }
 
-pub fn read_owned_stage_tag(
-    conn: &Connection,
+/// The files put into (`added`) or taken out of (`!added`) a stage by hand, in id order.
+pub fn read_stage_overrides(conn: &Connection, stage: &str, added: bool) -> Result<Vec<u64>> {
+    let mut statement = conn.prepare(
+        "SELECT media_id FROM behaviour_stage_media
+         WHERE stage_id = :stage AND added = :added ORDER BY media_id",
+    )?;
+    let ids = statement
+        .query_map(named_params![":stage": stage, ":added": added], |row| {
+            row.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
+/// Replaces a stage's overrides. A file in both lists is refused: it can't be in and out at once.
+pub fn write_stage_overrides(
+    tx: &Transaction<'_>,
     stage: &str,
-    excluded: bool,
-) -> Result<Option<String>> {
-    Ok(conn
-        .query_row(
-            "SELECT tags.name FROM behaviour_stage_tag
-             JOIN tags ON tags.id = behaviour_stage_tag.tag_id
-             WHERE behaviour_stage_tag.stage_id = :stage AND behaviour_stage_tag.owned = TRUE
-               AND behaviour_stage_tag.excluded = :excluded
-             ORDER BY behaviour_stage_tag.id LIMIT 1",
-            named_params![":stage": stage, ":excluded": excluded],
-            |row| row.get("name"),
-        )
-        .optional()?)
+    added: &[u64],
+    removed: &[u64],
+) -> Result<()> {
+    if let Some(id) = added.iter().find(|id| removed.contains(id)) {
+        bail!("file {id} can't be both added to and removed from one stage");
+    }
+    let keeping: Vec<i64> = added.iter().chain(removed).map(|&id| id as i64).collect();
+    tx.execute(
+        "DELETE FROM behaviour_stage_media WHERE stage_id = :stage
+         AND media_id NOT IN (SELECT value FROM rarray(:keeping))",
+        named_params![":stage": stage, ":keeping": sql_array(keeping)?],
+    )?;
+    for (side, ids) in [(true, added), (false, removed)] {
+        for id in ids {
+            tx.execute(
+                "INSERT INTO behaviour_stage_media (stage_id, media_id, added)
+                 VALUES (:stage, :id, :side)
+                 ON CONFLICT(stage_id, media_id) DO UPDATE SET added = excluded.added",
+                named_params![":stage": stage, ":id": id, ":side": side],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 pub fn read_stage_tags(conn: &Connection, stage: &str, excluded: bool) -> Result<Vec<String>> {
@@ -174,32 +199,6 @@ pub fn write_stage_tags(
             )?;
         }
     }
-    Ok(())
-}
-
-/// Claim a tag as owned by a stage
-pub fn write_owned_stage_tag(
-    tx: &Transaction<'_>,
-    stage: &str,
-    excluded: bool,
-    owned: Option<&str>,
-) -> Result<()> {
-    tx.execute(
-        "UPDATE behaviour_stage_tag SET owned = FALSE
-         WHERE stage_id = :stage AND owned = TRUE AND excluded = :excluded
-         AND tag_id IS NOT (SELECT id FROM tags WHERE name = :owned)",
-        named_params![":stage": stage, ":owned": owned, ":excluded": excluded],
-    )?;
-
-    if let Some(tag) = owned {
-        tx.execute(
-            "UPDATE behaviour_stage_tag SET owned = TRUE
-             WHERE stage_id = :stage AND owned = FALSE AND excluded = :excluded
-             AND tag_id = (SELECT id FROM tags WHERE name = :tag)",
-            named_params![":stage": stage, ":tag": tag, ":excluded": excluded],
-        )?;
-    }
-
     Ok(())
 }
 
@@ -350,13 +349,7 @@ pub fn write_one_stage(tx: &Transaction<'_>, position: i64, stage: &Stage) -> Re
         stage.content.tags.as_deref().unwrap_or(&[]),
         &stage.content.exclude,
     )?;
-    write_owned_stage_tag(tx, &stage.id, false, stage.content.owned_tag.as_deref())?;
-    write_owned_stage_tag(
-        tx,
-        &stage.id,
-        true,
-        stage.content.owned_exclude_tag.as_deref(),
-    )?;
+    write_stage_overrides(tx, &stage.id, &stage.content.added, &stage.content.removed)?;
     write_stage_end(tx, &stage.id, stage.end.as_ref())?;
     write_stage_movement(tx, &stage.id, stage.movement.as_ref())?;
     write_stage_mitosis(tx, &stage.id, stage.mitosis.as_ref())?;

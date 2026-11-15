@@ -3,10 +3,9 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::common::{add_tag, exists, remove_tag, set_column};
 use crate::behaviour::db::{
-    read_owned_stage_tag, read_stage_end, read_stage_entry, read_stage_mitosis,
-    read_stage_movement, read_stage_prompt, read_stage_tags, write_one_stage_event,
-    write_owned_stage_tag, write_stage_end, write_stage_entry, write_stage_mitosis,
-    write_stage_movement, write_stage_prompt, write_stage_tags,
+    read_stage_end, read_stage_entry, read_stage_mitosis, read_stage_movement, read_stage_prompt,
+    read_stage_tags, write_one_stage_event, write_stage_end, write_stage_entry,
+    write_stage_mitosis, write_stage_movement, write_stage_prompt, write_stage_tags,
 };
 use crate::behaviour::schema::{
     EndStrategy, EventCountCondition, EventKind, EventSchedule, Mitosis, Movement, StageEnd,
@@ -29,28 +28,10 @@ pub fn set_stage_label(tx: &Transaction<'_>, id: &str, label: &str) -> Result<()
     )
 }
 
-/// Which media the stage selects, and which of those tags the editor maintains the name of.
-///
-/// The two are one command because they are one invariant: ownership is recorded on the association
-/// row (`behaviour_stage_tag.owned`), so a stage cannot own a tag it does not select by. Setting
-/// them separately would allow a moment where `owned_tag` names something absent from the selection
-/// — and it is *checked* here rather than merely written in the right order, because until now that
-/// invariant lived only in the front end's habits.
-///
-/// `tags` of `None` is a stage that restricts nothing, which therefore owns nothing either: there
-/// is no selection for a tag to be part of.
-pub fn set_stage_content_tags(
-    tx: &Transaction<'_>,
-    id: &str,
-    tags: Option<&[String]>,
-    owned_tag: Option<&str>,
-) -> Result<()> {
-    if let Some(owned) = owned_tag {
-        let selected = tags.is_some_and(|tags| tags.iter().any(|tag| tag == owned));
-        if !selected {
-            bail!("a stage can only own a tag it selects by");
-        }
-    }
+/// Which tags the stage selects by: `None` for the whole pack, `Some([])` for nothing but what is
+/// added by hand. The exclusion list and the per-file overrides are separate decisions and are
+/// left as they are.
+pub fn set_stage_content_tags(tx: &Transaction<'_>, id: &str, tags: Option<&[String]>) -> Result<()> {
     let updated = tx.execute(
         "UPDATE behaviour_stage SET restricts_content = ?2 WHERE id = ?1",
         params![id, tags.is_some()],
@@ -58,34 +39,61 @@ pub fn set_stage_content_tags(
     if updated == 0 {
         bail!("{NO_STAGE}");
     }
-    // The exclusion side is carried through untouched: it is a separate decision, and a stage that
-    // stops restricting still keeps the files the author took out of it by hand.
     let exclude = read_stage_tags(tx, id, true)?;
     write_stage_tags(tx, id, tags.unwrap_or(&[]), &exclude)?;
-    write_owned_stage_tag(tx, id, false, owned_tag)?;
     Ok(())
 }
 
-/// The tags that keep a file out of this stage, and which of them the editor maintains the name of.
+/// Switches a stage between showing the whole pack and selecting by tags.
 ///
-/// The mirror of [`set_stage_content_tags`], and the same invariant: ownership lives on the
-/// association row, so a stage can only own an exclusion tag it actually excludes by.
+/// Switching on starts from the previous stage's tags where it selects by some, the likeliest
+/// starting point in a timeline that escalates, and from none otherwise. It never touches files.
+/// Switching off keeps nothing: the stage shows everything again. A stage already in the state
+/// asked for is left alone.
+pub fn set_stage_restricts_content(tx: &Transaction<'_>, id: &str, on: bool) -> Result<()> {
+    let current: Option<(bool, i64)> = tx
+        .query_row(
+            "SELECT restricts_content, position FROM behaviour_stage WHERE id = ?",
+            params![id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((restricts, position)) = current else {
+        bail!("{NO_STAGE}");
+    };
+    if restricts == on {
+        return Ok(());
+    }
+    if !on {
+        return set_stage_content_tags(tx, id, None);
+    }
+    let previous: Option<(String, bool)> = tx
+        .query_row(
+            "SELECT id, restricts_content FROM behaviour_stage WHERE position < ?
+             ORDER BY position DESC LIMIT 1",
+            params![position],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let exclude = read_stage_tags(tx, id, true)?;
+    let tags: Vec<String> = match previous {
+        Some((previous, true)) => read_stage_tags(tx, &previous, false)?
+            .into_iter()
+            // A tag this stage excludes by can't also be one it selects by.
+            .filter(|tag| !exclude.contains(tag))
+            .collect(),
+        _ => Vec::new(),
+    };
+    set_stage_content_tags(tx, id, Some(&tags))
+}
+
+/// The tags that keep a file out of this stage.
 ///
 /// Unlike the inclusion side there is no "no exclusion list" state — an empty list excludes
 /// nothing, which is what every stage does until the author says otherwise — so this takes a plain
 /// slice and `restricts_content` is not touched. A stage that restricts nothing can still exclude:
 /// "everything except the extreme stuff" is the ordinary reason to reach for this.
-pub fn set_stage_exclude_tags(
-    tx: &Transaction<'_>,
-    id: &str,
-    exclude: &[String],
-    owned_tag: Option<&str>,
-) -> Result<()> {
-    if let Some(owned) = owned_tag
-        && !exclude.iter().any(|tag| tag == owned)
-    {
-        bail!("a stage can only own an exclusion tag it excludes by");
-    }
+pub fn set_stage_exclude_tags(tx: &Transaction<'_>, id: &str, exclude: &[String]) -> Result<()> {
     let current_restricts: Option<bool> = tx
         .query_row(
             "SELECT restricts_content FROM behaviour_stage WHERE id = ?",
@@ -107,9 +115,6 @@ pub fn set_stage_exclude_tags(
         Vec::new()
     };
     write_stage_tags(tx, id, &include, exclude)?;
-    let owned_include = read_owned_stage_tag(tx, id, false)?;
-    write_owned_stage_tag(tx, id, false, owned_include.as_deref())?;
-    write_owned_stage_tag(tx, id, true, owned_tag)?;
     Ok(())
 }
 
@@ -321,8 +326,7 @@ fn edit_stage_end(
 /// Adds a tag to a stage's selection.
 ///
 /// Only for a stage that already restricts its content: on one that shows everything there is no
-/// selection for a tag to join, and switching the restriction on is a different author action
-/// ([`set_stage_content_tags`]) that has to seed the tag onto what the stage was showing.
+/// selection for a tag to join. Switching the restriction on is [`set_stage_restricts_content`].
 pub fn add_stage_tag(tx: &Transaction<'_>, id: &str, tag: &str) -> Result<()> {
     let restricts: Option<bool> = tx
         .query_row(
@@ -353,8 +357,7 @@ pub fn add_stage_exclude_tag(tx: &Transaction<'_>, id: &str, tag: &str) -> Resul
     if !exclude.iter().any(|item| item == tag) {
         exclude.push(tag.to_string());
     }
-    let owned = read_owned_stage_tag(tx, id, true)?;
-    set_stage_exclude_tags(tx, id, &exclude, owned.as_deref())
+    set_stage_exclude_tags(tx, id, &exclude)
 }
 
 /// Stops the stage excluding by a tag. Every file it was keeping out comes back.
@@ -366,15 +369,10 @@ pub fn remove_stage_exclude_tag(tx: &Transaction<'_>, id: &str, tag: &str) -> Re
         .into_iter()
         .filter(|item| item != tag)
         .collect();
-    let owned = read_owned_stage_tag(tx, id, true)?;
-    let owned = owned.filter(|owned| exclude.contains(owned));
-    set_stage_exclude_tags(tx, id, &exclude, owned.as_deref())
+    set_stage_exclude_tags(tx, id, &exclude)
 }
 
-/// Removes a tag from a stage's selection, and its ownership with it if the stage owned it.
-///
-/// The ownership needs no separate step: the `owned` flag lives on the association row, so a stage
-/// that stops selecting by a tag stops owning it by construction.
+/// Removes a tag from a stage's selection.
 pub fn remove_stage_tag(tx: &Transaction<'_>, id: &str, tag: &str) -> Result<()> {
     remove_tag(tx, "behaviour_stage_tag", "stage_id", &id, tag)
 }

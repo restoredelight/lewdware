@@ -77,39 +77,20 @@ fn a_content_setter_refuses_an_entry_of_another_kind() {
     assert!(set_notification_summary(&tx, id, Some("not a notification")).is_err());
 }
 
-/// Ownership is recorded on the association row, so a stage cannot own a tag it does not select by.
-/// That invariant used to live only in the front end's habits; it is checked here now.
 #[test]
-fn a_stage_cannot_own_a_tag_it_does_not_select() {
-    let mut conn = timeline_pack(&["a", "b"]);
-    let tx = conn.transaction().unwrap();
-    assert!(
-        set_stage_content_tags(&tx, "a", Some(&["kept".to_string()]), Some("elsewhere")).is_err()
-    );
-    // And an unrestricted stage owns nothing, because there is no selection to own a tag in.
-    assert!(set_stage_content_tags(&tx, "a", None, Some("kept")).is_err());
-}
-
-#[test]
-fn a_stages_selection_and_its_owned_tag_move_together() {
+fn a_stages_selection_switches_between_tags_and_everything() {
     let mut conn = timeline_pack(&["a", "b"]);
     tx_on(&mut conn, |tx| {
-        set_stage_content_tags(tx, "a", Some(&["stage-a".to_string()]), Some("stage-a")).unwrap();
+        set_stage_content_tags(tx, "a", Some(&["soft".to_string()])).unwrap();
     });
     let stage = read_one_stage(&conn, "a").unwrap().unwrap();
-    assert_eq!(
-        stage.content.tags.as_deref(),
-        Some(&["stage-a".to_string()][..])
-    );
-    assert_eq!(stage.content.owned_tag.as_deref(), Some("stage-a"));
+    assert_eq!(stage.content.tags.as_deref(), Some(&["soft".to_string()][..]));
 
-    // Dropping the restriction drops the ownership with it.
     tx_on(&mut conn, |tx| {
-        set_stage_content_tags(tx, "a", None, None).unwrap();
+        set_stage_content_tags(tx, "a", None).unwrap();
     });
     let stage = read_one_stage(&conn, "a").unwrap().unwrap();
     assert_eq!(stage.content.tags, None);
-    assert_eq!(stage.content.owned_tag, None);
 }
 
 /// Naming a track and picking one at random are alternatives. The exclusivity used to be enforced

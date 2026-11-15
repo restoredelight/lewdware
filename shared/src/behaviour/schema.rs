@@ -669,34 +669,26 @@ pub struct ContentSelection {
     /// Tags that keep a file *out*, whatever [`Self::tags`] says.
     ///
     /// The stage shows a file when `tags` is absent or matched **and** nothing here is matched.
-    /// Two things need this. As an authoring tool it is the natural way to say "everything except
-    /// the extreme stuff", which an inclusion list can only express by enumerating everything else.
-    /// And it is the only way to take one file out of one stage without editing the author's own
-    /// vocabulary: a stage selecting by `intense` can only lose a file by that file losing
-    /// `intense`, which would also drop it from every content group and content entry naming the tag.
-    /// Excluding is additive and says exactly one thing.
+    /// It is the natural way to say "everything except the extreme stuff", which an inclusion list
+    /// can only express by enumerating everything else. Taking out single files is
+    /// [`Self::removed`]'s job, not this list's.
     ///
     /// Empty is the default and means what it says. There is no `None` state, because "excludes
     /// nothing" and "no exclusion list" are the same stage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
-    /// The one of [`Self::tags`] the editor created for this stage, and therefore maintains the
-    /// name of: renaming the stage renames it, and deleting the stage retires it when nothing else
-    /// claims it. A tag the author added by hand is never owned, and never touched.
+    /// Files put into the stage by hand, whatever the tags say.
     ///
-    /// Necessarily one of `tags` — ownership is recorded on the association row, so a stage that
-    /// stops selecting by a tag stops owning it. `None` for every stage whose tags the author chose
-    /// themselves, and for every unrestricted stage, which has no selection to own a tag in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owned_tag: Option<String>,
-    /// The same, for [`Self::exclude`]: the tag the editor created to keep individual files out of
-    /// this stage. Every file the author has taken out through "Appears in" carries it.
-    ///
-    /// Separate from [`Self::owned_tag`] because a stage can own one of each and they are named
-    /// differently — `stage-peak` and `not-stage-peak` — but they are the same idea and the same
-    /// `owned` column; only the side of the association differs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owned_exclude_tag: Option<String>,
+    /// Per-file membership is stored here rather than as tags on the files, so taking one file in
+    /// or out of one stage never edits the author's own vocabulary or invents tags of its own. The
+    /// editor keeps only overrides that change the answer: nothing here is also selected by the
+    /// tags. See `design/stage-content.md`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<u64>,
+    /// Files taken out of the stage by hand, though the tags select them. Only ever files the
+    /// tags do select, for the same reason as [`Self::added`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<u64>,
     /// Id of the media file this stage sets as the wallpaper. `None` retains whatever the
     /// previous stage (or `Content::wallpaper`) left in effect -- an absolute write, not a
     /// delta, which is why one id is enough.
@@ -709,6 +701,24 @@ pub struct ContentSelection {
     /// with `audio`; absence of both retains what is currently playing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audio_random: bool,
+}
+
+impl ContentSelection {
+    /// Whether the tags alone put a file carrying `tags` in the stage, before any override.
+    pub fn tags_select(&self, tags: &[impl AsRef<str>]) -> bool {
+        let has = |wanted: &String| tags.iter().any(|tag| tag.as_ref() == wanted);
+        let included = match &self.tags {
+            None => true,
+            Some(restriction) => restriction.iter().any(has),
+        };
+        included && !self.exclude.iter().any(has)
+    }
+
+    /// Whether file `id`, carrying `tags`, is in the stage: added by hand, or selected by the tags
+    /// and not removed by hand.
+    pub fn selects(&self, id: u64, tags: &[impl AsRef<str>]) -> bool {
+        self.added.contains(&id) || (!self.removed.contains(&id) && self.tags_select(tags))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

@@ -14,7 +14,7 @@ mod content_group;
 mod media;
 mod membership;
 mod stage;
-mod stage_tags;
+mod stage_reads;
 mod timeline;
 mod transition;
 
@@ -38,8 +38,8 @@ pub use media::{
     set_popup_video_loop, set_popup_video_volume, set_popup_weight, slot_value,
 };
 pub use membership::{
-    MembershipPlan, StageMembership, StageTagCreation, apply_membership_creation, media_tags,
-    plan_stage_membership, stage_membership, stage_restricts_content,
+    StageMembership, media_tags, reset_stage_membership, set_stage_membership, stage_membership,
+    stage_restricts_content, stage_selection,
 };
 pub use stage::{
     add_stage_exclude_tag, add_stage_tag, remove_stage_exclude_tag, remove_stage_tag,
@@ -48,12 +48,9 @@ pub use stage::{
     set_stage_entry_popup_burst, set_stage_event, set_stage_exclude_tags, set_stage_label,
     set_stage_mitosis, set_stage_mitosis_values, set_stage_movement, set_stage_movement_speed,
     set_stage_prompt_popup_burst, set_stage_prompt_timeout_multiplier,
-    set_stage_prompt_timeouts_enabled,
+    set_stage_prompt_timeouts_enabled, set_stage_restricts_content,
 };
-pub use stage_tags::{
-    OwnedStageTag, read_one_stage_label, slugify_stage_label, stage_audio, stage_exclude_tag_name,
-    stage_owned_tags, stage_scenery, stage_tag_name, stage_tag_shared,
-};
+pub use stage_reads::{read_one_stage_label, stage_audio, stage_scenery};
 pub use timeline::{
     TimelineView, add_stage, duplicate_stage, move_stage, remove_stage, set_timeline_enabled,
     set_timeline_label, stages, timeline, transitions,

@@ -191,7 +191,6 @@ fn renaming_a_tag_carries_every_mention_in_the_document() {
                     end: None,
                     content: ContentSelection {
                         tags: Some(vec!["old".to_string()]),
-                        owned_tag: None,
                         wallpaper: None,
                         audio: None,
                         audio_random: false,

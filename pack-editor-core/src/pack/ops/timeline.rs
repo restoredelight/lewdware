@@ -2,9 +2,8 @@
 //! `super` for the contract.
 //!
 //! Most of these are one call into `shared::behaviour::editor` inside one history entry. The few
-//! that are more -- removing a stage, renaming one, switching its tag restriction on, putting one
-//! file in or out of it, letting its audio go -- work out what else the action comes to inside the
-//! same transaction (a [`BehaviourAction::planned`]). Their builders (`*_action`) are public so the
+//! that are more -- removing a stage, letting its audio go -- work out what else the action comes
+//! to inside the same transaction (a [`BehaviourAction::planned`]). Their builders (`*_action`) are public so the
 //! Tauri editor's commands run exactly the same action; see
 //! `pack-editor/src-tauri/src/commands/behaviour/stage.rs` for why each is one action.
 //!
@@ -13,7 +12,6 @@
 use super::*;
 
 use rusqlite::Transaction;
-use serde::Serialize;
 use shared::behaviour::editor;
 use shared::behaviour::{
     Easing, EndStrategy, EventCountCondition, EventKind, EventSchedule, Interval, MediaSlot,
@@ -22,7 +20,7 @@ use shared::behaviour::{
 
 use crate::pack::behaviour::{fill_media_slot_tx, slot_label};
 use crate::pack::media::delete_unreferenced_scenery;
-use crate::pack::{BehaviourAction, BehaviourOutcome, Prepared, TagAction};
+use crate::pack::{BehaviourAction, BehaviourOutcome, Prepared};
 
 /// Runs one behaviour action on `connection`: one transaction, one undo entry.
 fn run<P: Send + 'static>(
@@ -137,13 +135,8 @@ pub fn move_stage(connection: &Connection, id: &str, to: usize) -> Result<()> {
     })
 }
 
-/// Removing a stage, the scenery that was only ever its own and the tags it owns, as one action.
-/// `also_remove_tag` deletes the owned tags outright; otherwise each goes only if nothing claims it.
-pub fn remove_stage_action(
-    id: String,
-    also_remove_tag: bool,
-    label: String,
-) -> BehaviourAction<()> {
+/// Removing a stage and the scenery that was only ever its own, as one action.
+pub fn remove_stage_action(id: String, label: String) -> BehaviourAction<()> {
     let reading = id.clone();
     BehaviourAction::planned(
         label,
@@ -151,125 +144,22 @@ pub fn remove_stage_action(
             Ok(Prepared {
                 value: (),
                 retiring: editor::stage_scenery(tx, &reading)?,
-                // Both of them: a stage owns an inclusion tag and an exclusion tag, and leaving
-                // either behind litters the pack with a tag nothing can reach.
-                tag_actions: editor::stage_owned_tags(tx, &reading)?
-                    .into_iter()
-                    .map(|owned| {
-                        if also_remove_tag {
-                            TagAction::Delete { tag: owned.tag }
-                        } else {
-                            TagAction::RetireIfUnclaimed { tag: owned.tag }
-                        }
-                    })
-                    .collect(),
+                tag_actions: Vec::new(),
             })
         },
         move |tx: &Transaction<'_>, ()| editor::remove_stage(tx, &id),
     )
 }
 
-pub fn remove_stage(connection: &Connection, id: &str, also_remove_tag: bool) -> Result<()> {
+pub fn remove_stage(connection: &Connection, id: &str) -> Result<()> {
     run(
         connection,
-        remove_stage_action(id.to_string(), also_remove_tag, "Remove stage".to_string()),
+        remove_stage_action(id.to_string(), "Remove stage".to_string()),
     )
     .map(drop)
 }
 
-/// What removing a stage would take with it, for the confirmation to say out loud: the stage's own
-/// inclusion tag and everything else that holds it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct StageRemovalImpact {
-    pub tag: Option<String>,
-    /// Files carrying the tag.
-    pub media: u64,
-    /// Other stages selecting by it, by label.
-    pub stages: Vec<String>,
-    /// Content entries and groups naming it.
-    pub content: u64,
-}
-
-impl StageRemovalImpact {
-    /// Whether anything holds the tag, so removing it too is a real choice.
-    pub fn claimed(&self) -> bool {
-        self.media > 0 || !self.stages.is_empty() || self.content > 0
-    }
-}
-
-/// A read: see [`StageRemovalImpact`].
-pub fn stage_removal_impact(connection: &Connection, id: &str) -> Result<StageRemovalImpact> {
-    let tag = editor::stage_owned_tags(connection, id)?
-        .into_iter()
-        .find(|owned| !owned.excluded)
-        .map(|owned| owned.tag);
-    let Some(tag) = tag else {
-        return Ok(StageRemovalImpact::default());
-    };
-    let media = connection.query_row(
-        "SELECT COUNT(*) FROM media_tags mt JOIN tags t ON t.id = mt.tag_id WHERE t.name = ?1",
-        [&tag],
-        |row| row.get(0),
-    )?;
-    let stages = connection
-        .prepare(
-            "SELECT s.label FROM behaviour_stage_tag st JOIN tags t ON t.id = st.tag_id
-             JOIN behaviour_stage s ON s.id = st.stage_id
-             WHERE t.name = ?1 AND s.id <> ?2 ORDER BY s.position",
-        )?
-        .query_map([tag.as_str(), id], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let content = connection.query_row(
-        "SELECT (SELECT COUNT(*) FROM behaviour_content_group_tag x JOIN tags t ON t.id = x.tag_id
-                 WHERE t.name = ?1)
-              + (SELECT COUNT(*) FROM behaviour_content_entry_tag x JOIN tags t ON t.id = x.tag_id
-                 WHERE t.name = ?1)",
-        [&tag],
-        |row| row.get(0),
-    )?;
-    Ok(StageRemovalImpact {
-        tag: Some(tag),
-        media,
-        stages,
-        content,
-    })
-}
-
 // ── One stage's own fields ──────────────────────────────────────────────────────────────────
-
-/// Renaming a stage, and the tags it owns along with it (unless another stage selects by them).
-pub fn set_stage_label_action(id: String, value: String, label: String) -> BehaviourAction<()> {
-    let (stage, renaming) = (id.clone(), value.clone());
-    BehaviourAction::planned(
-        label,
-        move |tx: &Transaction<'_>| {
-            // Both sides: a stage owns `stage-peak` to put files in and `not-stage-peak` to keep
-            // them out, and renaming only one leaves the pair disagreeing about their stage.
-            let mut renames = Vec::new();
-            for owned in editor::stage_owned_tags(tx, &stage)? {
-                if editor::stage_tag_shared(tx, &owned.tag, &stage)? {
-                    continue;
-                }
-                let to = if owned.excluded {
-                    editor::stage_exclude_tag_name(tx, &renaming, Some(&owned.tag))?
-                } else {
-                    editor::stage_tag_name(tx, &renaming, Some(&owned.tag))?
-                };
-                if to != owned.tag {
-                    renames.push(TagAction::Rename {
-                        from: owned.tag,
-                        to,
-                    });
-                }
-            }
-            Ok(Prepared {
-                tag_actions: renames,
-                ..Prepared::default()
-            })
-        },
-        move |tx: &Transaction<'_>, ()| editor::set_stage_label(tx, &id, &value),
-    )
-}
 
 /// Renames a stage. A blank name is refused rather than stored.
 pub fn set_stage_label(connection: &Connection, id: &str, value: &str) -> Result<()> {
@@ -277,69 +167,24 @@ pub fn set_stage_label(connection: &Connection, id: &str, value: &str) -> Result
     if value.is_empty() {
         bail!("A stage needs a name");
     }
-    run(
-        connection,
-        set_stage_label_action(
-            id.to_string(),
-            value.to_string(),
-            "Rename stage".to_string(),
-        ),
-    )
-    .map(drop)
+    let (id, value) = (id.to_string(), value.to_string());
+    set(connection, "Rename stage", move |tx| {
+        editor::set_stage_label(tx, &id, &value)
+    })
 }
 
-/// Starting a stage restricting its content, with a fresh tag of its own seeded onto every file so
-/// it shows exactly what it showed a moment before. A stage that already restricts is left alone.
-pub fn restrict_stage_content_action(id: String, label: String) -> BehaviourAction<Option<String>> {
-    let (naming, writing) = (id.clone(), id);
-    BehaviourAction::planned(
-        label,
-        move |tx: &Transaction<'_>| {
-            let Some(label) = editor::read_one_stage_label(tx, &naming)? else {
-                bail!("no stage {naming}");
-            };
-            // Already restricting: nothing to name, and nothing to seed.
-            if editor::stage_restricts_content(tx, &naming)? {
-                return Ok(Prepared::default());
-            }
-            let tag = editor::stage_tag_name(tx, &label, None)?;
-            Ok(Prepared {
-                // `None` is every file in the pack.
-                tag_actions: vec![TagAction::Apply {
-                    tag: tag.clone(),
-                    media: None,
-                }],
-                value: Some(tag),
-                retiring: Vec::new(),
-            })
-        },
-        move |tx: &Transaction<'_>, tag: Option<String>| match tag {
-            Some(tag) => editor::set_stage_content_tags(
-                tx,
-                &writing,
-                Some(std::slice::from_ref(&tag)),
-                Some(&tag),
-            ),
-            None => Ok(()),
-        },
-    )
-}
-
-/// Switches a stage's tag restriction on or off. Off shows the whole pack again; the tag survives
-/// on the files carrying it. On touches every file in the pack (~100ms at 10,000 files).
+/// Switches a stage between showing the whole pack and selecting by tags. On starts from the
+/// previous stage's tags; neither direction touches files or creates a tag.
 pub fn set_stage_restricts_content(connection: &Connection, id: &str, on: bool) -> Result<()> {
-    if on {
-        run(
-            connection,
-            restrict_stage_content_action(id.to_string(), "Restrict stage content".to_string()),
-        )
-        .map(drop)
+    let id = id.to_string();
+    let label = if on {
+        "Select stage content by tags"
     } else {
-        let id = id.to_string();
-        set(connection, "Change stage content", move |tx| {
-            editor::set_stage_content_tags(tx, &id, None, None)
-        })
-    }
+        "Show all content in stage"
+    };
+    set(connection, label, move |tx| {
+        editor::set_stage_restricts_content(tx, &id, on)
+    })
 }
 
 /// Adds (`present`) or removes one tag on the stage's inclusion list, or on its exclusion list when
@@ -708,74 +553,56 @@ pub fn clear_stage_slot(connection: &Connection, slot: &MediaSlot) -> Result<()>
 
 // ── Which stages a file is in ───────────────────────────────────────────────────────────────
 
-/// What changing one file's membership in a stage came to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MembershipOutcome {
-    Applied,
-    /// Joining would take these tags off the file, and they aren't the stage's own exclusion tag.
-    /// Nothing was written: show them, and call again with them approved.
-    ConfirmationRequired {
-        tags: Vec<String>,
-    },
-}
-
-/// Putting one file into a stage or taking it out, as one action, planned inside the transaction.
-pub fn set_stage_membership_action(
-    media: u64,
-    stage: String,
-    member: bool,
-    label: String,
-) -> BehaviourAction<editor::MembershipPlan> {
-    BehaviourAction::planned(
-        label,
-        move |tx: &Transaction<'_>| {
-            let plan = editor::plan_stage_membership(tx, media, &stage, member)?;
-            Ok(Prepared {
-                tag_actions: crate::pack::membership_tag_actions(media, &plan),
-                value: plan,
-                retiring: Vec::new(),
-            })
-        },
-        |tx: &Transaction<'_>, plan: editor::MembershipPlan| {
-            editor::apply_membership_creation(tx, &plan)
-        },
-    )
-}
-
-/// Puts `media` into `stage` or takes it out. Joining may need to take author tags off the file
-/// (ones the stage excludes by); unless every such tag is in `approved`, nothing is written and the
-/// tags come back for the author to confirm.
+/// Puts `media` into `stage` or takes them out, by hand. Never touches tags: see
+/// `shared::behaviour::editor::set_stage_membership`.
 pub fn set_stage_membership(
     connection: &Connection,
-    media: u64,
+    media: &[u64],
     stage: &str,
     member: bool,
-    approved: &[String],
-) -> Result<MembershipOutcome> {
-    let required =
-        editor::plan_stage_membership(connection, media, stage, member)?.non_owned_removals;
-    if required.iter().any(|tag| !approved.contains(tag)) {
-        return Ok(MembershipOutcome::ConfirmationRequired { tags: required });
+) -> Result<()> {
+    if media.is_empty() {
+        return Ok(());
     }
-    let file: String = connection
-        .query_row(
-            "SELECT file_name FROM media WHERE id = ?",
-            params![media],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or_else(|| "file".to_string());
     let stage_label = editor::read_one_stage_label(connection, stage)?.unwrap_or_default();
+    let subject = files_subject(connection, media)?;
     let label = if member {
-        format!("Add \u{201c}{file}\u{201d} to {stage_label}")
+        format!("Add {subject} to {stage_label}")
     } else {
-        format!("Remove \u{201c}{file}\u{201d} from {stage_label}")
+        format!("Remove {subject} from {stage_label}")
     };
-    run(
-        connection,
-        set_stage_membership_action(media, stage.to_string(), member, label),
-    )?;
-    Ok(MembershipOutcome::Applied)
+    let (stage, media) = (stage.to_string(), media.to_vec());
+    set(connection, &label, move |tx| {
+        editor::set_stage_membership(tx, &stage, &media, member)
+    })
+}
+
+/// Hands `media` back to `stage`'s tags, dropping whatever overrides they had there.
+pub fn reset_stage_membership(connection: &Connection, media: &[u64], stage: &str) -> Result<()> {
+    if media.is_empty() {
+        return Ok(());
+    }
+    let stage_label = editor::read_one_stage_label(connection, stage)?.unwrap_or_default();
+    let label = format!("Reset {} in {stage_label}", files_subject(connection, media)?);
+    let (stage, media) = (stage.to_string(), media.to_vec());
+    set(connection, &label, move |tx| {
+        editor::reset_stage_membership(tx, &stage, &media)
+    })
+}
+
+/// "“a.png”" for one file, "3 files" for more: what an undo label calls them.
+fn files_subject(connection: &Connection, media: &[u64]) -> Result<String> {
+    if let [id] = media {
+        let file: Option<String> = connection
+            .query_row(
+                "SELECT file_name FROM media WHERE id = ?",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        return Ok(format!("\u{201c}{}\u{201d}", file.as_deref().unwrap_or("file")));
+    }
+    Ok(format!("{} files", media.len()))
 }
 
 // ── Transitions ─────────────────────────────────────────────────────────────────────────────

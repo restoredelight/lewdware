@@ -149,6 +149,7 @@ pub fn table_scopes(table: &str) -> Option<Scopes> {
         "behaviour_stage" => Timeline | Slots,
         "behaviour_timeline"
         | "behaviour_stage_tag"
+        | "behaviour_stage_media"
         | "behaviour_stage_end"
         | "behaviour_stage_movement"
         | "behaviour_stage_mitosis"

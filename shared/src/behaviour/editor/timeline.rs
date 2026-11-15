@@ -235,8 +235,6 @@ pub fn add_stage(
         if let Some(mut stage) = source_stage {
             stage.id = new_stage_id.clone();
             stage.label = label.to_string();
-            stage.content.owned_tag = None;
-            stage.content.owned_exclude_tag = None;
             write_one_stage(tx, at_position, &stage)?;
         } else {
             tx.execute(
@@ -332,8 +330,8 @@ pub fn move_stage(tx: &Transaction<'_>, id: &str, to: usize) -> Result<()> {
 /// Removes `id` from the timeline.
 ///
 /// Refuses to remove the last remaining stage: a timeline with no stages is not a state the editor
-/// can show or the mode can play. Retiring the stage's media and its owned tag is the caller's
-/// business — both need the pack's media tables, which this module deliberately does not touch.
+/// can show or the mode can play. Retiring the stage's media is the caller's business: it needs
+/// the pack's media tables, which this module deliberately does not touch.
 pub fn remove_stage(tx: &Transaction<'_>, id: &str) -> Result<()> {
     ensure_timeline_exists(tx)?;
     let count: i64 = tx.query_row("SELECT COUNT(*) FROM behaviour_stage", [], |row| row.get(0))?;

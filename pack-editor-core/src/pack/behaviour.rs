@@ -244,24 +244,3 @@ pub(super) fn slot_label(slot: &MediaSlot) -> &'static str {
 pub(super) fn write_behaviour(tx: &rusqlite::Transaction<'_>, behaviour: &Behaviour) -> Result<()> {
     behaviour.write(tx)
 }
-
-/// The tag work one membership toggle comes to: the rescue tags on, the stage's tags off.
-///
-/// Named so the tests can build the same action the command does — what they exercise is the phase
-/// ordering, and a hand-written pair of tag actions would exercise nothing.
-pub fn membership_tag_actions(
-    media: u64,
-    plan: &behaviour_editor::MembershipPlan,
-) -> Vec<TagAction> {
-    plan.apply
-        .iter()
-        .map(|tag| TagAction::Apply {
-            tag: tag.clone(),
-            media: Some(vec![media]),
-        })
-        .chain(plan.remove.iter().map(|tag| TagAction::Remove {
-            tag: tag.clone(),
-            media: vec![media],
-        }))
-        .collect()
-}

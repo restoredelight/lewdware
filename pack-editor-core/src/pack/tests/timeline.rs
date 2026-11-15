@@ -9,7 +9,7 @@ use shared::behaviour::{
 
 use super::*;
 use crate::changes::Scope;
-use crate::pack::ops::timeline::{MembershipOutcome, StageAudioMode, DEFAULT_END_EVENT_COUNT};
+use crate::pack::ops::timeline::{StageAudioMode, DEFAULT_END_EVENT_COUNT};
 use crate::session::Session;
 
 async fn session_with_files(count: usize) -> (tempfile::TempDir, Session, Vec<u64>) {
@@ -157,7 +157,7 @@ fn adding_duplicating_moving_and_removing_stages() {
         assert!(all.last().unwrap().end.is_none());
         assert!(all[..3].iter().all(|stage| stage.end.is_some()));
 
-        session.remove_stage(&added, false).unwrap();
+        session.remove_stage(&added).unwrap();
         assert_eq!(labels(&session), ["Stage 2 copy", "Stage 1", "Stage 2"]);
         assert_eq!(transitions(&session).len(), 2);
 
@@ -180,7 +180,7 @@ fn the_last_stage_cannot_be_removed() {
         let (_dir, mut session, _) = session_with_files(0).await;
         let ids = timeline_with(&mut session, 1);
 
-        let error = session.remove_stage(&ids[0], false).unwrap_err();
+        let error = session.remove_stage(&ids[0]).unwrap_err();
 
         assert!(error.to_string().contains("at least one stage"), "{error}");
         assert_eq!(labels(&session), ["Stage 1"]);
@@ -188,66 +188,55 @@ fn the_last_stage_cannot_be_removed() {
 }
 
 #[test]
-fn renaming_a_stage_renames_its_own_tag_in_one_entry() {
+fn renaming_a_stage_touches_no_tags() {
     smol::block_on(async {
         let (_dir, mut session, files) = session_with_files(2).await;
         let ids = timeline_with(&mut session, 1);
         session.set_stage_restricts_content(&ids[0], true).unwrap();
-        let before = stage(&session, &ids[0]).content.owned_tag.unwrap();
-        assert_eq!(tags_of(&session, files[0]), std::slice::from_ref(&before));
 
         let applied = session.set_stage_label(&ids[0], " Peak ").unwrap();
 
-        assert!(applied.changes.scopes.contains(Scope::Tags));
-        let renamed = stage(&session, &ids[0]);
-        assert_eq!(renamed.label, "Peak");
-        let tag = renamed.content.owned_tag.unwrap();
-        assert_ne!(tag, before);
-        assert!(tag.contains("peak"), "{tag}");
-        // The files carry the renamed tag, and the session's index says so.
-        assert_eq!(tags_of(&session, files[0]), std::slice::from_ref(&tag));
+        assert!(!applied.changes.scopes.contains(Scope::Tags));
+        assert_eq!(stage(&session, &ids[0]).label, "Peak");
+        assert!(tags_of(&session, files[0]).is_empty());
 
         session.undo().unwrap();
         assert_eq!(stage(&session, &ids[0]).label, "Stage 1");
-        assert_eq!(tags_of(&session, files[0]), [before]);
 
         assert!(session.set_stage_label(&ids[0], "  ").is_err());
     })
 }
 
 #[test]
-fn restricting_a_stage_seeds_its_tag_onto_every_file() {
+fn restricting_a_stage_starts_from_the_previous_stages_tags_and_tags_no_files() {
     smol::block_on(async {
         let (_dir, mut session, files) = session_with_files(3).await;
-        let ids = timeline_with(&mut session, 1);
+        let ids = timeline_with(&mut session, 2);
 
+        // The first stage has no previous stage: it starts selecting nothing.
         session.set_stage_restricts_content(&ids[0], true).unwrap();
-        let restricted = stage(&session, &ids[0]);
-        let tag = restricted.content.owned_tag.clone().unwrap();
-        assert_eq!(restricted.content.tags, Some(vec![tag.clone()]));
-        for file in &files {
-            assert_eq!(tags_of(&session, *file), std::slice::from_ref(&tag));
-        }
+        assert_eq!(stage(&session, &ids[0]).content.tags, Some(vec![]));
         assert_eq!(
             undo_label(&session).as_deref(),
-            Some("Restrict stage content")
+            Some("Select stage content by tags")
         );
+        session.set_stage_tag(&ids[0], "soft", false, true).unwrap();
+
+        session.set_stage_restricts_content(&ids[1], true).unwrap();
+        assert_eq!(
+            stage(&session, &ids[1]).content.tags,
+            Some(vec!["soft".to_string()])
+        );
+        for file in &files {
+            assert!(tags_of(&session, *file).is_empty());
+        }
 
         // A second click changes nothing and spends no entry.
-        let again = session.set_stage_restricts_content(&ids[0], true).unwrap();
+        let again = session.set_stage_restricts_content(&ids[1], true).unwrap();
         assert!(again.changes.is_empty());
 
-        session.set_stage_restricts_content(&ids[0], false).unwrap();
-        let open = stage(&session, &ids[0]);
-        assert_eq!(open.content.tags, None);
-        assert_eq!(open.content.owned_tag, None);
-        // The tag stays on the files.
-        assert_eq!(tags_of(&session, files[0]), std::slice::from_ref(&tag));
-
-        session.undo().unwrap();
-        session.undo().unwrap();
-        assert!(tags_of(&session, files[0]).is_empty());
-        assert_eq!(stage(&session, &ids[0]).content.tags, None);
+        session.set_stage_restricts_content(&ids[1], false).unwrap();
+        assert_eq!(stage(&session, &ids[1]).content.tags, None);
     })
 }
 
@@ -481,103 +470,81 @@ fn stage_slots_and_audio_mode() {
 }
 
 #[test]
-fn membership_joins_and_leaves_and_asks_before_removing_author_tags() {
+fn membership_joins_leaves_and_resets_without_touching_tags() {
     smol::block_on(async {
-        let (_dir, mut session, files) = session_with_files(1).await;
+        let (_dir, mut session, files) = session_with_files(2).await;
         let ids = timeline_with(&mut session, 2);
         let (first, second) = (&ids[0], &ids[1]);
         let file = files[0];
-        let member = |session: &Session, stage: &str| {
+        let row = |session: &Session, stage: &str| {
             session
                 .read(|c| behaviour_editor::stage_membership(c, file))
                 .unwrap()
                 .into_iter()
                 .find(|row| row.id == stage)
                 .unwrap()
-                .member
         };
-        assert!(member(&session, first) && member(&session, second));
+        assert!(row(&session, first).member && row(&session, second).member);
 
-        // Leaving an unrestricted stage excludes the file by the stage's own exclusion tag.
-        let left = session
-            .set_stage_membership(file, first, false, &[])
-            .unwrap();
-        assert_eq!(left.value, MembershipOutcome::Applied);
-        assert!(!member(&session, first));
-        assert!(member(&session, second));
+        // Leaving a stage that shows everything is an override, not a tag.
+        let left = session.set_stage_membership(&[file], first, false).unwrap();
+        assert!(!row(&session, first).member && row(&session, first).overridden);
+        assert!(row(&session, second).member);
         assert!(left.changes.scopes.contains(Scope::Timeline));
-        assert_eq!(left.changes.media.updated, [file]);
-        let owned = stage(&session, first).content.owned_exclude_tag.unwrap();
-        assert_eq!(tags_of(&session, file), [owned]);
-
-        // Rejoining takes the stage's own tag off without asking.
-        let joined = session
-            .set_stage_membership(file, first, true, &[])
-            .unwrap();
-        assert_eq!(joined.value, MembershipOutcome::Applied);
-        assert!(member(&session, first));
-
-        // An author tag the stage excludes by has to be confirmed.
-        session.add_tag_to_files(&[file], "extreme").unwrap();
-        session
-            .set_stage_tag(second, "extreme", true, true)
-            .unwrap();
-        assert!(!member(&session, second));
-        let asked = session
-            .set_stage_membership(file, second, true, &[])
-            .unwrap();
-        assert_eq!(
-            asked.value,
-            MembershipOutcome::ConfirmationRequired {
-                tags: vec!["extreme".to_string()]
-            }
+        assert!(!left.changes.scopes.contains(Scope::Tags));
+        assert!(tags_of(&session, file).is_empty());
+        let label = undo_label(&session).unwrap();
+        assert!(
+            label.starts_with("Remove \u{201c}") && label.ends_with("\u{201d} from Stage 1"),
+            "{label}"
         );
-        assert!(asked.changes.is_empty());
-        assert!(!member(&session, second));
 
-        let confirmed = session
-            .set_stage_membership(file, second, true, &["extreme".to_string()])
-            .unwrap();
-        assert_eq!(confirmed.value, MembershipOutcome::Applied);
-        assert!(member(&session, second));
-        assert!(!tags_of(&session, file).contains(&"extreme".to_string()));
+        // Rejoining drops the override rather than layering another on top.
+        session.set_stage_membership(&[file], first, true).unwrap();
+        assert!(row(&session, first).member && !row(&session, first).overridden);
+        assert!(stage(&session, first).content.removed.is_empty());
 
+        // Many files at once, one entry; reset hands them back to the tags.
+        session.set_stage_restricts_content(second, true).unwrap();
+        session.set_stage_membership(&files, second, true).unwrap();
+        assert_eq!(stage(&session, second).content.added, files);
+        assert_eq!(undo_label(&session).as_deref(), Some("Add 2 files to Stage 2"));
+        session.reset_stage_membership(&files, second).unwrap();
+        assert!(stage(&session, second).content.added.is_empty());
         session.undo().unwrap();
-        assert!(!member(&session, second));
-        assert!(tags_of(&session, file).contains(&"extreme".to_string()));
+        assert_eq!(stage(&session, second).content.added, files);
     })
 }
 
 #[test]
-fn removing_a_stage_reports_and_retires_its_tag() {
+fn removing_a_file_takes_its_overrides_and_undo_brings_them_back() {
+    smol::block_on(async {
+        let (_dir, mut session, files) = session_with_files(1).await;
+        let ids = timeline_with(&mut session, 1);
+        session.set_stage_membership(&files, &ids[0], false).unwrap();
+
+        session.remove_files(&files).unwrap();
+        assert!(stage(&session, &ids[0]).content.removed.is_empty());
+
+        session.undo().unwrap();
+        assert_eq!(stage(&session, &ids[0]).content.removed, files);
+    })
+}
+
+#[test]
+fn removing_a_stage_leaves_tags_alone() {
     smol::block_on(async {
         let (_dir, mut session, files) = session_with_files(2).await;
         let ids = timeline_with(&mut session, 2);
-        session.set_stage_restricts_content(&ids[0], true).unwrap();
-        let tag = stage(&session, &ids[0]).content.owned_tag.unwrap();
+        session.add_tag_to_files(&files, "soft").unwrap();
+        session.set_stage_restricts_content(&ids[1], true).unwrap();
+        session.set_stage_tag(&ids[1], "soft", false, true).unwrap();
 
-        let impact = session
-            .read(|c| crate::pack::ops::timeline::stage_removal_impact(c, &ids[0]))
-            .unwrap();
-        assert_eq!(impact.tag.as_deref(), Some(tag.as_str()));
-        assert_eq!(impact.media, 2);
-        assert!(impact.claimed());
-
-        // Claimed by the files, so it stays unless asked.
-        session.remove_stage(&ids[0], false).unwrap();
-        assert_eq!(tags_of(&session, files[0]), std::slice::from_ref(&tag));
+        session.remove_stage(&ids[1]).unwrap();
+        assert_eq!(labels(&session), ["Stage 1"]);
+        assert_eq!(tags_of(&session, files[0]), ["soft"]);
         session.undo().unwrap();
-
-        session.remove_stage(&ids[0], true).unwrap();
-        assert!(tags_of(&session, files[0]).is_empty());
-        session.undo().unwrap();
-        assert_eq!(tags_of(&session, files[0]), [tag]);
         assert_eq!(labels(&session), ["Stage 1", "Stage 2"]);
-
-        let none = session
-            .read(|c| crate::pack::ops::timeline::stage_removal_impact(c, &ids[1]))
-            .unwrap();
-        assert!(none.tag.is_none() && !none.claimed());
     })
 }
 

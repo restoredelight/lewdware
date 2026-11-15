@@ -33,7 +33,6 @@ use gpui_kit::{
     Subscription, Window,
 };
 use pack_editor_core::changes::Scope;
-use pack_editor_core::pack::ops::timeline::{self as ops, StageRemovalImpact};
 use pack_editor_core::session::{Applied, Session};
 use shared::behaviour::editor as queries;
 use shared::behaviour::{Stage, Transition};
@@ -91,7 +90,6 @@ struct Removing {
     label: String,
     has_wallpaper: bool,
     has_audio: bool,
-    impact: StageRemovalImpact,
 }
 
 /// A stage being dragged in the list.
@@ -216,29 +214,17 @@ impl TimelineView {
 
     fn ask_remove(&mut self, stage: &Stage, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_focused(window, cx);
-        let impact = self
-            .editor
-            .read(cx)
-            .session()
-            .read(|c| ops::stage_removal_impact(c, &stage.id))
-            .unwrap_or_default();
         self.removing = Some(Removing {
             id: stage.id.clone(),
             label: stage.label.clone(),
             has_wallpaper: stage.content.wallpaper.is_some(),
             has_audio: stage.content.audio.is_some(),
-            impact,
         });
         window.focus(&self.dialog_focus, cx);
         cx.notify();
     }
 
-    fn confirm_remove(
-        &mut self,
-        also_remove_tag: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn confirm_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(removing) = self.removing.take() else {
             return;
         };
@@ -259,9 +245,7 @@ impl TimelineView {
             })
             .map(|stage| stage.id.clone());
         if self
-            .apply(cx, |session| {
-                session.remove_stage(&removing.id, also_remove_tag)
-            })
+            .apply(cx, |session| session.remove_stage(&removing.id))
             .is_some()
         {
             self.active = next;
@@ -574,62 +558,14 @@ impl TimelineView {
         if removing.has_audio {
             description.push_str(" Its audio slot is cleared with it.");
         }
-        let impact = &removing.impact;
-        if let Some(tag) = &impact.tag {
-            if impact.claimed() {
-                let mut parts = Vec::new();
-                if impact.media > 0 {
-                    parts.push(format!(
-                        "{} file{}",
-                        impact.media,
-                        if impact.media == 1 { "" } else { "s" }
-                    ));
-                }
-                match impact.stages.as_slice() {
-                    [] => {}
-                    [one] => parts.push(format!("\"{one}\"")),
-                    many => parts.push(format!("{} other stages", many.len())),
-                }
-                if impact.content > 0 {
-                    parts.push(format!(
-                        "{} content {}",
-                        impact.content,
-                        if impact.content == 1 {
-                            "entry"
-                        } else {
-                            "entries"
-                        }
-                    ));
-                }
-                description.push_str(&format!(
-                    " Its tag \"{tag}\" is on {}, and is kept unless you remove it too.",
-                    parts.join(", ")
-                ));
-            } else {
-                description.push_str(&format!(" Its tag \"{tag}\" is unused and goes with it."));
-            }
-        }
-
         let view = cx.entity();
         let mut actions = vec![DialogAction::new("Cancel", Variant::Secondary, {
             let view = view.clone();
             move |_, window, cx| view.update(cx, |this, cx| this.cancel_remove(window, cx))
         })];
-        // Offered, never the default: losing a classification to a restructuring is a worse trade
-        // than an unused tag left behind.
-        if let Some(tag) = impact.tag.as_ref().filter(|_| impact.claimed()) {
-            let view = view.clone();
-            actions.push(DialogAction::new(
-                format!("Remove stage and \"{tag}\""),
-                Variant::Destructive,
-                move |_, window, cx| {
-                    view.update(cx, |this, cx| this.confirm_remove(true, window, cx))
-                },
-            ));
-        }
         actions.push(DialogAction::new("Remove stage", Variant::Destructive, {
             let view = view.clone();
-            move |_, window, cx| view.update(cx, |this, cx| this.confirm_remove(false, window, cx))
+            move |_, window, cx| view.update(cx, |this, cx| this.confirm_remove(window, cx))
         }));
         Some(
             ui::dialog(

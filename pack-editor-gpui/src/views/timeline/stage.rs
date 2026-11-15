@@ -217,7 +217,6 @@ impl TimelineView {
             card = card.child(self.tag_list(
                 format!("{id}-include"),
                 tags,
-                stage.content.owned_tag.as_deref(),
                 &all_tags,
                 move |this, tag, present, cx| {
                     this.apply(cx, |session| {
@@ -237,7 +236,6 @@ impl TimelineView {
             .child(self.tag_list(
                 format!("{id}-exclude"),
                 &stage.content.exclude,
-                stage.content.owned_exclude_tag.as_deref(),
                 &all_tags,
                 move |this, tag, present, cx| {
                     this.apply(cx, |session| {
@@ -247,13 +245,6 @@ impl TimelineView {
                 window,
                 cx,
             ));
-        if let Some(owned) = &stage.content.owned_exclude_tag {
-            card = card.child(note(format!(
-                "\"{owned}\" is this stage's own exclusion tag. Every file you take out of this \
-                 stage from \"Appears in\" carries it."
-            )));
-        }
-
         // What this stage's wallpaper is if it sets none: the nearest earlier stage's, or the
         // pack's. Empty isn't "none", it's "whatever is already up", so name it.
         let session = self.editor.read(cx).session();

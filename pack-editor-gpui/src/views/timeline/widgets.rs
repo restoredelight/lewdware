@@ -165,13 +165,12 @@ impl TimelineView {
     }
 
     /// A list of tags as removable chips, with a field to add one and suggestions from the pack's
-    /// tags. `owned` is marked as the stage's own.
+    /// tags.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn tag_list(
         &mut self,
         key: String,
         tags: &[String],
-        owned: Option<&str>,
         all_tags: &[String],
         change: impl Fn(&mut Self, String, bool, &mut Context<Self>) + Clone + 'static,
         window: &mut Window,
@@ -201,7 +200,6 @@ impl TimelineView {
             .map(|(index, tag)| {
                 let remove = change.clone();
                 let name = tag.clone();
-                let is_owned = owned == Some(tag.as_str());
                 div()
                     .id(SharedString::from(format!("{key}-chip-{index}")))
                     .h(px(24.))
@@ -211,19 +209,9 @@ impl TimelineView {
                     .gap_1()
                     .rounded(theme::RADIUS_SM)
                     .border_1()
-                    .border_color(c(if is_owned {
-                        theme::BORDER_STRONG
-                    } else {
-                        theme::BORDER
-                    }))
+                    .border_color(c(theme::BORDER))
                     .bg(c(theme::SURFACE_RAISED))
                     .text_size(px(12.))
-                    .when(is_owned, |chip| {
-                        chip.tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("This stage's own tag")
-                                .build(window, cx)
-                        })
-                    })
                     .child(tag.clone())
                     .child(
                         div()

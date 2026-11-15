@@ -65,34 +65,32 @@ CREATE TABLE IF NOT EXISTS behaviour_stage (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS behaviour_stage_position ON behaviour_stage (position);
 
--- `owned` is which of a stage's tags the editor created for it, and therefore maintains the name
--- of. See `behaviour-design/default-mode-v2.md`, "Stage tags: created, owned, renamed and retired
--- with the stage". A tag the author added by hand -- `imp`, `succubus`, everything the Edgeware
--- converter produces -- means something outside the timeline, and rewriting one to tidy a stage
--- name would be much worse than the tidiness it buys.
---
--- The flag lives here rather than on `behaviour_stage` so that "the stage owns this tag" cannot be
--- recorded for a tag the stage does not actually select by: the row *is* the association. An
--- unrestricted stage has no *included* rows and so owns no inclusion tag, which is right -- there
--- is no selection for a tag to be part of.
---
 -- `excluded` is which side of the selection the row is on. A stage shows a file when its inclusion
--- list is absent or matched, *and* no excluded tag is matched -- so exclusion is the only way to
--- take one file out of a stage without editing the author's own vocabulary, which is what the
--- editor's "Appears in" toggle needs. It is a column rather than a second table because everything
--- about the two sides is the same: both are tag associations and both can be owned by the stage.
--- One `UNIQUE` constraint also states the invariant that keeps them coherent: a tag cannot be on
--- both sides of one stage's selection, because that stage would show nothing that carries it while
--- claiming to select by it.
+-- list is absent or matched, *and* no excluded tag is matched. It is a column rather than a second
+-- table because everything about the two sides is the same. One `UNIQUE` constraint also states the
+-- invariant that keeps them coherent: a tag cannot be on both sides of one stage's selection,
+-- because that stage would show nothing that carries it while claiming to select by it.
 CREATE TABLE IF NOT EXISTS behaviour_stage_tag (
     -- Tags are sets semantically. The generated id only gives their chips a stable insertion order.
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     stage_id TEXT NOT NULL REFERENCES behaviour_stage (id) ON DELETE CASCADE,
     tag_id INTEGER NOT NULL REFERENCES tags (id) ON DELETE CASCADE,
-    owned INTEGER NOT NULL DEFAULT FALSE CHECK (owned IN (FALSE, TRUE)),
     excluded INTEGER NOT NULL DEFAULT FALSE CHECK (excluded IN (FALSE, TRUE)),
     UNIQUE (stage_id, tag_id)
 ) STRICT;
+
+-- Files put into (`added`) or taken out of (`added = FALSE`) one stage by hand, on top of what its
+-- tags select: `ContentSelection::added` and `::removed`. A file is in a stage when it is added, or
+-- when the tags select it and it is not removed. The editor keeps only overrides that change the
+-- answer, so a row here always means "the tags alone would say otherwise". See
+-- `design/stage-content.md`.
+CREATE TABLE IF NOT EXISTS behaviour_stage_media (
+    stage_id TEXT NOT NULL REFERENCES behaviour_stage (id) ON DELETE CASCADE,
+    media_id INTEGER NOT NULL REFERENCES media (id) ON DELETE CASCADE,
+    added INTEGER NOT NULL CHECK (added IN (FALSE, TRUE)),
+    PRIMARY KEY (stage_id, media_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS behaviour_stage_media_media ON behaviour_stage_media (media_id);
 
 -- Optional sub-structures whose absence is semantically distinct get a table each: 0..1 rows says
 -- "absent" without a `has_*` flag beside every column, and `Some(Movement { .. all None })` stays

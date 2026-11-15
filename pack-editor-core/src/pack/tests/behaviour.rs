@@ -643,12 +643,11 @@ fn a_popup_view_edit_is_undoable() {
     })
 }
 
-/// Leaving one stage that shares its only tag with another stage. The stage gains an exclusion tag
-/// and the file gains it too, and that pair is one author action: the row that makes the tag mean
-/// something and the tag itself must undo together, or undo restores a file carrying a tag no stage
-/// excludes by (or a stage excluding by a tag the file no longer has).
+/// Taking a file out of one of two stages that select it by the same tag. The file's tags are the
+/// author's and stay exactly as they were; the stage records the exception, and one undo takes it
+/// back.
 #[test]
-fn a_stage_membership_rewrite_is_one_undoable_edit() {
+fn a_stage_membership_change_is_one_undoable_edit_that_leaves_tags_alone() {
     smol::block_on(async {
         let tmp = tempdir().unwrap();
         let data_dir = tempdir().unwrap();
@@ -669,10 +668,6 @@ fn a_stage_membership_rewrite_is_one_undoable_edit() {
             end: None,
             content: ContentSelection {
                 tags: Some(vec!["shared".to_string()]),
-                owned_tag: None,
-                wallpaper: None,
-                audio: None,
-                audio_random: false,
                 ..ContentSelection::default()
             },
             events: Events::default(),
@@ -694,117 +689,25 @@ fn a_stage_membership_rewrite_is_one_undoable_edit() {
         )
         .unwrap();
 
-        // Through the real planner, not a hand-written pair of tag actions: what this exercises is the
-        // phase ordering. The plan is derived from the pre-edit pack, the tag work runs before the
-        // document write, and the rows the plan names are written after -- and a mistake in any of the
-        // three shows up here rather than in a planner test, which never runs the phases at all.
-        let edit = pack
-            .session()
-            .edit(membership_action(
-                "Remove from leave",
-                media,
-                "leave",
-                false,
-            ))
-            .unwrap()
-            .value;
+        pack.session()
+            .set_stage_membership(&[media], "leave", false)
+            .unwrap();
 
-        // The delta the media grid follows. Reported by the edit, since the exclusion tag is something
-        // the caller asked for only indirectly.
-        assert_eq!(
-            edit.media_tags,
-            vec![(media, "not-stage-leave".to_string(), true)]
-        );
-
-        // `shared` is the author's own word, and it stays on the file: taking it off to drop the file
-        // from one stage would drop it from everything else that word drives.
-        let tags = pack.get_tags(media).await.unwrap();
-        assert!(tags.contains(&"shared".to_string()));
-        assert!(tags.contains(&"not-stage-leave".to_string()));
-
-        let stages = read_pack_behaviour(&pack).await.timeline.unwrap().stages;
-        assert_eq!(stages[0].content.exclude, ["not-stage-leave"]);
-        assert_eq!(
-            stages[0].content.owned_exclude_tag.as_deref(),
-            Some("not-stage-leave")
-        );
-        // The other stage is untouched -- there was nothing to rescue it from.
-        assert_eq!(
-            stages[1].content.tags.as_deref(),
-            Some(&["shared".to_string()][..])
-        );
-        assert!(stages[1].content.exclude.is_empty());
-
-        // One undo takes back the tag *and* the row that gives it meaning.
-        pack.session().undo().unwrap();
         assert_eq!(pack.get_tags(media).await.unwrap(), vec!["shared"]);
         let stages = read_pack_behaviour(&pack).await.timeline.unwrap().stages;
+        assert_eq!(stages[0].content.removed, [media]);
         assert!(stages[0].content.exclude.is_empty());
-        assert_eq!(stages[0].content.owned_exclude_tag, None);
+        assert!(stages[1].content.removed.is_empty(), "the other stage is untouched");
+
+        pack.session().undo().unwrap();
+        let stages = read_pack_behaviour(&pack).await.timeline.unwrap().stages;
+        assert!(stages[0].content.removed.is_empty());
     })
 }
 
-/// The action the `set_stage_membership` command builds, so the tests exercise the real thing.
-fn membership_action(
-    label: &str,
-    media: u64,
-    stage: &str,
-    member: bool,
-) -> BehaviourAction<behaviour_editor::MembershipPlan> {
-    let (stage, label) = (stage.to_string(), label.to_string());
-    BehaviourAction::planned(
-        label,
-        move |tx: &Transaction<'_>| {
-            let plan = behaviour_editor::plan_stage_membership(tx, media, &stage, member)?;
-            Ok(Prepared {
-                tag_actions: crate::pack::membership_tag_actions(media, &plan),
-                value: plan,
-                retiring: Vec::new(),
-            })
-        },
-        |tx: &Transaction<'_>, plan: behaviour_editor::MembershipPlan| {
-            behaviour_editor::apply_membership_creation(tx, &plan)
-        },
-    )
-}
-
-/// The action `restrict_stage_content` builds. Its whole subtlety is the first line of the
-/// derivation, so a test that rebuilt it by hand would test nothing.
-fn restrict_action(stage: &str) -> BehaviourAction<Option<String>> {
-    let (naming, writing) = (stage.to_string(), stage.to_string());
-    BehaviourAction::planned(
-        "Restrict stage content",
-        move |tx: &Transaction<'_>| {
-            let label = behaviour_editor::read_one_stage_label(tx, &naming)?.unwrap();
-            if behaviour_editor::stage_restricts_content(tx, &naming)? {
-                return Ok(Prepared::default());
-            }
-            let tag = behaviour_editor::stage_tag_name(tx, &label, None)?;
-            Ok(Prepared {
-                tag_actions: vec![TagAction::Apply {
-                    tag: tag.clone(),
-                    media: None,
-                }],
-                value: Some(tag),
-                retiring: Vec::new(),
-            })
-        },
-        move |tx: &Transaction<'_>, tag: Option<String>| match tag {
-            Some(tag) => behaviour_editor::set_stage_content_tags(
-                tx,
-                &writing,
-                Some(std::slice::from_ref(&tag)),
-                Some(&tag),
-            ),
-            None => Ok(()),
-        },
-    )
-}
-
-/// The checkbox computes its next value from what it last rendered, so a double click sends this
-/// twice before the query refreshes. Without the guard the second call mints a second tag, puts it
-/// on every file, replaces the selection with it -- orphaning the first tag on the whole pack --
-/// and spends a second undo entry.
+/// The toggle computes its next value from what it last rendered, so a double click can send "on"
+/// twice. The second must change nothing and spend no undo entry. And neither creates a tag: the
+/// old design minted `stage-peak`, `stage-peak-2`, ... on every round trip.
 #[test]
 fn restricting_a_stage_twice_is_the_same_as_restricting_it_once() {
     smol::block_on(async {
@@ -841,29 +744,17 @@ fn restricting_a_stage_twice_is_the_same_as_restricting_it_once() {
         )
         .unwrap();
 
-        let first = pack.session().edit(restrict_action("peak")).unwrap().value;
-        assert_eq!(
-            first.media_tags,
-            vec![(media, "stage-peak".to_string(), true)]
-        );
-        let second = pack.session().edit(restrict_action("peak")).unwrap().value;
+        pack.session()
+            .set_stage_restricts_content("peak", true)
+            .unwrap();
+        pack.session()
+            .set_stage_restricts_content("peak", true)
+            .unwrap();
 
-        assert!(
-            second.media_tags.is_empty(),
-            "a repeat put a second tag on the pack: {second:?}"
-        );
-        assert_eq!(
-            pack.get_tags(media).await.unwrap(),
-            vec!["stage-peak"],
-            "the first tag would be orphaned by a second"
-        );
+        assert!(pack.get_tags(media).await.unwrap().is_empty());
         let stages = read_pack_behaviour(&pack).await.timeline.unwrap().stages;
-        assert_eq!(
-            stages[0].content.tags.as_deref(),
-            Some(&["stage-peak".to_string()][..])
-        );
-        // One undo, not two: an edit that changed nothing must not spend an entry, or the author has to
-        // press undo twice to get back past a checkbox they ticked once.
+        assert_eq!(stages[0].content.tags.as_deref(), Some(&[][..]));
+
         pack.session().undo().unwrap();
         let stages = read_pack_behaviour(&pack).await.timeline.unwrap().stages;
         assert_eq!(
@@ -1417,7 +1308,6 @@ fn content_and_experience_behaviour_survives_save_and_reopen() {
                     end: None,
                     content: ContentSelection {
                         tags: Some(vec!["kinky".to_string()]),
-                        owned_tag: None,
                         wallpaper: None,
                         audio: None,
                         audio_random: false,
@@ -1452,6 +1342,14 @@ fn content_and_experience_behaviour_survives_save_and_reopen() {
         assert_eq!(pack.get_behaviour().await.unwrap(), Behaviour::new());
         // The wallpaper slot is a foreign key now, so the file it names has to be real.
         behaviour.content.wallpaper = Some(insert_staged_audio(&pack, b"wallpaper").await);
+        // Per-file overrides are keyed by media too, so they need real files to survive the copy.
+        let (added, removed) = (
+            insert_staged_audio(&pack, b"added").await,
+            insert_staged_audio(&pack, b"removed").await,
+        );
+        let content = &mut behaviour.timeline.as_mut().unwrap().stages[1].content;
+        content.added = vec![added];
+        content.removed = vec![removed];
 
         pack.replace_behaviour(behaviour.clone(), "Seed behaviour".to_string())
             .unwrap();
@@ -1486,123 +1384,3 @@ fn get_pack_data_returns_none_when_absent_and_the_written_blob_otherwise() {
     })
 }
 
-/// A stage owns up to two tags -- `stage-peak` to put files in and `not-stage-peak` to keep them
-/// out -- and renaming the stage has to move both, in the one transaction that renames the stage.
-/// Moving one leaves the pair naming different stages, and the orphan sits on media with nothing in
-/// the editor able to reach it.
-#[test]
-fn renaming_a_stage_renames_both_of_the_tags_it_owns() {
-    smol::block_on(async {
-        let tmp = tempdir().unwrap();
-        let data_dir = tempdir().unwrap();
-        let pack =
-            new_test_pack(&tmp.path().join("rename.lwpack"), data_dir.path(), "Rename").await;
-        let media = insert_staged_audio(&pack, b"member").await;
-        pack.replace_behaviour(
-            Behaviour {
-                timeline: Some(Timeline {
-                    stages: vec![Stage {
-                        id: "peak".to_string(),
-                        label: "Peak".to_string(),
-                        end: None,
-                        content: ContentSelection::default(),
-                        events: Events::default(),
-                        movement: None,
-                        mitosis: None,
-                        on_enter: Default::default(),
-                        prompt: Default::default(),
-                    }],
-                    transitions: vec![],
-                    label: None,
-                }),
-                ..Behaviour::default()
-            },
-            "Seed behaviour".to_string(),
-        )
-        .unwrap();
-
-        // Restricting mints the inclusion tag and seeds it onto the file.
-        pack.session().edit(restrict_action("peak")).unwrap().value;
-        // An author tag as well, so the file is held by two things: removing the owned tag alone would
-        // not take it out, which is what sends the departure down the exclusion path.
-        pack.add_tags(media, vec!["intense".to_string()])
-            .await
-            .unwrap();
-        pack.session()
-            .edit(BehaviourAction::new(
-                "Add stage tag",
-                |tx: &Transaction<'_>| behaviour_editor::add_stage_tag(tx, "peak", "intense"),
-            ))
-            .unwrap()
-            .value;
-        // Leaving now mints the exclusion tag.
-        pack.session()
-            .edit(membership_action("Remove", media, "peak", false))
-            .unwrap()
-            .value;
-
-        let renamed = pack
-            .session()
-            .edit(rename_action("peak", "Climax"))
-            .unwrap()
-            .value;
-
-        let mut moved = renamed.renamed_tags.clone();
-        moved.sort();
-        assert_eq!(
-            moved,
-            vec![
-                ("not-stage-peak".to_string(), "not-stage-climax".to_string()),
-                ("stage-peak".to_string(), "stage-climax".to_string()),
-            ]
-        );
-
-        let stages = read_pack_behaviour(&pack).await.timeline.unwrap().stages;
-        assert_eq!(stages[0].content.owned_tag.as_deref(), Some("stage-climax"));
-        assert_eq!(
-            stages[0].content.owned_exclude_tag.as_deref(),
-            Some("not-stage-climax")
-        );
-        // And the file follows, because the lists hold tag ids and a rename moves the row.
-        let tags = pack.get_tags(media).await.unwrap();
-        assert!(tags.contains(&"not-stage-climax".to_string()), "{tags:?}");
-        assert!(!tags.iter().any(|tag| tag.ends_with("-peak")), "{tags:?}");
-    })
-}
-
-/// The action `set_stage_label` builds.
-fn rename_action(stage: &str, to: &str) -> BehaviourAction<()> {
-    let (reading, renaming, writing, value) = (
-        stage.to_string(),
-        to.to_string(),
-        stage.to_string(),
-        to.to_string(),
-    );
-    BehaviourAction::planned(
-        "Rename stage",
-        move |tx: &Transaction<'_>| {
-            let mut renames = Vec::new();
-            for owned in behaviour_editor::stage_owned_tags(tx, &reading)? {
-                if behaviour_editor::stage_tag_shared(tx, &owned.tag, &reading)? {
-                    continue;
-                }
-                let to = if owned.excluded {
-                    behaviour_editor::stage_exclude_tag_name(tx, &renaming, Some(&owned.tag))?
-                } else {
-                    behaviour_editor::stage_tag_name(tx, &renaming, Some(&owned.tag))?
-                };
-                if to != owned.tag {
-                    renames.push(TagAction::Rename {
-                        from: owned.tag,
-                        to,
-                    });
-                }
-            }
-            Ok(Prepared {
-                tag_actions: renames,
-                ..Prepared::default()
-            })
-        },
-        move |tx: &Transaction<'_>, ()| behaviour_editor::set_stage_label(tx, &writing, &value),
-    )
-}
