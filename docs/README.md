@@ -2,7 +2,7 @@
 
 This is the code for [Lewdware's website](https://lewdware.net), built using
 Astro and Starlight and hosted on Cloudflare Pages. View it locally by running
-`pnpm dev`.
+`pnpm dev`. Use Node.js 22.23.4 or newer and pnpm.
 
 ## Lua Mode API
 

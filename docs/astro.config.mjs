@@ -3,6 +3,18 @@ import { defineConfig } from "astro/config";
 import starlight from "@astrojs/starlight";
 
 export default defineConfig({
+	vite: {
+		// Keep the Markdown compiler beside its platform-specific native bindings.
+		plugins: [{
+			name: "external-markdown-compiler",
+			enforce: "pre",
+			async resolveId(source, importer) {
+				if (source !== "satteri") return;
+				const resolved = await this.resolve(source, importer, { skipSelf: true });
+				return resolved && { ...resolved, external: true };
+			},
+		}],
+	},
 	integrations: [
 		starlight({
 			title: "Lewdware",
