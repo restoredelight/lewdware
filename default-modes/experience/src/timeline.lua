@@ -23,15 +23,54 @@ local audio_crossfade = nil
 
 --- One stage's `ContentSelection` as a media filter, or nil where it restricts nothing.
 ---
---- `any` is the inclusion list and `none` the exclusion list, so a file shows in the stage when it
---- is included *and* not excluded. A stage that neither includes nor excludes has no filter at all,
---- which is what nil means here -- distinct from an empty inclusion list, which means nothing.
+--- `any` is the inclusion list and `none` the exclusion list, so the tags take a file into the
+--- stage when it is included *and* not excluded. `ids` carries the files changed by hand: `add`
+--- joins the stage whatever its tags, `remove` leaves it. `lib/media.lua` moves `ids` to where
+--- `lewdware.media.*` takes it, so callers pass the whole value along as `tags`.
+---
+--- A stage that restricts nothing has no filter at all, which is what nil means here -- distinct
+--- from an empty inclusion list, which means nothing.
 ---@param content table
 ---@return table|nil
 local function content_filter(content)
-	local include, exclude = content.tags, content.exclude
-	if include == nil and (exclude == nil or #exclude == 0) then return nil end
-	return { any = include, none = exclude }
+	local include, exclude = content.tags, content.exclude or {}
+	local added, removed = content.added or {}, content.removed or {}
+	-- With no tag restriction every file is in already, so an added id changes nothing.
+	if include == nil and #exclude == 0 then added = {} end
+	if include == nil and #exclude == 0 and #removed == 0 then return nil end
+	local filter = { any = include, none = exclude }
+	if #added > 0 or #removed > 0 then filter.ids = { add = added, remove = removed } end
+	return filter
+end
+
+--- Whether a stage deliberately has no content: its tags select nothing and no file was added by
+--- hand. See `M.selects_nothing`.
+---@param content table
+---@return boolean
+local function selects_nothing(content)
+	local include = content.tags
+	return include ~= nil and #include == 0 and #(content.added or {}) == 0
+end
+
+--- A background track for a stage, or nil.
+---
+--- Narrowed to the stage's content, falling back to the whole background pool rather than going
+--- silent: a pack whose music carries no stage tags is the ordinary case (every converted Edgeware
+--- pack: moods tag the images, not the soundtrack). The fallback still leaves out the files taken
+--- out of the stage by hand. A stage whose tags select nothing has no fallback: its music is only
+--- what was added to it by hand, if anything.
+---@param content table
+---@return table|nil
+local function background_audio(content)
+	if selects_nothing(content) then return nil end
+	local media = require("lib.media")
+	local filter = content_filter(content)
+	if not filter then return media.random_background_audio() end
+	local picked = media.random_background_audio({ tags = filter })
+	if picked or (content.tags ~= nil and #content.tags == 0) then return picked end
+	local removed = content.removed or {}
+	if #removed == 0 then return media.random_background_audio() end
+	return media.random_background_audio({ ids = { remove = removed } })
 end
 
 local function milliseconds(seconds)
@@ -146,14 +185,7 @@ local function run_transition()
 	local target_audio = next_content.audio
 	local random_audio = next_content.audio_random == true
 	if random_audio then
-		local media = require("lib.media")
-		local include = next_content.tags
-		local filter = content_filter(next_content)
-		local picked = nil
-		if not include or #include > 0 then
-			picked = (filter and media.random_background_audio({ tags=filter }))
-				or media.random_background_audio()
-		end
+		local picked = background_audio(next_content)
 		target_audio = picked and picked.name or nil
 	end
 	if target_audio and target_audio ~= (source.content or {}).audio
@@ -236,11 +268,14 @@ function M.tags() return content_filter(current.content or {}) end
 --- difference is the loudest one there is: read the wrong way round, a stage that wants silence
 --- spawns from the whole pack. Exclusion cannot express it -- no tag is guaranteed present on
 --- everything -- so it stays a question about the inclusion list.
+---
+--- Files added by hand are content too, so a stage with some is never empty.
 ---@return boolean
-function M.selects_nothing()
-	local include = (current.content or {}).tags
-	return include ~= nil and #include == 0
-end
+function M.selects_nothing() return selects_nothing(current.content or {}) end
+
+--- A background track for the current stage, or nil. See `background_audio`.
+---@return table|nil
+function M.background_audio() return background_audio(current.content or {}) end
 function M.wallpaper() return (current.content or {}).wallpaper end
 function M.audio() return (current.content or {}).audio end
 function M.audio_random() return (current.content or {}).audio_random == true end

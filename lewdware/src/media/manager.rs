@@ -453,6 +453,11 @@ pub struct TagFilter {
     pub all: Vec<String>,
     /// Exclude media with any of these tags.
     pub none: Vec<String>,
+    /// Media ids that match whatever their tags say (a stage's files added by hand). The
+    /// query's type still applies to them.
+    pub add_ids: Vec<u64>,
+    /// Media ids that never match, whatever their tags say. `add_ids` wins over this.
+    pub remove_ids: Vec<u64>,
 }
 
 impl TagFilter {

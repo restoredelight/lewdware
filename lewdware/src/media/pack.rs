@@ -65,6 +65,8 @@ struct MediaParams {
     all_count: usize,
     none_ids: Array,
     none_enabled: bool,
+    add_ids: Array,
+    remove_ids: Array,
 }
 
 fn array_param(ids: impl IntoIterator<Item = u64>) -> Array {
@@ -121,6 +123,8 @@ impl MediaPack {
         let mut none_ids = Vec::new();
         let mut any_enabled = false;
         let mut none_enabled = false;
+        let mut add_ids = Vec::new();
+        let mut remove_ids = Vec::new();
 
         if let Some(filter) = &opts.tags {
             // Unknown tags are ignored for `any` and `none`, while an unknown `all` tag makes the
@@ -146,6 +150,9 @@ impl MediaPack {
                 .filter_map(|tag| self.tag_map.get(tag).copied())
                 .collect();
             none_enabled = !none_ids.is_empty();
+
+            add_ids = filter.add_ids.clone();
+            remove_ids = filter.remove_ids.clone();
         }
 
         MediaParams {
@@ -164,6 +171,8 @@ impl MediaPack {
             all_count,
             none_ids: array_param(none_ids),
             none_enabled,
+            add_ids: array_param(add_ids),
+            remove_ids: array_param(remove_ids),
         }
     }
 
@@ -245,6 +254,8 @@ impl MediaPack {
             all_count,
             none_ids,
             none_enabled,
+            add_ids,
+            remove_ids,
         } = params;
         let mut statement = self.db.prepare(
             "SELECT id, file_name, file_type, offset, length, width, height, duration, audio, transparent,
@@ -259,16 +270,18 @@ impl MediaPack {
                     (:images AND file_type = 'image') OR
                     (:videos AND file_type = 'video') OR
                     (:audio AND file_type = 'audio'))
-               AND (:any_count = 0 OR (:any_enabled = TRUE AND EXISTS (SELECT 1 FROM media_tags
+               AND (id IN (SELECT value FROM rarray(:add_ids)) OR (
+                    id NOT IN (SELECT value FROM rarray(:remove_ids))
+                AND (:any_count = 0 OR (:any_enabled = TRUE AND EXISTS (SELECT 1 FROM media_tags
                     WHERE media_id = media.id
                       AND tag_id IN (SELECT value FROM rarray(:any_ids)))))
-               AND (:all_count = 0 OR
+                AND (:all_count = 0 OR
                     (SELECT COUNT(*) FROM rarray(:all_ids)
                      WHERE value IN (SELECT tag_id FROM media_tags WHERE media_id = media.id))
                     = :all_count)
-               AND (:none_enabled = FALSE OR NOT EXISTS (SELECT 1 FROM media_tags
+                AND (:none_enabled = FALSE OR NOT EXISTS (SELECT 1 FROM media_tags
                     WHERE media_id = media.id
-                      AND tag_id IN (SELECT value FROM rarray(:none_ids))))
+                      AND tag_id IN (SELECT value FROM rarray(:none_ids))))))
              ORDER BY CASE WHEN :random_order THEN RANDOM() ELSE 0 END
              LIMIT CASE WHEN :single_row THEN 1 ELSE -1 END",
         )?;
@@ -290,6 +303,8 @@ impl MediaPack {
                     ":all_count": all_count,
                     ":none_ids": none_ids,
                     ":none_enabled": none_enabled,
+                    ":add_ids": add_ids,
+                    ":remove_ids": remove_ids,
                 ],
                 parse_media,
             )?

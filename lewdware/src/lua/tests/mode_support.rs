@@ -216,6 +216,10 @@ pub(super) struct Level {
     pub(super) tags: Option<Vec<String>>,
     /// Tags that keep media out of the stage, whatever `tags` lets in.
     pub(super) exclude: Vec<String>,
+    /// Media ids put into the stage by hand, whatever its tags say.
+    pub(super) added: Vec<u64>,
+    /// Media ids taken out of the stage by hand.
+    pub(super) removed: Vec<u64>,
     pub(super) wallpaper: Option<u64>,
 }
 
@@ -292,6 +296,8 @@ pub(super) fn levels_to_timeline(levels: Vec<Level>) -> Timeline {
                 content: ContentSelection {
                     tags: level.tags.clone(),
                     exclude: level.exclude.clone(),
+                    added: level.added.clone(),
+                    removed: level.removed.clone(),
                     wallpaper: level.wallpaper,
                     ..ContentSelection::default()
                 },
@@ -343,6 +349,8 @@ pub(super) fn timeline_with_baseline(anchors: FrequencyAnchors, design: DesignVa
         design,
         tags: None,
         exclude: Vec::new(),
+        added: Vec::new(),
+        removed: Vec::new(),
         wallpaper: None,
     }])
 }

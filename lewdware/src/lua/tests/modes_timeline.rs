@@ -458,3 +458,217 @@ fn experience_timeline_max_popups_still_clamps_when_level_raises_rate() {
         );
     });
 }
+
+/// Counts each spawned image by name into `SPAWNED[name]`.
+const SPAWN_COUNT_WRAP: &str = r#"
+    SPAWNED = {}
+    local real = lewdware.popup.image
+    lewdware.popup.image = function(item, opts)
+        SPAWNED[item.name] = (SPAWNED[item.name] or 0) + 1
+        return real(item, opts)
+    end
+"#;
+
+fn spawned(harness: &Harness, name: &str) -> f64 {
+    harness.eval_number(&format!("SPAWNED[{name:?}] or 0"))
+}
+
+/// Runs a single popup-spawning stage over `media` for a few seconds, with `config_extra` on top
+/// of the base Experience config.
+async fn run_spawning_stage(
+    media: &[(&str, &[&str])],
+    level: Level,
+    content: Content,
+    config_extra: HashMap<String, OptionValue>,
+) -> Harness {
+    let timeline = levels_to_experience(vec![Level {
+        anchors: FrequencyAnchors {
+            popup: Some(0.05),
+            ..Default::default()
+        },
+        ..level
+    }]);
+
+    let mut config = base_experience_mode_config();
+    config.insert("max_popups".to_string(), OptionValue::Integer(1_000));
+    config.insert("captions_enabled".to_string(), OptionValue::Boolean(false));
+    config.extend(config_extra);
+
+    let owned = wrapped_experience_mode_sources(SPAWN_COUNT_WRAP);
+    let sources = as_str_sources(&owned);
+    let mut harness = Harness::with_pack_and_timeline(
+        &sources,
+        pack_fixture_with_data(media, None),
+        content,
+        timeline,
+        config,
+        all_capabilities(),
+        Volume::default(),
+    );
+    harness.run_entrypoint("main.lua").unwrap();
+    harness.advance(Duration::from_millis(2900)).await;
+    harness
+}
+
+/// `ContentSelection::added` and `removed` are the stage's files changed by hand: an added file
+/// spawns though the tags leave it out, a removed one never does though the tags take it in.
+#[test]
+fn experience_stage_files_added_and_removed_by_hand_override_its_tags() {
+    run_test(async {
+        // Ids follow insertion order, from 1.
+        const MEDIA: &[(&str, &[&str])] = &[
+            ("kinky.avif", &["kinky"]),
+            ("removed.avif", &["kinky"]),
+            ("added.avif", &["vanilla"]),
+            ("other.avif", &["vanilla"]),
+        ];
+        let harness = run_spawning_stage(
+            MEDIA,
+            Level {
+                tags: Some(vec!["kinky".to_string()]),
+                added: vec![3],
+                removed: vec![2],
+                ..Default::default()
+            },
+            Content::default(),
+            HashMap::new(),
+        )
+        .await;
+
+        assert_eq!(spawned(&harness, "removed.avif"), 0.0, "removed by hand");
+        assert_eq!(
+            spawned(&harness, "other.avif"),
+            0.0,
+            "neither tagged nor added"
+        );
+        assert!(spawned(&harness, "added.avif") > 3.0, "added by hand");
+        assert!(spawned(&harness, "kinky.avif") > 3.0, "selected by tags");
+    });
+}
+
+/// A stage whose tags select nothing still has the files added to it by hand -- and only those,
+/// not the whole pack an empty tag list means to the engine.
+#[test]
+fn experience_stage_selecting_nothing_by_tags_spawns_its_added_files() {
+    run_test(async {
+        const MEDIA: &[(&str, &[&str])] = &[("left-out.avif", &[]), ("added.avif", &[])];
+        let harness = run_spawning_stage(
+            MEDIA,
+            Level {
+                tags: Some(vec![]),
+                added: vec![2],
+                ..Default::default()
+            },
+            Content::default(),
+            HashMap::new(),
+        )
+        .await;
+
+        assert_eq!(spawned(&harness, "left-out.avif"), 0.0);
+        assert!(spawned(&harness, "added.avif") > 10.0);
+    });
+}
+
+/// Adding a file to a stage by hand joins it to the stage's tag match, not past the user's
+/// controls: a content group the user disabled still keeps it out.
+#[test]
+fn experience_stage_added_file_stays_out_when_its_content_group_is_disabled() {
+    run_test(async {
+        const MEDIA: &[(&str, &[&str])] =
+            &[("kinky.avif", &["kinky"]), ("vanilla.avif", &["vanilla"])];
+        let content = Content {
+            content_groups: vec![shared::behaviour::ContentGroup {
+                id: "kinky".to_string(),
+                label: "Kinky".to_string(),
+                description: None,
+                tags: vec!["kinky".to_string()],
+                enabled_by_default: true,
+            }],
+            ..Default::default()
+        };
+        let config = HashMap::from([(
+            format!("{}kinky", shared::behaviour::CONTENT_GROUP_KEY_PREFIX),
+            OptionValue::Boolean(false),
+        )]);
+        let harness = run_spawning_stage(
+            MEDIA,
+            Level {
+                tags: Some(vec!["vanilla".to_string()]),
+                added: vec![1],
+                ..Default::default()
+            },
+            content,
+            config,
+        )
+        .await;
+
+        assert_eq!(spawned(&harness, "kinky.avif"), 0.0);
+        assert!(spawned(&harness, "vanilla.avif") > 10.0);
+    });
+}
+
+fn background_audio_harness(media: &[(&str, &[&str])], level: Level) -> Harness {
+    let mut config = isolated_experience_process_config();
+    config.insert(
+        "background_audio_enabled".to_string(),
+        OptionValue::Boolean(true),
+    );
+    let mut harness = Harness::with_pack_and_timeline(
+        &real_experience_mode_sources(),
+        pack_fixture_with_data(media, None),
+        Content::default(),
+        levels_to_timeline(vec![level]),
+        config,
+        all_capabilities(),
+        Volume::default(),
+    );
+    harness.run_entrypoint("main.lua").unwrap();
+    harness
+}
+
+/// When no background track matches the stage, the fallback to the whole pool still leaves out
+/// the tracks taken out of the stage by hand.
+#[test]
+fn experience_background_audio_fallback_keeps_files_removed_by_hand_out() {
+    run_test(async {
+        const MEDIA: &[(&str, &[&str])] = &[("calm.ogg", &["soft"]), ("harsh.ogg", &["harsh"])];
+        let harness = background_audio_harness(
+            MEDIA,
+            Level {
+                tags: Some(vec!["harsh".to_string()]),
+                removed: vec![2],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            harness.recorded(),
+            vec![Recorded::SpawnAudio {
+                media_id: 1,
+                volume: 1.0,
+            }],
+        );
+    });
+}
+
+/// A stage whose tags select nothing plays only the tracks added to it by hand.
+#[test]
+fn experience_background_audio_of_a_stage_selecting_nothing_is_its_added_tracks() {
+    run_test(async {
+        const MEDIA: &[(&str, &[&str])] = &[("first.ogg", &[]), ("added.ogg", &[])];
+        let harness = background_audio_harness(
+            MEDIA,
+            Level {
+                tags: Some(vec![]),
+                added: vec![2],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            harness.recorded(),
+            vec![Recorded::SpawnAudio {
+                media_id: 2,
+                volume: 1.0,
+            }],
+        );
+    });
+}

@@ -105,7 +105,32 @@ impl From<TagFilterInput> for TagFilter {
                 any: any.unwrap_or_default(),
                 all: all.unwrap_or_default(),
                 none: none.unwrap_or_default(),
+                ..Default::default()
             },
+        }
+    }
+}
+
+/// `ids = { add = ..., remove = ... }`: adjusts the tag match by media id.
+#[derive(Serialize, Deserialize, Default)]
+pub(super) struct IdsInput {
+    #[serde(default)]
+    add: Vec<u64>,
+    #[serde(default)]
+    remove: Vec<u64>,
+}
+
+/// The engine filter for a query's `tags` and `ids`. With `ids` and no `tags`, the tag rule
+/// matches everything, so only `remove` narrows it.
+fn tag_filter(tags: Option<TagFilterInput>, ids: Option<IdsInput>) -> Option<TagFilter> {
+    match (tags, ids) {
+        (None, None) => None,
+        (tags, ids) => {
+            let mut filter = tags.map(TagFilter::from).unwrap_or_default();
+            let ids = ids.unwrap_or_default();
+            filter.add_ids = ids.add;
+            filter.remove_ids = ids.remove;
+            Some(filter)
         }
     }
 }
@@ -115,6 +140,7 @@ pub(super) struct QueryMediaOpts {
     #[serde(rename = "type")]
     pub(super) types: Option<OneOrMore<MediaType>>,
     pub(super) tags: Option<TagFilterInput>,
+    pub(super) ids: Option<IdsInput>,
     pub(super) weights: Option<HashMap<u64, f64>>,
 }
 
@@ -130,9 +156,11 @@ pub(super) fn list_media(
     media_manager: MediaManager,
 ) -> mlua::Result<Vec<Media>> {
     let (types, tags) = match opts {
-        Some(QueryMediaOpts { types, tags, .. }) => (
+        Some(QueryMediaOpts {
+            types, tags, ids, ..
+        }) => (
             types.map_or(MediaTypes::ALL, MediaTypes::from),
-            tags.map(TagFilter::from),
+            tag_filter(tags, ids),
         ),
         None => (MediaTypes::ALL, None),
     };
@@ -143,6 +171,7 @@ pub(super) fn list_media(
 #[derive(Serialize, Deserialize, Default)]
 pub(super) struct QueryMediaTypeOpts {
     pub(super) tags: Option<TagFilterInput>,
+    pub(super) ids: Option<IdsInput>,
     pub(super) weights: Option<HashMap<u64, f64>>,
 }
 
@@ -157,7 +186,7 @@ pub(super) fn list_images(
     opts: Option<QueryMediaTypeOpts>,
     media_manager: MediaManager,
 ) -> mlua::Result<Vec<Media>> {
-    let tags = opts.and_then(|x| x.tags).map(TagFilter::from);
+    let tags = opts.and_then(|x| tag_filter(x.tags, x.ids));
 
     list_media_type(MediaTypes::IMAGE, tags, media_manager)
 }
@@ -167,7 +196,7 @@ pub(super) fn list_videos(
     opts: Option<QueryMediaTypeOpts>,
     media_manager: MediaManager,
 ) -> mlua::Result<Vec<Media>> {
-    let tags = opts.and_then(|x| x.tags).map(TagFilter::from);
+    let tags = opts.and_then(|x| tag_filter(x.tags, x.ids));
 
     list_media_type(MediaTypes::VIDEO, tags, media_manager)
 }
@@ -177,7 +206,7 @@ pub(super) fn list_audio(
     opts: Option<QueryMediaTypeOpts>,
     media_manager: MediaManager,
 ) -> mlua::Result<Vec<Media>> {
-    let tags = opts.and_then(|x| x.tags).map(TagFilter::from);
+    let tags = opts.and_then(|x| tag_filter(x.tags, x.ids));
 
     list_media_type(MediaTypes::AUDIO, tags, media_manager)
 }
@@ -203,10 +232,11 @@ pub(super) fn random_media(
         Some(QueryMediaOpts {
             types,
             tags,
+            ids,
             weights,
         }) => (
             types.map_or(MediaTypes::ALL, MediaTypes::from),
-            tags.map(TagFilter::from),
+            tag_filter(tags, ids),
             weights,
         ),
         None => (MediaTypes::ALL, None, None),
@@ -221,7 +251,7 @@ pub(super) fn random_image(
     media_manager: MediaManager,
 ) -> mlua::Result<Option<Media>> {
     let (tags, weights) = opts
-        .map(|x| (x.tags.map(TagFilter::from), x.weights))
+        .map(|x| (tag_filter(x.tags, x.ids), x.weights))
         .unwrap_or_default();
 
     random_media_type(lua, MediaTypes::IMAGE, tags, weights, media_manager)
@@ -233,7 +263,7 @@ pub(super) fn random_video(
     media_manager: MediaManager,
 ) -> mlua::Result<Option<Media>> {
     let (tags, weights) = opts
-        .map(|x| (x.tags.map(TagFilter::from), x.weights))
+        .map(|x| (tag_filter(x.tags, x.ids), x.weights))
         .unwrap_or_default();
 
     random_media_type(lua, MediaTypes::VIDEO, tags, weights, media_manager)
@@ -245,7 +275,7 @@ pub(super) fn random_audio(
     media_manager: MediaManager,
 ) -> mlua::Result<Option<Media>> {
     let (tags, weights) = opts
-        .map(|x| (x.tags.map(TagFilter::from), x.weights))
+        .map(|x| (tag_filter(x.tags, x.ids), x.weights))
         .unwrap_or_default();
 
     random_media_type(lua, MediaTypes::AUDIO, tags, weights, media_manager)

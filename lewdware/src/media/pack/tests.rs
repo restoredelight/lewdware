@@ -282,6 +282,63 @@ fn open_reads_deserialized_index() {
             .len(),
         2
     );
+
+    // `add_ids` joins the tag match and `remove_ids` leaves it; `add_ids` wins.
+    let pic = pack
+        .get_media("pic.avif".to_string(), MediaTypes::ALL)
+        .unwrap()
+        .unwrap();
+    let names = |filter: TagFilter, types: MediaTypes| -> Vec<String> {
+        pack.list_media(types, Some(filter))
+            .unwrap()
+            .into_iter()
+            .map(|m| m.name)
+            .collect()
+    };
+    assert_eq!(
+        names(
+            TagFilter {
+                all: vec!["second-tag".to_string()],
+                add_ids: vec![other.id],
+                ..Default::default()
+            },
+            MediaTypes::ALL
+        ),
+        vec!["pic.avif", "other.avif"]
+    );
+    assert_eq!(
+        names(
+            TagFilter {
+                remove_ids: vec![pic.id],
+                ..Default::default()
+            },
+            MediaTypes::ALL
+        ),
+        vec!["other.avif"]
+    );
+    assert_eq!(
+        names(
+            TagFilter {
+                add_ids: vec![pic.id],
+                remove_ids: vec![pic.id],
+                none: vec!["test-tag".to_string()],
+                ..Default::default()
+            },
+            MediaTypes::ALL
+        ),
+        vec!["pic.avif"]
+    );
+    // The query's type still applies to added ids.
+    assert!(
+        names(
+            TagFilter {
+                add_ids: vec![pic.id],
+                ..Default::default()
+            },
+            MediaTypes::AUDIO
+        )
+        .is_empty()
+    );
 }
 
 /// `pack_data` is a generic named-blob table (its first real consumer is behaviour.json,

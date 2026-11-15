@@ -99,10 +99,92 @@ local MANAGED_TAG_PREFIX = "__lewdware-"
 -- ... }`, matching all media instead of the intended tag.
 local function normalize_tags(tags)
 	if tags == nil then return {} end
-	if tags.any == nil and tags.all == nil and tags.none == nil then
+	if tags.any == nil and tags.all == nil and tags.none == nil and tags.ids == nil then
 		return { any = tags }
 	end
 	return tags
+end
+
+-- A tag nothing carries. The engine documents an unknown `all` tag as unsatisfiable, so this is
+-- the one reliable way to write a tag rule that matches nothing, which `lewdware.media.*` needs
+-- when a stage selects no content by tags but has files added by hand: those must still join.
+-- The reserved prefix keeps it out of any author's vocabulary.
+local NOTHING_TAG = MANAGED_TAG_PREFIX .. "nothing"
+
+local function has_ids(list) return list ~= nil and #list > 0 end
+
+--- Moves a stage's by-hand overrides from inside its filter to the query's own `ids`.
+---
+--- The timeline hands out one value per stage, `{ any, none, ids = { add, remove } }`, so the
+--- modules that only pass a stage's filter along (spawning, stings, background audio) carry the
+--- overrides without knowing about them. The engine takes `ids` beside `tags`, not inside it.
+---
+--- Also turns "no content by tags, some files by hand" into a tag rule that matches nothing, since
+--- the engine reads an empty `any` as no constraint (see `selects_nothing` below).
+---@param opts table|nil
+---@return table|nil
+local function hoist_ids(opts)
+	if opts == nil then return nil end
+	local inner = type(opts.tags) == "table" and opts.tags.ids or nil
+	local ids = opts.ids or inner
+	if ids == nil then return opts end
+	local hoisted = {}
+	for key, value in pairs(opts) do hoisted[key] = value end
+	hoisted.ids = ids
+	if opts.tags ~= nil then
+		local tags = normalize_tags(opts.tags)
+		if tags.any == nil and tags.all == nil and tags.none == nil then
+			hoisted.tags = nil
+		else
+			local any, all = tags.any, tags.all
+			if any ~= nil and #any == 0 and has_ids(ids.add) then
+				any = nil
+				all = {}
+				for _, tag in ipairs(tags.all or {}) do table.insert(all, tag) end
+				table.insert(all, NOTHING_TAG)
+			end
+			hoisted.tags = { any = any, all = all, none = tags.none }
+		end
+	end
+	return hoisted
+end
+
+-- Ids of the media carrying any of `tags`, as a set. Keyed by the tag list and kept, like the
+-- indexes further down: the pack and the exclusions it is asked about never change in a session.
+local tagged_ids_cache = {}
+
+---@param tags string[]
+---@return table<integer, boolean>
+local function ids_tagged(tags)
+	local key = table.concat(tags, "\31")
+	local cached = tagged_ids_cache[key]
+	if cached then return cached end
+	local set = {}
+	for _, item in ipairs(lewdware.media.list({ tags = { any = tags } })) do set[item.id] = true end
+	tagged_ids_cache[key] = set
+	return set
+end
+
+--- `opts` with its added ids narrowed by `keep(id)`. An added file joins the stage's tag match,
+--- so whatever else a query excludes by tag has to be applied to it here, or a file added by hand
+--- would reach past a disabled content group.
+local function filter_added(opts, keep)
+	local ids = opts and opts.ids
+	if not ids or not has_ids(ids.add) then return opts end
+	local add = {}
+	for _, id in ipairs(ids.add) do
+		if keep(id) then table.insert(add, id) end
+	end
+	local filtered = {}
+	for key, value in pairs(opts) do filtered[key] = value end
+	filtered.ids = { add = add, remove = ids.remove }
+	return filtered
+end
+
+local function drop_added_tagged(opts, tags)
+	if #tags == 0 or not (opts and opts.ids and has_ids(opts.ids.add)) then return opts end
+	local tagged = ids_tagged(tags)
+	return filter_added(opts, function(id) return not tagged[id] end)
 end
 
 --- Whether `opts` states an inclusion set that is empty -- "match nothing", as distinct from "no
@@ -127,7 +209,12 @@ local function selects_nothing(opts)
 	local tags = opts and opts.tags
 	if tags == nil then return false end
 	local normalized = normalize_tags(tags)
-	return normalized.any ~= nil and #normalized.any == 0
+	if normalized.any == nil or #normalized.any > 0 then return false end
+	-- Files added by hand are still content. `hoist_ids` gives such a query a rule that matches
+	-- nothing by tags, so it never reaches this with an empty `any`; this covers a caller who has
+	-- not been through it.
+	local ids = opts.ids or normalized.ids
+	return not (ids and has_ids(ids.add))
 end
 
 -- Unions the disabled-group tags and the non-popup marker into opts.tags.none, on top of whatever
@@ -150,6 +237,7 @@ local function merge_tags(opts)
 	if not requested[NON_POPUP_TAG] then table.insert(excluded, NON_POPUP_TAG) end
 	if not requested[EXPLICIT_ONLY_TAG] then table.insert(excluded, EXPLICIT_ONLY_TAG) end
 	if #excluded == 0 then return opts end
+	opts = drop_added_tagged(opts, excluded)
 
 	local none = {}
 	for _, t in ipairs(tags.none or {}) do table.insert(none, t) end
@@ -167,6 +255,7 @@ end
 -- bug by reaching for a different one.
 
 function M.random(opts)
+	opts = hoist_ids(opts)
 	if selects_nothing(opts) then return nil end
 	opts = opts or {}
 	if opts.weights == nil then
@@ -189,6 +278,7 @@ function M.random(opts)
 end
 
 function M.random_audio(opts)
+	opts = hoist_ids(opts)
 	if selects_nothing(opts) then return nil end
 	return lewdware.media.random_audio(merge_tags(opts))
 end
@@ -197,7 +287,7 @@ end
 -- Separate from `merge_tags` because that one's exclusions are the mode's own policy, applied to
 -- every query; this one is a single call site narrowing its own.
 local function exclude_tag(opts, tag)
-	opts = opts or {}
+	opts = drop_added_tagged(opts or {}, { tag })
 	local tags = normalize_tags(opts.tags)
 	local merged = {}
 	for k, v in pairs(opts) do merged[k] = v end
@@ -226,6 +316,7 @@ end
 
 --- Background is the default audio role: anything not explicitly marked as popup audio.
 function M.random_background_audio(opts)
+	opts = hoist_ids(opts)
 	if selects_nothing(opts) then return nil end
 	return lewdware.media.random_audio(merge_tags(exclude_tag(opts, POPUP_AUDIO_TAG)))
 end
@@ -238,10 +329,18 @@ function M.random_popup_sting(tags)
 	-- `tags` is a filter, not a plain list: a stage's exclusions have to reach the sting pool too,
 	-- or a file the author took out of this stage keeps making a noise in it.
 	local narrowed = normalize_tags(tags)
-	local pool = M.list({
+	local opts = {
 		type = "audio",
 		tags = { all = { POPUP_AUDIO_TAG }, any = narrowed.any, none = narrowed.none },
-	})
+		ids = narrowed.ids,
+	}
+	-- A file added to the stage by hand joins it whatever its tags, so it has to be popup audio in
+	-- its own right to be a sting.
+	if opts.ids and has_ids(opts.ids.add) then
+		local popup_audio_ids = ids_tagged({ POPUP_AUDIO_TAG })
+		opts = filter_added(opts, function(id) return popup_audio_ids[id] end)
+	end
+	local pool = M.list(opts)
 	if #pool == 0 then return nil end
 	return pool[math.random(#pool)]
 end
@@ -353,6 +452,7 @@ function M.tag_matched_popup_audio(popup_tags)
 end
 
 function M.list(opts)
+	opts = hoist_ids(opts)
 	if selects_nothing(opts) then return {} end
 	return lewdware.media.list(merge_tags(opts))
 end
