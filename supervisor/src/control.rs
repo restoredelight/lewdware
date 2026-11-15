@@ -2,13 +2,16 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Local, Utc};
+use futures_channel::oneshot;
+use futures_lite::FutureExt;
+use futures_lite::io::BufReader;
 use shared::ipc::control::{
     ExitClassification, ExitInfo, Request, Response, ScheduleStatus, SessionKind, SessionState,
     SessionSummary, StatusInfo,
 };
 use shared::ipc::engine::EngineToSupervisor;
 use shared::ipc::{RecvHalf, SendHalf};
-use tokio::sync::{mpsc, oneshot, watch};
+use shared::sync::watch;
 use uuid::Uuid;
 
 use crate::schedule::{StartRequest, StopReason};
@@ -50,7 +53,9 @@ pub enum ControlMessage {
     },
     EngineConnected {
         seq: u64,
-        recv: RecvHalf,
+        /// The reader the handshake used, buffered bytes and all: the engine may already have
+        /// sent more after its `Hello`.
+        reader: BufReader<RecvHalf>,
         send: SendHalf,
     },
     EngineReported {
@@ -155,7 +160,7 @@ struct Episode {
     phase: Phase,
     attempts: u32,
     wallpaper_snapshot: shared::wallpaper::Snapshot,
-    to_session: mpsc::Sender<SessionCommand>,
+    to_session: async_channel::Sender<SessionCommand>,
     warning: Option<String>,
     last_runtime_error: Option<String>,
     last_exit: Option<ExitInfo>,
@@ -189,7 +194,7 @@ impl Episode {
 pub struct Control {
     episode: Option<Episode>,
     next_seq: u64,
-    control_tx: mpsc::Sender<ControlMessage>,
+    control_tx: async_channel::Sender<ControlMessage>,
     schedule: schedule::ScheduleEngine,
     /// Bumped on every schedule tick -- invalidates any in-flight `ScheduleWake`/`GraceElapsed`/
     /// `GraceCancelled` from a timer armed for an earlier evaluation, the same "stale message"
@@ -202,7 +207,7 @@ pub struct Control {
     /// Push side of `Request::Subscribe`: every handled message re-publishes the current
     /// `StatusInfo` here (deduplicated), and the IPC server streams it to subscribers.
     status_tx: watch::Sender<StatusInfo>,
-    dev_log_tx: tokio::sync::broadcast::Sender<(Uuid, shared::logging::LogRecord)>,
+    dev_log_tx: async_broadcast::Sender<(Uuid, shared::logging::LogRecord)>,
     tray: TrayUpdater,
     stop_shortcut: crate::stop_key::StopShortcut,
     shortcut_status: shared::ipc::control::StopShortcutStatus,
@@ -210,14 +215,17 @@ pub struct Control {
     status_subscribers: usize,
     /// Restart as soon as no session is running, to apply Input Monitoring.
     restart_when_idle: bool,
+    /// Replaces the crash-restart backoff delay, so tests can wait it out in real time.
+    #[cfg(test)]
+    backoff_override: Option<Duration>,
 }
 
 impl Control {
     pub fn new(
-        control_tx: mpsc::Sender<ControlMessage>,
+        control_tx: async_channel::Sender<ControlMessage>,
         initial_schedule: shared::schedule::ScheduleConfig,
         status_tx: watch::Sender<StatusInfo>,
-        dev_log_tx: tokio::sync::broadcast::Sender<(Uuid, shared::logging::LogRecord)>,
+        dev_log_tx: async_broadcast::Sender<(Uuid, shared::logging::LogRecord)>,
         tray: TrayUpdater,
         stop_shortcut: crate::stop_key::StopShortcut,
     ) -> Self {
@@ -235,17 +243,19 @@ impl Control {
             shortcut_status: Default::default(),
             status_subscribers: 0,
             restart_when_idle: false,
+            #[cfg(test)]
+            backoff_override: None,
         }
     }
 
-    pub async fn run(mut self, mut rx: mpsc::Receiver<ControlMessage>) {
+    pub async fn run(mut self, rx: async_channel::Receiver<ControlMessage>) {
         self.arm_idle_timer(None);
         // A schedule whose range is already open at boot (the autostart-at-login case) must be
         // ticking, not waiting for the next edge.
         self.tick_schedule().await;
         self.publish_status();
 
-        while let Some(msg) = rx.recv().await {
+        while let Ok(msg) = rx.recv().await {
             self.handle(msg).await;
             if self.restart_when_idle && self.is_idle() {
                 self.restart();
@@ -288,7 +298,7 @@ impl Control {
                     });
                 } else {
                     let shortcut = self.stop_shortcut.clone();
-                    tokio::spawn(async move {
+                    smol::spawn(async move {
                         let response = match shortcut.setup().await {
                             Ok(()) => Response::Ok,
                             Err(err) => Response::Error {
@@ -296,7 +306,8 @@ impl Control {
                             },
                         };
                         let _ = respond_to.send(response);
-                    });
+                    })
+                    .detach();
                 }
             }
             ControlMessage::Request {
@@ -316,7 +327,7 @@ impl Control {
                     });
                 } else {
                     let shortcut = self.stop_shortcut.clone();
-                    tokio::spawn(async move {
+                    smol::spawn(async move {
                         let response = match shortcut.configure().await {
                             Ok(()) => Response::Ok,
                             Err(err) => Response::Error {
@@ -324,7 +335,8 @@ impl Control {
                             },
                         };
                         let _ = respond_to.send(response);
-                    });
+                    })
+                    .detach();
                 }
             }
             ControlMessage::Request { req, respond_to } => {
@@ -335,11 +347,11 @@ impl Control {
             ControlMessage::StopKeyPressed => self.stop_immediately().await,
             ControlMessage::TrayAction { action } => self.on_tray_action(action).await,
             ControlMessage::SessionExited { seq, exit } => self.on_session_exited(seq, exit).await,
-            ControlMessage::EngineConnected { seq, recv, send } => {
+            ControlMessage::EngineConnected { seq, reader, send } => {
                 if let Some(episode) = self.active_episode(seq) {
                     let _ = episode
                         .to_session
-                        .send(SessionCommand::AttachLink { recv, send })
+                        .send(SessionCommand::AttachLink { reader, send })
                         .await;
                 }
             }
@@ -635,7 +647,8 @@ impl Control {
             }
             EngineToSupervisor::Log { record } => {
                 if let Some(stream_id) = episode.dev_stream_id {
-                    let _ = self.dev_log_tx.send((stream_id, record));
+                    // Never blocks: a full ring drops its oldest record (see `daemon.rs`).
+                    let _ = self.dev_log_tx.try_broadcast((stream_id, record));
                 }
             }
         }
@@ -704,6 +717,8 @@ impl Control {
 
         match backoff::next_action(episode.attempts) {
             backoff::Outcome::Retry(delay) => {
+                #[cfg(test)]
+                let delay = self.backoff_override.unwrap_or(delay);
                 let retry_at = Instant::now() + delay;
                 self.episode = Some(Episode {
                     phase: Phase::RestartPending { retry_at },
@@ -713,12 +728,13 @@ impl Control {
                     ..episode
                 });
                 let control_tx = self.control_tx.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(delay).await;
+                smol::spawn(async move {
+                    smol::Timer::after(delay).await;
                     let _ = control_tx
                         .send(ControlMessage::BackoffElapsed { seq })
                         .await;
-                });
+                })
+                .detach();
             }
             backoff::Outcome::GiveUp => {
                 if was_scheduled {
@@ -832,10 +848,11 @@ impl Control {
 
     fn arm_idle_timer(&self, seq: Option<u64>) {
         let control_tx = self.control_tx.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(IDLE_TIMEOUT).await;
+        smol::spawn(async move {
+            smol::Timer::after(IDLE_TIMEOUT).await;
             let _ = control_tx.send(ControlMessage::IdleTimeout { seq }).await;
-        });
+        })
+        .detach();
     }
 
     /// The schedule engine's only action path. Ticks the engine, applies whatever it decided,
@@ -867,11 +884,12 @@ impl Control {
         if let Some(start) = eval.start {
             if self.schedule.config().grace_notification {
                 self.pending_start = Some(start);
-                tokio::spawn(run_grace_flow(
+                smol::spawn(run_grace_flow(
                     self.control_tx.clone(),
                     generation,
                     GRACE_LEAD,
-                ));
+                ))
+                .detach();
             } else {
                 self.spawn_scheduled(start).await;
             }
@@ -889,12 +907,13 @@ impl Control {
         let Some(at) = eval.next_wake else { return };
         let remaining = (at - now).to_std().unwrap_or(Duration::ZERO);
         let control_tx = self.control_tx.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(remaining).await;
+        smol::spawn(async move {
+            smol::Timer::after(remaining).await;
             let _ = control_tx
                 .send(ControlMessage::ScheduleWake { generation })
                 .await;
-        });
+        })
+        .detach();
     }
 
     /// Spawns a session a rule asked for, telling the engine only once the spawn succeeded --
@@ -1163,26 +1182,45 @@ fn pause_submenu() -> TrayItem {
 ///
 /// v1 slept until `lead` before a known boundary. There is no such boundary now: the tick that
 /// decided to fire is the first moment the firing exists, so the lead starts here.
-async fn run_grace_flow(control_tx: mpsc::Sender<ControlMessage>, generation: u64, lead: Duration) {
+async fn run_grace_flow(
+    control_tx: async_channel::Sender<ControlMessage>,
+    generation: u64,
+    lead: Duration,
+) {
     let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-    tokio::task::spawn_blocking(move || show_grace_notification(cancel_tx));
+    // The blocking task is left to finish on its own; its result is not awaited.
+    blocking::unblock(move || show_grace_notification(cancel_tx)).detach();
 
-    let sleep = tokio::time::sleep(lead);
-    tokio::pin!(sleep);
+    enum Wake {
+        Elapsed,
+        Cancel(Result<(), oneshot::Canceled>),
+    }
+
+    let mut sleep = smol::Timer::after(lead);
     let mut cancel_rx = Some(cancel_rx);
 
     loop {
-        tokio::select! {
-            _ = &mut sleep => {
-                let _ = control_tx.send(ControlMessage::GraceElapsed { generation }).await;
+        // Both branches are cancellation-safe (a timer and a oneshot receiver keep their state).
+        // The cancel branch is parked once it has resolved, so it cannot fire a second time.
+        let wake = async {
+            (&mut sleep).await;
+            Wake::Elapsed
+        }
+        .or(async {
+            match cancel_rx.as_mut() {
+                Some(rx) => Wake::Cancel(rx.await),
+                None => std::future::pending().await,
+            }
+        })
+        .await;
+        match wake {
+            Wake::Elapsed => {
+                let _ = control_tx
+                    .send(ControlMessage::GraceElapsed { generation })
+                    .await;
                 return;
             }
-            res = async {
-                match cancel_rx.as_mut() {
-                    Some(rx) => rx.await,
-                    None => std::future::pending().await,
-                }
-            } => {
+            Wake::Cancel(res) => {
                 cancel_rx = None;
                 if res.is_ok() {
                     let _ = control_tx
@@ -1197,7 +1235,7 @@ async fn run_grace_flow(control_tx: mpsc::Sender<ControlMessage>, generation: u6
     }
 }
 
-/// Blocking: shown from a `spawn_blocking` task. Sends on `cancel_tx` only if the user explicitly
+/// Blocking: shown from a `blocking::unblock` task. Sends on `cancel_tx` only if the user explicitly
 /// clicks Cancel; any other resolution (dismissed, closed, OS-timed-out) leaves it unsent, which
 /// the caller in `run_grace_flow` treats as "no answer," not as an elapse.
 fn show_grace_notification(cancel_tx: oneshot::Sender<()>) {
@@ -1240,7 +1278,7 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
 
     fn control(kind: SessionKind) -> Control {
-        let (control_tx, _) = mpsc::channel(64);
+        let (control_tx, _) = async_channel::bounded(64);
         let initial = StatusInfo {
             session: SessionState::Idle,
             session_kind: None,
@@ -1279,7 +1317,7 @@ mod tests {
                 phase: Phase::Running,
                 attempts: 0,
                 wallpaper_snapshot: shared::wallpaper::Snapshot::Unsupported,
-                to_session: mpsc::channel(8).0,
+                to_session: async_channel::bounded(8).0,
                 warning: None,
                 last_runtime_error: None,
                 last_exit: None,
@@ -1293,12 +1331,13 @@ mod tests {
             schedule_generation: 0,
             pending_start: None,
             status_tx: watch::channel(initial).0,
-            dev_log_tx: tokio::sync::broadcast::channel(8).0,
+            dev_log_tx: async_broadcast::broadcast(8).0,
             tray: TrayUpdater::for_test(),
             stop_shortcut: crate::stop_key::StopShortcut::for_test(),
             shortcut_status: Default::default(),
             status_subscribers: 0,
             restart_when_idle: false,
+            backoff_override: None,
         }
     }
 
@@ -1309,9 +1348,13 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
+    #[test]
     #[ignore = "run by session::tests::desktop_and_lifecycle_regressions with isolated user directories"]
-    async fn isolated_regression_stop_during_backoff() {
+    fn isolated_regression_stop_during_backoff() {
+        smol::block_on(stop_during_backoff());
+    }
+
+    async fn stop_during_backoff() {
         assert!(std::env::var_os("LEWDWARE_ISOLATED_TEST").is_some());
         for kind in [
             SessionKind::Manual,
@@ -1320,14 +1363,15 @@ mod tests {
         ] {
             for immediate in [false, true] {
                 let mut control = control(kind);
-                let (tx, mut rx) = mpsc::channel(64);
+                let (tx, rx) = async_channel::bounded(64);
                 control.control_tx = tx;
+                // A real, tiny backoff: smol has no paused clock to advance.
+                control.backoff_override = Some(Duration::from_millis(20));
                 control.on_session_exited(1, exited(101)).await;
                 assert!(matches!(
                     control.episode.as_ref().unwrap().phase,
                     Phase::RestartPending { .. }
                 ));
-                tokio::task::yield_now().await; // install the real retry sleep
                 let request = if immediate {
                     Request::StopImmediately
                 } else {
@@ -1341,8 +1385,8 @@ mod tests {
                 // Repeated stops must not finish or charge the scheduled session twice.
                 control.handle_request(request).await;
                 assert_eq!(control.status_info().schedule.cooldown_until, cooldown);
-                tokio::time::advance(Duration::from_secs(30)).await;
-                tokio::task::yield_now().await;
+                // The timer task was spawned before the stop and outlives it; let it fire.
+                smol::Timer::after(Duration::from_millis(200)).await;
                 let mut timer_delivered = false;
                 while let Ok(message) = rx.try_recv() {
                     if let ControlMessage::BackoffElapsed { seq } = message {
@@ -1369,13 +1413,17 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[test]
     #[ignore = "run by session::tests::desktop_and_lifecycle_regressions with isolated user directories"]
-    async fn isolated_regression_stop_overrides_replacement() {
+    fn isolated_regression_stop_overrides_replacement() {
+        smol::block_on(stop_overrides_replacement());
+    }
+
+    async fn stop_overrides_replacement() {
         assert!(std::env::var_os("LEWDWARE_ISOLATED_TEST").is_some());
         for immediate in [false, true] {
             let mut control = control(SessionKind::Manual);
-            let (tx, mut rx) = mpsc::channel(8);
+            let (tx, rx) = async_channel::bounded(8);
             let episode = control.episode.as_mut().unwrap();
             episode.to_session = tx;
             episode.pending_restart = Some((Some("replacement.lwmode".into()), false, None));
@@ -1397,9 +1445,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[test]
     #[ignore = "run by session::tests::desktop_and_lifecycle_regressions with isolated user directories"]
-    async fn isolated_regression_lifecycle() {
+    fn isolated_regression_lifecycle() {
+        smol::block_on(lifecycle());
+    }
+
+    async fn lifecycle() {
         assert!(std::env::var_os("LEWDWARE_ISOLATED_TEST").is_some());
         let completed = i32::from(shared::ipc::engine::MODE_COMPLETED_EXIT_CODE);
         for kind in [

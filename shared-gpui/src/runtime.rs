@@ -1,42 +1,42 @@
-//! A tokio runtime for the work that needs one.
+//! Where the apps' background async work runs: smol's global executor, off the UI thread.
 //!
-//! gpui runs its own executor, but `shared::ipc` (the supervisor socket), reqwest and the pack
-//! editor's import pipeline are built on tokio. Futures that touch them are spawned here, and the returned `JoinHandle` is awaited from a gpui task: a
-//! tokio handle can be polled from any executor, so nothing else has to bridge the two.
+//! Nothing here is tied to a runtime any more -- `shared::ipc`, the pack editor's pipeline and the
+//! update check are all plain futures (smol ecosystem) -- so a gpui task can await them directly.
+//! These helpers stay for work that should run *off* the UI thread, and to turn a panic in it
+//! into an error rather than taking the UI down.
 
 use std::future::Future;
-use std::sync::LazyLock;
+use std::panic::AssertUnwindSafe;
 
-use tokio::runtime::Runtime;
+use futures_lite::FutureExt;
 
-static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .thread_name("lewdware-tokio")
-        .build()
-        .expect("failed to start the tokio runtime")
-});
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> anyhow::Error {
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_string());
+    anyhow::anyhow!("background task failed: {message}")
+}
 
-/// Runs `future` on the tokio runtime and resolves to its output. A panic inside it is reported
-/// as an error rather than propagated into the UI thread.
+/// Runs `future` on the background executor and resolves to its output. A panic inside it is
+/// reported as an error rather than propagated into the UI thread.
 pub async fn run<F>(future: F) -> anyhow::Result<F::Output>
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    RUNTIME
-        .spawn(future)
+    smol::spawn(AssertUnwindSafe(future).catch_unwind())
         .await
-        .map_err(|error| anyhow::anyhow!("background task failed: {error}"))
+        .map_err(panic_message)
 }
 
-/// Starts `future` on the tokio runtime and leaves it running.
+/// Starts `future` on the background executor and leaves it running.
 pub fn spawn<F>(future: F)
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    RUNTIME.spawn(future);
+    smol::spawn(future).detach();
 }
 
 /// Runs blocking work (file IO, SQLite) off the UI thread.
@@ -45,14 +45,12 @@ where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
-    RUNTIME
-        .spawn_blocking(work)
+    blocking::unblock(move || std::panic::catch_unwind(AssertUnwindSafe(work)))
         .await
-        .map_err(|error| anyhow::anyhow!("background task failed: {error}"))
+        .map_err(panic_message)
 }
 
-/// Runs `future` to completion on the tokio runtime, blocking this thread. For startup, before
-/// gpui's own loop exists.
+/// Runs `future` to completion, blocking this thread. For startup, before gpui's own loop exists.
 pub fn block_on<F: Future>(future: F) -> F::Output {
-    RUNTIME.block_on(future)
+    smol::block_on(future)
 }

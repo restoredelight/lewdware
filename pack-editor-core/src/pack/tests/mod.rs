@@ -27,6 +27,18 @@ use crate::pack::ops::lifecycle::MetadataField;
 use crate::session::Session;
 use rusqlite::TransactionBehavior;
 
+/// `tokio::time::timeout`'s shape: `Err` if `future` hasn't finished within `limit`.
+pub(super) async fn timeout<F: std::future::Future>(
+    limit: std::time::Duration,
+    future: F,
+) -> Result<F::Output, ()> {
+    futures_lite::future::or(async { Ok(future.await) }, async {
+        smol::Timer::after(limit).await;
+        Err(())
+    })
+    .await
+}
+
 pub(super) async fn new_test_pack(pack_path: &Path, data_dir: &Path, name: &str) -> Arc<MediaPack> {
     Arc::new(
         MediaPack::new(pack_path.to_path_buf(), data_dir, name)

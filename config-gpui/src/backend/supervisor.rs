@@ -4,7 +4,6 @@
 use std::time::Duration;
 
 use shared::ipc::control::{self, Request, Response, SessionState, StatusInfo};
-use tokio::sync::mpsc;
 
 /// What the UI shows about the engine, read off a `StatusInfo`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -90,12 +89,12 @@ pub async fn stop() {
 /// Keeps one running while the app is open, starting it if it's not (or has gone): the app shows
 /// what it reports, like whether the stop shortcut works, and while subscribed it doesn't exit
 /// idle. A failed start leaves the status `None`, as before.
-pub async fn follow(updates: mpsc::UnboundedSender<Option<StatusInfo>>) {
+pub async fn follow(updates: async_channel::Sender<Option<StatusInfo>>) {
     loop {
         let _ = control::ensure_supervisor_running().await;
         if let Ok(mut subscription) = control::subscribe().await {
             while let Ok(info) = subscription.next().await {
-                if updates.send(Some(info)).is_err() {
+                if updates.try_send(Some(info)).is_err() {
                     return;
                 }
             }
@@ -103,9 +102,9 @@ pub async fn follow(updates: mpsc::UnboundedSender<Option<StatusInfo>>) {
         // The stream ended, which usually means the supervisor exited. One predating `Subscribe`
         // drops the stream but still answers one-shot requests, so confirm before saying stopped;
         // against such a supervisor this becomes 2s polling rather than a wrong answer.
-        if updates.send(status().await).is_err() {
+        if updates.try_send(status().await).is_err() {
             return;
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        smol::Timer::after(Duration::from_secs(2)).await;
     }
 }

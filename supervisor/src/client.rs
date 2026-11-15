@@ -4,11 +4,7 @@ use shared::ipc::control::Request;
 use crate::Command;
 
 pub fn run(command: Command) -> Result<()> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    rt.block_on(async {
+    smol::block_on(async {
         let req = match command {
             Command::Status => Request::Status,
             Command::Start { mode_path, dev } => Request::StartSession {

@@ -111,107 +111,115 @@ fn name_in(path: &Path) -> String {
         .unwrap()
 }
 
-#[tokio::test]
-async fn commits_without_media_alternate_between_two_places_and_the_file_stops_growing() {
-    let scenario = Scenario::new().await;
-    let pack = &scenario.pack;
-    let mut places = Vec::new();
-    let mut lengths = Vec::new();
-    for round in 0..6 {
-        pack.set_pack_data("edit", vec![round]).unwrap();
-        pack.save().await.unwrap();
-        let header = pack.header.read().unwrap().clone();
+#[test]
+fn commits_without_media_alternate_between_two_places_and_the_file_stops_growing() {
+    smol::block_on(async {
+        let scenario = Scenario::new().await;
+        let pack = &scenario.pack;
+        let mut places = Vec::new();
+        let mut lengths = Vec::new();
+        for round in 0..6 {
+            pack.set_pack_data("edit", vec![round]).unwrap();
+            pack.save().await.unwrap();
+            let header = pack.header.read().unwrap().clone();
+            assert_eq!(
+                file_len(&scenario.path),
+                header.index_end(),
+                "round {round}: the file ends with the committed trailer"
+            );
+            places.push(header.index_offset);
+            lengths.push(file_len(&scenario.path));
+            assert_eq!(engine_view(&scenario.path).unwrap().1, scenario.media());
+        }
         assert_eq!(
-            file_len(&scenario.path),
-            header.index_end(),
-            "round {round}: the file ends with the committed trailer"
+            places[0], MEDIA_END,
+            "the first goes where the first index was"
         );
-        places.push(header.index_offset);
-        lengths.push(file_len(&scenario.path));
-        assert_eq!(engine_view(&scenario.path).unwrap().1, scenario.media());
-    }
-    assert_eq!(
-        places[0], MEDIA_END,
-        "the first goes where the first index was"
-    );
-    for pair in places.windows(2) {
-        assert_ne!(pair[0], pair[1], "{places:?}");
-    }
-    assert!(places
-        .iter()
-        .all(|&place| place == MEDIA_END || place == places[1]));
-    // Reusing the first place cuts the file off at the second, so it never gets longer than one
-    // index past that.
-    let longest = *lengths.iter().max().unwrap();
-    assert!(
-        lengths
+        for pair in places.windows(2) {
+            assert_ne!(pair[0], pair[1], "{places:?}");
+        }
+        assert!(places
             .iter()
-            .all(|&length| length == places[1] || length == longest),
-        "{lengths:?}"
-    );
-    scenario.pack.close().await;
+            .all(|&place| place == MEDIA_END || place == places[1]));
+        // Reusing the first place cuts the file off at the second, so it never gets longer than one
+        // index past that.
+        let longest = *lengths.iter().max().unwrap();
+        assert!(
+            lengths
+                .iter()
+                .all(|&length| length == places[1] || length == longest),
+            "{lengths:?}"
+        );
+        scenario.pack.close().await;
+    })
 }
 
 /// After an import, the file ends with the imported media, not the committed trailer. Putting the
 /// index before the previous one would leave a torn header nothing to be repaired from, so the
 /// commit appends.
-#[tokio::test]
-async fn a_commit_after_an_import_appends() {
-    let scenario = Scenario::new().await;
-    let end = committed_end(&scenario.pack.header.read().unwrap());
-    let c = insert_staged_audio(&scenario.pack, &[0xc3; 700]).await;
-    scenario.pack.save().await.unwrap();
-    let header = scenario.pack.header.read().unwrap().clone();
-    assert_eq!(header.index_offset, end + 700);
-    assert_eq!(engine_view(&scenario.path).unwrap().1[&c], vec![0xc3; 700]);
-    // The import sits straight before that index, so the next commit has no room there either
-    // and appends; the one after goes back before it.
-    let mut places = Vec::new();
-    for round in 0..2 {
-        scenario.pack.set_pack_data("edit", vec![round]).unwrap();
+#[test]
+fn a_commit_after_an_import_appends() {
+    smol::block_on(async {
+        let scenario = Scenario::new().await;
+        let end = committed_end(&scenario.pack.header.read().unwrap());
+        let c = insert_staged_audio(&scenario.pack, &[0xc3; 700]).await;
         scenario.pack.save().await.unwrap();
-        places.push(scenario.pack.header.read().unwrap().index_offset);
-    }
-    assert_eq!(places, vec![header.index_end(), end + 700]);
-    assert_eq!(engine_view(&scenario.path).unwrap().1[&c], vec![0xc3; 700]);
-    scenario.pack.close().await;
+        let header = scenario.pack.header.read().unwrap().clone();
+        assert_eq!(header.index_offset, end + 700);
+        assert_eq!(engine_view(&scenario.path).unwrap().1[&c], vec![0xc3; 700]);
+        // The import sits straight before that index, so the next commit has no room there either
+        // and appends; the one after goes back before it.
+        let mut places = Vec::new();
+        for round in 0..2 {
+            scenario.pack.set_pack_data("edit", vec![round]).unwrap();
+            scenario.pack.save().await.unwrap();
+            places.push(scenario.pack.header.read().unwrap().index_offset);
+        }
+        assert_eq!(places, vec![header.index_end(), end + 700]);
+        assert_eq!(engine_view(&scenario.path).unwrap().1[&c], vec![0xc3; 700]);
+        scenario.pack.close().await;
+    })
 }
 
 /// Deleted media undo can bring back is needed: the index goes after it, not over it.
-#[tokio::test]
-async fn an_index_doesnt_go_over_media_undo_can_bring_back() {
-    let scenario = Scenario::new().await;
-    scenario.pack.session().remove_files(&[scenario.b]).unwrap();
-    scenario.pack.save().await.unwrap();
-    assert_eq!(scenario.pack.header.read().unwrap().index_offset, MEDIA_END);
-    scenario.pack.session().undo().unwrap();
-    scenario.pack.save().await.unwrap();
-    assert_eq!(engine_view(&scenario.path).unwrap().1, scenario.media());
-    scenario.pack.close().await;
+#[test]
+fn an_index_doesnt_go_over_media_undo_can_bring_back() {
+    smol::block_on(async {
+        let scenario = Scenario::new().await;
+        scenario.pack.session().remove_files(&[scenario.b]).unwrap();
+        scenario.pack.save().await.unwrap();
+        assert_eq!(scenario.pack.header.read().unwrap().index_offset, MEDIA_END);
+        scenario.pack.session().undo().unwrap();
+        scenario.pack.save().await.unwrap();
+        assert_eq!(engine_view(&scenario.path).unwrap().1, scenario.media());
+        scenario.pack.close().await;
+    })
 }
 
 /// The bytes a reused space held were cleared after the commit before. They hold an index now,
 /// and once that's replaced in turn, they're cleared again.
-#[tokio::test]
-async fn a_reused_space_is_cleared_again_once_its_index_is_replaced() {
-    let scenario = Scenario::new().await;
-    scenario.pack.save().await.unwrap();
-    let reused = scenario.pack.header.read().unwrap().clone();
-    assert_eq!(reused.index_offset, MEDIA_END);
-    scenario.pack.set_pack_data("edit", vec![1]).unwrap();
-    scenario.pack.save().await.unwrap();
-    assert_ne!(
-        scenario.pack.header.read().unwrap().index_offset,
-        reused.index_offset
-    );
-    let bytes = fs::read(&scenario.path).unwrap();
-    assert!(
-        bytes[reused.index_offset as usize..reused.index_end() as usize]
-            .iter()
-            .all(|&byte| byte == 0),
-        "the replaced index was cleared"
-    );
-    scenario.pack.close().await;
+#[test]
+fn a_reused_space_is_cleared_again_once_its_index_is_replaced() {
+    smol::block_on(async {
+        let scenario = Scenario::new().await;
+        scenario.pack.save().await.unwrap();
+        let reused = scenario.pack.header.read().unwrap().clone();
+        assert_eq!(reused.index_offset, MEDIA_END);
+        scenario.pack.set_pack_data("edit", vec![1]).unwrap();
+        scenario.pack.save().await.unwrap();
+        assert_ne!(
+            scenario.pack.header.read().unwrap().index_offset,
+            reused.index_offset
+        );
+        let bytes = fs::read(&scenario.path).unwrap();
+        assert!(
+            bytes[reused.index_offset as usize..reused.index_end() as usize]
+                .iter()
+                .all(|&byte| byte == 0),
+            "the replaced index was cleared"
+        );
+        scenario.pack.close().await;
+    })
 }
 
 // ── Crashes ─────────────────────────────────────────────────────────────────────────────────
@@ -363,11 +371,13 @@ async fn crash_at(step: Step, expect: Expect) {
     scenario.pack.close().await;
 }
 
-#[tokio::test]
-async fn a_crash_at_any_step_of_a_reusing_commit_leaves_the_old_pack_or_the_new_one() {
-    for &(step, expect) in REUSE_CRASHES {
-        crash_at(step, expect).await;
-    }
+#[test]
+fn a_crash_at_any_step_of_a_reusing_commit_leaves_the_old_pack_or_the_new_one() {
+    smol::block_on(async {
+        for &(step, expect) in REUSE_CRASHES {
+            crash_at(step, expect).await;
+        }
+    })
 }
 
 // ── Readers ─────────────────────────────────────────────────────────────────────────────────
@@ -404,24 +414,26 @@ impl Seek for Racing {
     }
 }
 
-#[tokio::test]
-async fn a_reader_of_the_previous_header_retries_when_its_index_is_cut_off() {
-    let scenario = Scenario::new().await;
-    let before = fs::read(&scenario.path).unwrap();
-    scenario.pack.save().await.unwrap();
-    let after = fs::read(&scenario.path).unwrap();
-    assert!(after.len() < before.len(), "the file was cut off");
-    scenario.pack.close().await;
+#[test]
+fn a_reader_of_the_previous_header_retries_when_its_index_is_cut_off() {
+    smol::block_on(async {
+        let scenario = Scenario::new().await;
+        let before = fs::read(&scenario.path).unwrap();
+        scenario.pack.save().await.unwrap();
+        let after = fs::read(&scenario.path).unwrap();
+        assert!(after.len() < before.len(), "the file was cut off");
+        scenario.pack.close().await;
 
-    let racing = Racing {
-        before: Cursor::new(before),
-        after: Cursor::new(after),
-        switched: false,
-    };
-    let (header, index) = read_index(racing).unwrap();
-    assert_eq!(header.seq, 3);
-    let name: String = runtime_index(&index)
-        .query_row("SELECT name FROM pack_metadata", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(name, "Three");
+        let racing = Racing {
+            before: Cursor::new(before),
+            after: Cursor::new(after),
+            switched: false,
+        };
+        let (header, index) = read_index(racing).unwrap();
+        assert_eq!(header.seq, 3);
+        let name: String = runtime_index(&index)
+            .query_row("SELECT name FROM pack_metadata", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(name, "Three");
+    })
 }

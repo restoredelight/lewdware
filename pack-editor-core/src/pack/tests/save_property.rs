@@ -43,9 +43,7 @@ proptest! {
     /// editor, and the committed pack through the reader's path.
     #[test]
     fn save_preserves_every_surviving_files_bytes(ops in prop::collection::vec(op_strategy(), 1..40)) {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-
-        let result: Result<(), TestCaseError> = rt.block_on(async {
+        let result: Result<(), TestCaseError> = smol::block_on(async {
             let tmp = tempdir().unwrap();
             let data_dir = tempdir().unwrap();
             let pack_path = tmp.path().join("test.lwpack");

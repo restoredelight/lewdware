@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 use std::thread;
 
+use futures_channel::oneshot;
 use shared::ipc::control::StopShortcutStatus;
+use shared::sync::watch;
 use shared::user_config::{Key, Modifiers};
-use tokio::sync::{mpsc, oneshot, watch};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -23,7 +24,7 @@ pub struct StopShortcut {
     key: watch::Sender<Key>,
     /// To the compositor backend, which holds the session the desktop's settings belong to. Closed
     /// on backends that bind the key themselves.
-    configure: mpsc::Sender<ConfigureRequest>,
+    configure: async_channel::Sender<ConfigureRequest>,
 }
 
 impl StopShortcut {
@@ -31,16 +32,16 @@ impl StopShortcut {
     pub fn for_test() -> Self {
         Self {
             key: watch::channel(shared::user_config::AppConfig::default().stop_button).0,
-            configure: mpsc::channel(1).0,
+            configure: async_channel::bounded(1).0,
         }
     }
 
-    pub fn spawn(control_tx: mpsc::Sender<ControlMessage>, key: Key) -> Self {
+    pub fn spawn(control_tx: async_channel::Sender<ControlMessage>, key: Key) -> Self {
         let (key_tx, key_rx) = watch::channel(key);
-        let (configure_tx, configure_rx) = mpsc::channel(4);
+        let (configure_tx, configure_rx) = async_channel::bounded(4);
         #[cfg(target_os = "linux")]
         if linux::is_wayland() {
-            tokio::spawn(linux::run(control_tx, key_rx, configure_rx));
+            smol::spawn(linux::run(control_tx, key_rx, configure_rx)).detach();
             return Self {
                 key: key_tx,
                 configure: configure_tx,
@@ -63,7 +64,7 @@ impl StopShortcut {
             .send(reply)
             .await
             .map_err(|_| anyhow::anyhow!("This desktop has no shortcut settings to open"))?;
-        tokio::time::timeout(std::time::Duration::from_secs(10), answer)
+        crate::util::timeout(std::time::Duration::from_secs(10), answer)
             .await
             .context("The desktop didn't answer")?
             .map_err(|_| anyhow::anyhow!("The desktop shortcut session closed"))?
@@ -108,9 +109,9 @@ impl StopShortcut {
 /// listener hears: macOS applies a grant from the next launch. So each check is a new process
 /// (`lewdware-supervisor check-input-monitoring`). As our child, it runs as the same app.
 #[cfg(target_os = "macos")]
-fn wait_for_input_monitoring(control_tx: &mpsc::Sender<ControlMessage>) -> ! {
+fn wait_for_input_monitoring(control_tx: &async_channel::Sender<ControlMessage>) -> ! {
     tracing::warn!("Stop shortcut waiting for Input Monitoring permission");
-    let _ = control_tx.blocking_send(ControlMessage::StopShortcutChanged(
+    let _ = control_tx.send_blocking(ControlMessage::StopShortcutChanged(
         StopShortcutStatus::PermissionRequired {
             message: "Needs Input Monitoring permission".into(),
         },
@@ -119,7 +120,7 @@ fn wait_for_input_monitoring(control_tx: &mpsc::Sender<ControlMessage>) -> ! {
         thread::sleep(std::time::Duration::from_secs(2));
     }
     tracing::info!("Input Monitoring permission granted");
-    let _ = control_tx.blocking_send(ControlMessage::InputMonitoringGranted);
+    let _ = control_tx.send_blocking(ControlMessage::InputMonitoringGranted);
     loop {
         thread::park();
     }
@@ -143,8 +144,10 @@ fn granted_to_a_new_process() -> bool {
 /// [ControlMessage::StopKeyPressed] on match. Moved here wholesale from the engine (which used
 /// to own this thread directly) -- the supervisor is now the sole owner of the shortcut, alive
 /// even if a session hangs.
-fn spawn_native_thread(control_tx: mpsc::Sender<ControlMessage>, mut target: watch::Receiver<Key>) {
-    let runtime = tokio::runtime::Handle::current();
+fn spawn_native_thread(
+    control_tx: async_channel::Sender<ControlMessage>,
+    mut target: watch::Receiver<Key>,
+) {
     tracing::info!("Spawning stop-shortcut thread");
     thread::spawn(move || {
         tracing::info!("Stop-shortcut thread started");
@@ -175,7 +178,7 @@ fn spawn_native_thread(control_tx: mpsc::Sender<ControlMessage>, mut target: wat
                 wait_for_input_monitoring(&control_tx);
             }
 
-            let _ = control_tx.blocking_send(ControlMessage::StopShortcutChanged(
+            let _ = control_tx.send_blocking(ControlMessage::StopShortcutChanged(
                 StopShortcutStatus::Listening {
                     backend: if cfg!(target_os = "linux") {
                         "X11"
@@ -199,7 +202,7 @@ fn spawn_native_thread(control_tx: mpsc::Sender<ControlMessage>, mut target: wat
                         let modifiers = rdev_keys_to_modifiers(&keys);
 
                         if modifier_matches(&modifiers, &target_key.modifiers)
-                            && let Err(err) = event_tx.blocking_send(ControlMessage::StopKeyPressed)
+                            && let Err(err) = event_tx.send_blocking(ControlMessage::StopKeyPressed)
                         {
                             tracing::error!("Could not send stop-shortcut event: {}", err);
                         }
@@ -208,7 +211,7 @@ fn spawn_native_thread(control_tx: mpsc::Sender<ControlMessage>, mut target: wat
                     keys.remove(&key);
                 }
             }) {
-                let _ = control_tx.blocking_send(ControlMessage::StopShortcutChanged(
+                let _ = control_tx.send_blocking(ControlMessage::StopShortcutChanged(
                     StopShortcutStatus::Failed {
                         message: format!("Stop shortcut listener failed: {err:?}"),
                     },
@@ -223,7 +226,7 @@ fn spawn_native_thread(control_tx: mpsc::Sender<ControlMessage>, mut target: wat
             }
             // rdev returned (usually a missing display/permission). A retry or key edit may
             // recover it; wait for that request rather than repeatedly opening the display.
-            if runtime.block_on(target.changed()).is_err() {
+            if smol::block_on(target.changed()).is_err() {
                 return;
             }
         }

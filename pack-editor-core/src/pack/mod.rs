@@ -33,6 +33,9 @@ use std::{
 };
 
 use anyhow::{anyhow, bail, Result};
+use async_fs::{File, OpenOptions};
+use async_lock::{Mutex as AsyncMutex, RwLock};
+use futures_lite::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use r2d2::{Pool, PooledConnection};
 use rusqlite::{params, vtab::array};
 use serde::{Deserialize, Serialize};
@@ -40,12 +43,6 @@ use shared::{
     encode::FileInfo,
     pack::{Header, Metadata, ReadError, HEADER_SIZE},
     tags,
-};
-use tokio::{
-    fs::{File, OpenOptions},
-    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
-    sync::{Mutex as AsyncMutex, RwLock},
-    task::spawn_blocking,
 };
 use uuid::Uuid;
 
@@ -68,6 +65,35 @@ pub struct MediaFile {
     pub popup_eligible: bool,
     pub explicit_only: bool,
     pub audio_role: Option<String>,
+}
+
+impl MediaFile {
+    /// Recomputes what follows from the file's tags (`popup_eligible`, `explicit_only`,
+    /// `audio_role`), after they've changed.
+    pub fn derive_from_tags(&mut self) {
+        let audio = matches!(&self.file_info, FileInfo::Audio { .. });
+        self.explicit_only = self
+            .tags
+            .iter()
+            .any(|tag| tag == shared::tags::EXPLICIT_ONLY_TAG);
+        self.popup_eligible = !audio
+            && !self.explicit_only
+            && !self
+                .tags
+                .iter()
+                .any(|tag| tag == shared::tags::NON_POPUP_TAG);
+        self.audio_role = audio.then(|| {
+            if self
+                .tags
+                .iter()
+                .any(|tag| tag == shared::tags::POPUP_AUDIO_TAG)
+            {
+                "popup".to_string()
+            } else {
+                "background".to_string()
+            }
+        });
+    }
 }
 
 /// Every table where a behaviour document references a tag. Merging a tag re-points each of them;
@@ -510,8 +536,13 @@ impl FileRangeStream {
     /// across ordinary save/rename, and the caller must bound positional reads to this length.
     pub async fn into_file_range(mut self) -> io::Result<(fs::File, u64, u64)> {
         let length = self.len();
-        let offset = self.file.stream_position().await?;
-        Ok((self.file.into_std().await, offset, length))
+        let offset = self.file.seek(io::SeekFrom::Current(0)).await?;
+        // A duplicate of the handle shares the file position and pins the same archive generation.
+        #[cfg(unix)]
+        let owned = std::os::fd::AsFd::as_fd(&self.file).try_clone_to_owned()?;
+        #[cfg(windows)]
+        let owned = std::os::windows::io::AsHandle::as_handle(&self.file).try_clone_to_owned()?;
+        Ok((fs::File::from(owned), offset, length))
     }
 
     pub fn len(&self) -> u64 {
@@ -608,7 +639,7 @@ impl MediaPack {
         let file = draft_file(&dir);
         let header = {
             let file = file.clone();
-            spawn_blocking(move || -> Result<Header> {
+            blocking::unblock(move || -> Result<Header> {
                 if !file.is_file() {
                     // A draft from a build before imports went into a pack of its own.
                     let mut header = Header::new();
@@ -619,7 +650,7 @@ impl MediaPack {
                 let mut opened = fs::OpenOptions::new().read(true).write(true).open(&file)?;
                 Ok(shared::pack::open_for_writing(&mut opened)?.header)
             })
-            .await??
+            .await?
         };
         // Committed only by a first save that stopped before moving the pack to its location.
         // What it committed isn't worth reading here: clearing waits for the next commit.
@@ -628,13 +659,13 @@ impl MediaPack {
         let db_pool = pool_for(&db_path, working_copy.clone())?;
         let pool = db_pool.clone();
         let committed_end = save::committed_end(&header);
-        let (metadata, tail) = spawn_blocking(move || -> Result<_> {
+        let (metadata, tail) = blocking::unblock(move || -> Result<_> {
             let conn = pool.get()?;
             conn.pragma_update(None, "journal_mode", "WAL")?;
             editor_db::initialize(&conn)?;
             Ok((Metadata::read(&conn)?, working_tail(&conn, committed_end)?))
         })
-        .await??;
+        .await?;
         let pack = Self::assemble(Assembled {
             path: None,
             file,
@@ -668,6 +699,7 @@ impl MediaPack {
         let header = Header::new();
 
         file.write_all(&header.to_buf()).await?;
+        file.flush().await?;
 
         let metadata = Metadata {
             name: name.to_string(),
@@ -722,13 +754,13 @@ impl MediaPack {
             seq: header.seq,
             generation: None,
         };
-        spawn_blocking(move || -> Result<_> {
+        blocking::unblock(move || -> Result<_> {
             let conn = pool.get()?;
             conn.pragma_update(None, "journal_mode", "WAL")?;
             editor_db::initialize_empty(&conn, &metadata_for_db)?;
             working_copy::record_base(&conn, id, pack_path.as_deref(), &base)
         })
-        .await??;
+        .await?;
 
         let pack = Self::assemble(Assembled {
             path,
@@ -791,18 +823,17 @@ impl MediaPack {
     /// `fresh`: the pack was just written ("Save as"), so a working copy at its path is from what
     /// was there before, and is dropped without a look.
     async fn open_internal(path: PathBuf, data_dir: &Path, fresh: bool) -> Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .await?;
+        let mut file = {
+            let path = path.clone();
+            blocking::unblock(move || fs::OpenOptions::new().read(true).write(true).open(&path))
+                .await?
+        };
 
         let lock_path = path.with_added_extension("lock");
         let lock = Lock::new(lock_path)?;
 
         // Under the lock, so this is the one writer: `open_for_writing` may repair a torn header.
-        let mut file = file.into_std().await;
-        let opened = spawn_blocking(move || shared::pack::open_for_writing(&mut file)).await??;
+        let opened = blocking::unblock(move || shared::pack::open_for_writing(&mut file)).await?;
         let repaired = opened.repaired;
         if repaired {
             tracing::warn!(
@@ -830,9 +861,9 @@ impl MediaPack {
         };
         let generation = match &db_data {
             Some(db_data) => {
-                tokio::fs::write(&runtime_path, db_data).await?;
+                async_fs::write(&runtime_path, db_data).await?;
                 let runtime = runtime_path.clone();
-                spawn_blocking(move || editor_db::runtime_generation(&runtime)).await??
+                blocking::unblock(move || editor_db::runtime_generation(&runtime)).await?
             }
             None => None,
         };
@@ -908,7 +939,7 @@ impl MediaPack {
         let runtime = has_archive_db.then_some(runtime_path.clone());
         let (id, pack_path) = (header.id, path.clone());
         let committed_end = save::committed_end(&header);
-        let (metadata, committed, tail, saved) = spawn_blocking(move || -> Result<_> {
+        let (metadata, committed, tail, saved) = blocking::unblock(move || -> Result<_> {
             // What the committed index references, for clearing garbage. Unknown when the index
             // was damaged, which keeps clearing off until the next commit.
             let committed = match &runtime {
@@ -939,7 +970,7 @@ impl MediaPack {
             let saved = !working_copy::Record::read(&conn)?.dirty;
             Ok((Metadata::read(&conn)?, committed, tail, saved))
         })
-        .await??;
+        .await?;
         drop(staging);
 
         let pack = Self::assemble(Assembled {
@@ -997,7 +1028,7 @@ impl MediaPack {
     /// earlier session left in the working copy.
     async fn sweep_staging(&self) -> Result<()> {
         let dir = self.dir.clone();
-        spawn_blocking(move || -> Result<()> {
+        blocking::unblock(move || -> Result<()> {
             for entry in fs::read_dir(&dir)? {
                 let entry = entry?;
                 if entry.file_type()?.is_dir()
@@ -1011,7 +1042,7 @@ impl MediaPack {
             }
             Ok(())
         })
-        .await?
+        .await
     }
 
     pub fn is_untitled(&self) -> bool {
@@ -1040,16 +1071,14 @@ impl MediaPack {
         // History goes with the editor (it's reset on the next open anyway), and so does the
         // deleted media only it kept: what that media held in the pack is garbage now.
         let pool = self.db_pool.clone();
-        let dropped = spawn_blocking(move || -> Result<()> {
+        let dropped = blocking::unblock(move || -> Result<()> {
             let mut connection = pool.get()?;
             let tx = connection.transaction()?;
             editor_db::drop_history(&tx)?;
             tx.commit()?;
             Ok(())
         })
-        .await
-        .map_err(anyhow::Error::from)
-        .and_then(|result| result);
+        .await;
         if let Err(error) = dropped {
             tracing::warn!("could not drop history on close: {error:#}");
         }
@@ -1119,11 +1148,11 @@ impl MediaPack {
         F: FnMut(PooledConnection<SqliteConnectionManager>) -> Result<T> + Send + 'static,
     {
         let pool = self.db_pool.clone();
-        spawn_blocking(move || {
+        blocking::unblock(move || {
             let conn = pool.get()?;
             f(conn)
         })
-        .await?
+        .await
     }
 
     pub fn metadata(&self) -> Metadata {

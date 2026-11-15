@@ -21,7 +21,7 @@ pub mod thumbnail;
 
 use std::sync::Arc;
 
-use tokio::sync::Mutex;
+use async_lock::Mutex;
 
 /// The open pack, if any. Shared by everything that reads or writes it; most holders take the
 /// lock only long enough to clone the `Arc`.

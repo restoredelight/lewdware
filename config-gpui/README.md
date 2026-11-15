@@ -23,7 +23,7 @@ cargo run -p lewdware-config
 | `src/single_instance.rs` | A second launch asks the running instance to show itself, then exits. |
 | `scripts/ui-check.sh` | Runs the app on a private headless display and drives it (see below). |
 
-The design tokens, UI fonts, components (`ui`) and tokio runtime (`runtime`) live in
+The design tokens, UI fonts, components (`ui`) and async runtime (`runtime`, smol) live in
 [`shared-gpui/`](../shared-gpui), shared with the pack editor's port.
 
 ## Status
@@ -88,12 +88,12 @@ Things that are knowingly wrong or missing, to fix before this replaces `config/
 ### Build
 
 - **Never enable zbus's `tokio` feature.** If anything in the same `cargo` invocation enables
-  it (directly, or through rfd's, ashpd's or ksni's `tokio` feature), Cargo switches zbus to
+  it (directly, or through ashpd's or ksni's `tokio` feature), Cargo switches zbus to
   tokio for the whole binary, and gpui's own portal and accessibility code then panics at
-  startup with "there is no reactor running". This crate uses rfd's `async-std` backend, and the
-  supervisor zbus's and ksni's async-io backends. Since the Tauri apps went, nothing in the
-  workspace enables it, so a workspace-wide `cargo build` is fine; check
-  `cargo tree --workspace -e features -i zbus` when adding a dependency that talks D-Bus.
+  startup with "there is no reactor running". rfd 0.18 handles portals without selecting a
+  zbus runtime; ashpd and ksni use async-io, and zbus 6 uses `default-rt`. Nothing in the
+  workspace enables it (and no crate depends on tokio at all any more), so a workspace-wide `cargo build` is fine; check
+  `cargo tree --workspace -e features -i zbus@6.3.0` when adding a dependency that talks D-Bus.
 - **Linux needs `libxkbcommon-x11` dev headers** (`libxkbcommon-x11-devel` on Fedora,
   `libxkbcommon-x11-dev` on Ubuntu).
 

@@ -169,7 +169,11 @@ pub(super) struct Cleared {
 /// Clears each of `ranges` in `file` and syncs. `punch`: punch holes where the filesystem can
 /// (always, outside tests). Stops at the first error, returning what it had cleared by then along
 /// with it.
-pub(super) fn clear_ranges(file: &File, ranges: &RangeSet, punch: bool) -> (Cleared, io::Result<()>) {
+pub(super) fn clear_ranges(
+    file: &File,
+    ranges: &RangeSet,
+    punch: bool,
+) -> (Cleared, io::Result<()>) {
     let (mut cleared, mut zeroed) = (Vec::new(), Vec::new());
     let mut sparse = false;
     let mut result = Ok(());
@@ -442,7 +446,7 @@ impl MediaPack {
         {
             let mut tail = self.tail.lock().await;
             let file = self.file.clone();
-            let cut = spawn_blocking(move || -> io::Result<()> {
+            let cut = blocking::unblock(move || -> io::Result<()> {
                 let file = fs::OpenOptions::new().write(true).open(&file)?;
                 if file.metadata()?.len() > end {
                     file.set_len(end)?;
@@ -450,9 +454,7 @@ impl MediaPack {
                 }
                 Ok(())
             })
-            .await
-            .map_err(io::Error::other)
-            .and_then(|result| result);
+            .await;
             match cut {
                 Ok(()) => *tail = end,
                 Err(error) => tracing::warn!("could not cut off discarded media: {error}"),
@@ -480,7 +482,7 @@ impl MediaPack {
         let pool = self.db_pool.clone();
         let started = Instant::now();
         let (newly_cleared, bytes, result) =
-            spawn_blocking(move || -> Result<(Cleared, u64, io::Result<()>)> {
+            blocking::unblock(move || -> Result<(Cleared, u64, io::Result<()>)> {
                 let working = match ignore_working {
                     true => RangeSet::default(),
                     false => working_media_ranges(&*pool.get()?)?,
@@ -494,7 +496,7 @@ impl MediaPack {
                 let (cleared, result) = clear_ranges(&file, &to_clear, punch);
                 Ok((cleared, bytes, result))
             })
-            .await??;
+            .await?;
         if !newly_cleared.ranges.is_empty() {
             let mut state = self.garbage.lock().unwrap();
             state.cleared = state.cleared.union(&newly_cleared.ranges);
@@ -530,7 +532,7 @@ impl MediaPack {
             return Ok(None);
         };
         let pool = self.db_pool.clone();
-        let working = spawn_blocking(move || working_media_ranges(&*pool.get()?)).await??;
+        let working = blocking::unblock(move || working_media_ranges(&*pool.get()?)).await?;
         let needed = committed.union(&working).union(index_ranges);
         Ok(save::reuse_offset(previous, &needed, length))
     }

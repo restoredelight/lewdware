@@ -12,8 +12,6 @@ use std::{
 };
 use uuid::Uuid;
 
-use tokio::{sync::mpsc::unbounded_channel, task::LocalSet};
-
 use crate::{
     audio::AudioPlayer,
     cues::CueEvents,
@@ -31,7 +29,7 @@ pub struct MediaManager {
 }
 
 struct MediaManagerInner {
-    tx: Option<std_mpsc::Sender<MediaRequest>>,
+    tx: Option<async_channel::Sender<MediaRequest>>,
     join_handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -111,9 +109,9 @@ impl MediaManager {
     }
 
     /// Enqueue a request and block the calling thread until a response arrives. Safe to call from
-    /// the Lua thread even though it's already driving its own Tokio runtime: this uses
-    /// `std::sync::mpsc`, not Tokio's channels, so there's no risk of the "blocking call from
-    /// within a runtime" panic that `Sender::blocking_send`/`Receiver::blocking_recv` would raise.
+    /// the Lua thread even though it's already driving its own executor: the reply comes back
+    /// over a plain `std::sync::mpsc` channel, and the request is queued on an unbounded channel
+    /// that never blocks, so the manager's thread is free to answer while this one waits.
     fn send<T>(
         &self,
         request_builder: impl FnOnce(std_mpsc::Sender<T>) -> MediaRequest,
@@ -125,7 +123,7 @@ impl MediaManager {
             .tx
             .as_ref()
             .expect("media manager sender exists while the manager is alive")
-            .send(request_builder(tx))
+            .try_send(request_builder(tx))
             .is_err()
         {
             return Err(MediaError::Internal(
@@ -144,7 +142,7 @@ impl MediaManager {
             .tx
             .as_ref()
             .expect("media manager sender exists while the manager is alive")
-            .send(request)
+            .try_send(request)
             .map_err(|_| MediaError::Internal("The media manager receiver was dropped"))
     }
 
@@ -232,49 +230,34 @@ fn spawn_media_manager_thread<T: EventPoster>(
     pack_path: &Path,
     event_poster: T,
 ) -> anyhow::Result<(
-    std_mpsc::Sender<MediaRequest>,
+    async_channel::Sender<MediaRequest>,
     Metadata,
     Uuid,
     thread::JoinHandle<()>,
 )> {
-    let (req_tx, req_rx) = std_mpsc::channel();
+    let (req_tx, req_rx) = async_channel::unbounded();
 
     let file = MediaPack::open(pack_path)?;
     let metadata = file.metadata().clone();
     let pack_id = file.header().id;
 
     let handle = thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("Failed to build tokio runtime");
+        // The synchronous query path replies over `std::sync::mpsc`, so it can block the Lua
+        // thread (which is busy driving its own executor) without involving this one's: the
+        // requests arrive on an unbounded async channel, so senders on any thread never block.
+        let executor = crate::exec::enter();
 
-        // The synchronous query path uses `std::sync::mpsc`, so it can block the Lua thread (which
-        // is busy driving its own Tokio runtime) without risking the "blocking call from within a
-        // runtime" panic that `Sender::blocking_send` guards against. That means `req_rx` can't be
-        // awaited directly by the async loop below, so this thread bridges it into a Tokio channel
-        // first. This bridge thread has no Tokio runtime of its own entered, so `blocking_send` is
-        // safe here.
-        let (async_tx, mut async_rx) = unbounded_channel();
-        thread::spawn(move || {
-            while let Ok(request) = req_rx.recv() {
-                if async_tx.send(request).is_err() {
-                    break;
-                }
-            }
-        });
-
-        let local = LocalSet::new();
-        local.spawn_local(async move {
+        crate::exec::run(async move {
             let manager = Rc::new(file);
 
-            while let Some(request) = async_rx.recv().await {
+            while let Ok(request) = req_rx.recv().await {
                 let manager = manager.clone();
                 let event_poster = event_poster.clone();
 
-                tokio::task::spawn_local(async move {
+                crate::exec::spawn_local(async move {
                     handle_request(manager, request, event_poster).await;
-                });
+                })
+                .detach();
             }
 
             // Dropping `manager` here (rather than leaving it to fall out of scope with the
@@ -283,7 +266,9 @@ fn spawn_media_manager_thread<T: EventPoster>(
             drop(manager);
         });
 
-        rt.block_on(local);
+        // Cancels any request still in flight, dropping its reference to the pack.
+        crate::exec::leave();
+        drop(executor);
     });
 
     Ok((req_tx, metadata, pack_id, handle))

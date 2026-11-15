@@ -42,9 +42,8 @@ async fn session_with(files: &[(&str, &str)]) -> (tempfile::TempDir, Session, Ve
             .unwrap();
         ids.push(id);
     }
-    let session = tokio::task::spawn_blocking(move || Session::open(pack))
+    let session = blocking::unblock(move || Session::open(pack))
         .await
-        .unwrap()
         .unwrap();
     (dir, session, ids)
 }
@@ -87,146 +86,161 @@ fn file(id: u64, kind: &str, name: &str, size: u64, tags: &[&str]) -> MediaFile 
 
 // ── Edits through the session ───────────────────────────────────────────────────────────────
 
-#[tokio::test(flavor = "multi_thread")]
-async fn removing_files_is_one_undoable_edit() {
-    let (_dir, mut session, ids) = session_with(&[
-        ("image", "a.webp"),
-        ("image", "b.webp"),
-        ("image", "c.webp"),
-    ])
-    .await;
+#[test]
+fn removing_files_is_one_undoable_edit() {
+    smol::block_on(async {
+        let (_dir, mut session, ids) = session_with(&[
+            ("image", "a.webp"),
+            ("image", "b.webp"),
+            ("image", "c.webp"),
+        ])
+        .await;
 
-    let applied = session.remove_files(&ids[..2]).unwrap();
-    assert!(applied.changes.scopes.contains(Scope::Media));
-    let mut removed = applied.changes.media.removed.clone();
-    removed.sort();
-    assert_eq!(removed, ids[..2].to_vec());
-    assert_eq!(session.media().len(), 1);
-    assert_eq!(
-        applied.history.undo_label.as_deref(),
-        Some("Remove 2 media items")
-    );
+        let applied = session.remove_files(&ids[..2]).unwrap();
+        assert!(applied.changes.scopes.contains(Scope::Media));
+        let mut removed = applied.changes.media.removed.clone();
+        removed.sort();
+        assert_eq!(removed, ids[..2].to_vec());
+        assert_eq!(session.media().len(), 1);
+        assert_eq!(
+            applied.history.undo_label.as_deref(),
+            Some("Remove 2 media items")
+        );
 
-    let undone = session.undo().unwrap();
-    let mut added = undone.changes.media.added.clone();
-    added.sort();
-    assert_eq!(added, ids[..2].to_vec());
-    assert_eq!(session.media().len(), 3);
+        let undone = session.undo().unwrap();
+        let mut added = undone.changes.media.added.clone();
+        added.sort();
+        assert_eq!(added, ids[..2].to_vec());
+        assert_eq!(session.media().len(), 3);
+    })
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn removing_the_wallpaper_empties_its_slot_and_undo_restores_both() {
-    let (_dir, mut session, ids) = session_with(&[("image", "wall.webp")]).await;
-    let id = ids[0];
-    session
-        .edit(BehaviourAction::new(
-            "Set wallpaper",
-            move |tx: &Transaction<'_>| {
-                behaviour_editor::set_media_slot(tx, &MediaSlot::Wallpaper, Some(id))
-            },
-        ))
-        .unwrap();
-    assert_eq!(session.media_usage(id).unwrap().len(), 1);
-    assert_eq!(session.media_usage(id).unwrap()[0].label, "Wallpaper");
+#[test]
+fn removing_the_wallpaper_empties_its_slot_and_undo_restores_both() {
+    smol::block_on(async {
+        let (_dir, mut session, ids) = session_with(&[("image", "wall.webp")]).await;
+        let id = ids[0];
+        session
+            .edit(BehaviourAction::new(
+                "Set wallpaper",
+                move |tx: &Transaction<'_>| {
+                    behaviour_editor::set_media_slot(tx, &MediaSlot::Wallpaper, Some(id))
+                },
+            ))
+            .unwrap();
+        assert_eq!(session.media_usage(id).unwrap().len(), 1);
+        assert_eq!(session.media_usage(id).unwrap()[0].label, "Wallpaper");
 
-    let applied = session.remove_files(&[id]).unwrap();
-    assert!(applied.changes.scopes.contains(Scope::Slots));
-    assert!(session.media_usage(id).unwrap().is_empty());
+        let applied = session.remove_files(&[id]).unwrap();
+        assert!(applied.changes.scopes.contains(Scope::Slots));
+        assert!(session.media_usage(id).unwrap().is_empty());
 
-    session.undo().unwrap();
-    assert!(session.media().get(id).is_some());
-    assert_eq!(session.media_usage(id).unwrap().len(), 1);
+        session.undo().unwrap();
+        assert!(session.media().get(id).is_some());
+        assert_eq!(session.media_usage(id).unwrap().len(), 1);
+    })
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn renaming_a_file_refuses_a_taken_name() {
-    let (_dir, mut session, ids) = session_with(&[("image", "a.webp"), ("image", "b.webp")]).await;
+#[test]
+fn renaming_a_file_refuses_a_taken_name() {
+    smol::block_on(async {
+        let (_dir, mut session, ids) =
+            session_with(&[("image", "a.webp"), ("image", "b.webp")]).await;
 
-    let applied = session.rename_file(ids[0], "  first.webp ").unwrap();
-    assert_eq!(applied.changes.media.updated, vec![ids[0]]);
-    assert_eq!(session.media().get(ids[0]).unwrap().file_name, "first.webp");
+        let applied = session.rename_file(ids[0], "  first.webp ").unwrap();
+        assert_eq!(applied.changes.media.updated, vec![ids[0]]);
+        assert_eq!(session.media().get(ids[0]).unwrap().file_name, "first.webp");
 
-    let error = session.rename_file(ids[1], "first.webp").unwrap_err();
-    assert!(error.to_string().contains("already exists"), "{error}");
-    assert_eq!(session.media().get(ids[1]).unwrap().file_name, "b.webp");
-    assert!(session.rename_file(ids[1], "   ").is_err());
+        let error = session.rename_file(ids[1], "first.webp").unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error}");
+        assert_eq!(session.media().get(ids[1]).unwrap().file_name, "b.webp");
+        assert!(session.rename_file(ids[1], "   ").is_err());
 
-    session.undo().unwrap();
-    assert_eq!(session.media().get(ids[0]).unwrap().file_name, "a.webp");
+        session.undo().unwrap();
+        assert_eq!(session.media().get(ids[0]).unwrap().file_name, "a.webp");
+    })
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn audio_roles_move_between_background_and_popup() {
-    let (_dir, mut session, ids) =
-        session_with(&[("audio", "a.ogg"), ("audio", "b.ogg"), ("image", "c.webp")]).await;
-    let role = |session: &Session, id| session.media().get(id).unwrap().audio_role.clone();
-    assert_eq!(role(&session, ids[0]).as_deref(), Some("background"));
+#[test]
+fn audio_roles_move_between_background_and_popup() {
+    smol::block_on(async {
+        let (_dir, mut session, ids) =
+            session_with(&[("audio", "a.ogg"), ("audio", "b.ogg"), ("image", "c.webp")]).await;
+        let role = |session: &Session, id| session.media().get(id).unwrap().audio_role.clone();
+        assert_eq!(role(&session, ids[0]).as_deref(), Some("background"));
 
-    let applied = session.set_popup_audio(&ids[..2], true).unwrap();
-    assert_eq!(applied.changes.media.updated.len(), 2);
-    assert_eq!(role(&session, ids[0]).as_deref(), Some("popup"));
-    assert!(is_popup_audio(session.media().get(ids[1]).unwrap()));
+        let applied = session.set_popup_audio(&ids[..2], true).unwrap();
+        assert_eq!(applied.changes.media.updated.len(), 2);
+        assert_eq!(role(&session, ids[0]).as_deref(), Some("popup"));
+        assert!(is_popup_audio(session.media().get(ids[1]).unwrap()));
 
-    // Not audio: refused, and nothing changed.
-    assert!(session.set_popup_audio(&[ids[0], ids[2]], false).is_err());
-    assert_eq!(role(&session, ids[0]).as_deref(), Some("popup"));
+        // Not audio: refused, and nothing changed.
+        assert!(session.set_popup_audio(&[ids[0], ids[2]], false).is_err());
+        assert_eq!(role(&session, ids[0]).as_deref(), Some("popup"));
 
-    session.set_popup_audio(&[ids[0]], false).unwrap();
-    assert_eq!(role(&session, ids[0]).as_deref(), Some("background"));
+        session.set_popup_audio(&[ids[0]], false).unwrap();
+        assert_eq!(role(&session, ids[0]).as_deref(), Some("background"));
+    })
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn audio_volume_is_an_attribute_and_full_means_no_opinion() {
-    let (_dir, mut session, ids) = session_with(&[("audio", "a.ogg")]).await;
-    let applied = session
-        .set_audio_volume(&ids, Some(0.5), "Set volume")
-        .unwrap();
-    assert!(applied.changes.scopes.contains(Scope::Attributes));
-    assert_eq!(session.audio_volume(ids[0]).unwrap(), Some(0.5));
+#[test]
+fn audio_volume_is_an_attribute_and_full_means_no_opinion() {
+    smol::block_on(async {
+        let (_dir, mut session, ids) = session_with(&[("audio", "a.ogg")]).await;
+        let applied = session
+            .set_audio_volume(&ids, Some(0.5), "Set volume")
+            .unwrap();
+        assert!(applied.changes.scopes.contains(Scope::Attributes));
+        assert_eq!(session.audio_volume(ids[0]).unwrap(), Some(0.5));
 
-    session
-        .set_audio_volume(&ids, Some(1.0), "Set volume")
-        .unwrap();
-    assert_eq!(session.audio_volume(ids[0]).unwrap(), None);
-    session.undo().unwrap();
-    assert_eq!(session.audio_volume(ids[0]).unwrap(), Some(0.5));
+        session
+            .set_audio_volume(&ids, Some(1.0), "Set volume")
+            .unwrap();
+        assert_eq!(session.audio_volume(ids[0]).unwrap(), None);
+        session.undo().unwrap();
+        assert_eq!(session.audio_volume(ids[0]).unwrap(), Some(0.5));
+    })
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn tag_and_artist_rows_count_visible_files_and_hide_managed_tags() {
-    let (_dir, mut session, ids) =
-        session_with(&[("image", "a.webp"), ("image", "b.webp"), ("audio", "c.ogg")]).await;
-    session.add_tag_to_files(&ids, "red").unwrap();
-    session.add_artist_to_files(&ids[..2], "Someone").unwrap();
-    session.set_popup_audio(&[ids[2]], true).unwrap();
-    session.remove_files(&[ids[0]]).unwrap();
+#[test]
+fn tag_and_artist_rows_count_visible_files_and_hide_managed_tags() {
+    smol::block_on(async {
+        let (_dir, mut session, ids) =
+            session_with(&[("image", "a.webp"), ("image", "b.webp"), ("audio", "c.ogg")]).await;
+        session.add_tag_to_files(&ids, "red").unwrap();
+        session.add_artist_to_files(&ids[..2], "Someone").unwrap();
+        session.set_popup_audio(&[ids[2]], true).unwrap();
+        session.remove_files(&[ids[0]]).unwrap();
 
-    let tags = session.tag_rows().unwrap();
-    assert_eq!(tags.len(), 1, "managed tags are hidden: {tags:?}");
-    assert_eq!(tags[0].name, "red");
-    assert_eq!(tags[0].media_count, 2);
+        let tags = session.tag_rows().unwrap();
+        assert_eq!(tags.len(), 1, "managed tags are hidden: {tags:?}");
+        assert_eq!(tags[0].name, "red");
+        assert_eq!(tags[0].media_count, 2);
 
-    let artists = session.artist_rows().unwrap();
-    assert_eq!(artists.len(), 1);
-    assert_eq!(artists[0].media_count, 1);
+        let artists = session.artist_rows().unwrap();
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists[0].media_count, 1);
 
-    let counts = label_counts(session.media(), LabelKind::Tags);
-    assert_eq!(
-        counts["red"],
-        TabCounts {
-            popups: 1,
-            audio: 1,
-            all: 2
-        }
-    );
-    assert_eq!(label_names(session.media(), LabelKind::Tags), vec!["red"]);
+        let counts = label_counts(session.media(), LabelKind::Tags);
+        assert_eq!(
+            counts["red"],
+            TabCounts {
+                popups: 1,
+                audio: 1,
+                all: 2
+            }
+        );
+        assert_eq!(label_names(session.media(), LabelKind::Tags), vec!["red"]);
+    })
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn thumbnails_are_read_for_the_files_that_have_them() {
-    let (_dir, session, ids) = session_with(&[("image", "a.webp"), ("audio", "b.ogg")]).await;
-    let thumbnails = read_thumbnails(session.pack(), &ids);
-    assert_eq!(thumbnails, vec![(ids[0], vec![0xa0; 4])]);
+#[test]
+fn thumbnails_are_read_for_the_files_that_have_them() {
+    smol::block_on(async {
+        let (_dir, session, ids) = session_with(&[("image", "a.webp"), ("audio", "b.ogg")]).await;
+        let thumbnails = read_thumbnails(session.pack(), &ids);
+        assert_eq!(thumbnails, vec![(ids[0], vec![0xa0; 4])]);
+    })
 }
 
 // ── Filters and sorting ─────────────────────────────────────────────────────────────────────
@@ -427,81 +441,84 @@ fn label_summaries_split_shared_from_partial() {
     assert_eq!(label_edit_count(&files, LabelKind::Tags, "red", false), 2);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn popup_attributes_store_only_opinions() {
-    use shared::behaviour::{MonitorPreference, SpawnRegion};
-    let (_dir, mut session, ids) = session_with(&[("image", "a.webp"), ("video", "b.webm")]).await;
-    let attributes = |session: &Session, id: u64| {
+#[test]
+fn popup_attributes_store_only_opinions() {
+    smol::block_on(async {
+        use shared::behaviour::{MonitorPreference, SpawnRegion};
+        let (_dir, mut session, ids) =
+            session_with(&[("image", "a.webp"), ("video", "b.webm")]).await;
+        let attributes = |session: &Session, id: u64| {
+            session
+                .popup_attributes(&[id])
+                .unwrap()
+                .into_iter()
+                .next()
+                .map(|(_, attributes)| attributes)
+                .unwrap_or_default()
+        };
+
+        let applied = session.set_popup_scale(&ids, Some(1.5), "Size").unwrap();
+        assert!(applied.changes.scopes.contains(Scope::Attributes));
         session
-            .popup_attributes(&[id])
-            .unwrap()
-            .into_iter()
-            .next()
-            .map(|(_, attributes)| attributes)
-            .unwrap_or_default()
-    };
+            .set_popup_weight(&ids[..1], Some(2.0), "Weight")
+            .unwrap();
+        let left = SpawnRegion {
+            x: 0.0,
+            y: 0.0,
+            width: 0.5,
+            height: 1.0,
+        };
+        session
+            .set_popup_region(&ids, Some(left), "Region")
+            .unwrap();
+        session
+            .set_popup_monitor(&ids, Some(MonitorPreference::Primary), "Monitor")
+            .unwrap();
+        session
+            .set_popup_caption(&ids[..1], Some("  hi  "), "Caption")
+            .unwrap();
+        session
+            .set_popup_video_loop(&ids[1..], false, "Loop")
+            .unwrap();
+        session
+            .set_popup_video_volume(&ids[1..], Some(0.5), "Volume")
+            .unwrap();
 
-    let applied = session.set_popup_scale(&ids, Some(1.5), "Size").unwrap();
-    assert!(applied.changes.scopes.contains(Scope::Attributes));
-    session
-        .set_popup_weight(&ids[..1], Some(2.0), "Weight")
-        .unwrap();
-    let left = SpawnRegion {
-        x: 0.0,
-        y: 0.0,
-        width: 0.5,
-        height: 1.0,
-    };
-    session
-        .set_popup_region(&ids, Some(left), "Region")
-        .unwrap();
-    session
-        .set_popup_monitor(&ids, Some(MonitorPreference::Primary), "Monitor")
-        .unwrap();
-    session
-        .set_popup_caption(&ids[..1], Some("  hi  "), "Caption")
-        .unwrap();
-    session
-        .set_popup_video_loop(&ids[1..], false, "Loop")
-        .unwrap();
-    session
-        .set_popup_video_volume(&ids[1..], Some(0.5), "Volume")
-        .unwrap();
+        let a = attributes(&session, ids[0]);
+        assert_eq!(a.scale, Some(1.5));
+        assert_eq!(a.weight, Some(2.0));
+        assert_eq!(a.region, Some(left));
+        assert_eq!(a.monitor, Some(MonitorPreference::Primary));
+        assert_eq!(a.caption.as_deref(), Some("hi"));
+        let b = attributes(&session, ids[1]);
+        assert_eq!(b.video_loop, Some(false));
+        assert_eq!(b.video_volume, Some(0.5));
+        assert_eq!(b.weight, None);
 
-    let a = attributes(&session, ids[0]);
-    assert_eq!(a.scale, Some(1.5));
-    assert_eq!(a.weight, Some(2.0));
-    assert_eq!(a.region, Some(left));
-    assert_eq!(a.monitor, Some(MonitorPreference::Primary));
-    assert_eq!(a.caption.as_deref(), Some("hi"));
-    let b = attributes(&session, ids[1]);
-    assert_eq!(b.video_loop, Some(false));
-    assert_eq!(b.video_volume, Some(0.5));
-    assert_eq!(b.weight, None);
+        // Defaults are "no opinion", stored as nothing.
+        session.set_popup_scale(&ids, Some(1.0), "Size").unwrap();
+        session
+            .set_popup_region(&ids, Some(SpawnRegion::FULL), "Region")
+            .unwrap();
+        session
+            .set_popup_monitor(&ids, Some(MonitorPreference::Any), "Monitor")
+            .unwrap();
+        session
+            .set_popup_caption(&ids, Some(" "), "Caption")
+            .unwrap();
+        session.set_popup_video_loop(&ids, true, "Loop").unwrap();
+        session
+            .set_popup_video_volume(&ids, Some(1.0), "Volume")
+            .unwrap();
+        let a = attributes(&session, ids[0]);
+        assert_eq!(
+            (a.scale, a.region, a.monitor, a.caption),
+            (None, None, None, None)
+        );
+        let b = attributes(&session, ids[1]);
+        assert_eq!((b.video_loop, b.video_volume), (None, None));
 
-    // Defaults are "no opinion", stored as nothing.
-    session.set_popup_scale(&ids, Some(1.0), "Size").unwrap();
-    session
-        .set_popup_region(&ids, Some(SpawnRegion::FULL), "Region")
-        .unwrap();
-    session
-        .set_popup_monitor(&ids, Some(MonitorPreference::Any), "Monitor")
-        .unwrap();
-    session
-        .set_popup_caption(&ids, Some(" "), "Caption")
-        .unwrap();
-    session.set_popup_video_loop(&ids, true, "Loop").unwrap();
-    session
-        .set_popup_video_volume(&ids, Some(1.0), "Volume")
-        .unwrap();
-    let a = attributes(&session, ids[0]);
-    assert_eq!(
-        (a.scale, a.region, a.monitor, a.caption),
-        (None, None, None, None)
-    );
-    let b = attributes(&session, ids[1]);
-    assert_eq!((b.video_loop, b.video_volume), (None, None));
-
-    session.undo().unwrap();
-    assert_eq!(attributes(&session, ids[1]).video_volume, Some(0.5));
+        session.undo().unwrap();
+        assert_eq!(attributes(&session, ids[1]).video_volume, Some(0.5));
+    })
 }

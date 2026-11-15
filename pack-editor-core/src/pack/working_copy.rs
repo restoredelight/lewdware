@@ -328,8 +328,7 @@ pub(super) fn settle_pending(
 ) -> Result<()> {
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     // A commit always has a generation; one that doesn't is a pack never saved.
-    let landed =
-        on_disk.generation.is_some() && record.pending.as_ref() == Some(on_disk);
+    let landed = on_disk.generation.is_some() && record.pending.as_ref() == Some(on_disk);
     if landed {
         let stashed: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM compaction_offsets)",

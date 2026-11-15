@@ -209,22 +209,6 @@ pub fn save_config(config: &AppConfig) -> Result<()> {
     Ok(())
 }
 
-pub async fn save_config_async(config: AppConfig) -> Result<()> {
-    let path = config_path()?;
-    let temp_config_path = path.with_added_extension("tmp");
-
-    tracing::info!("{}", temp_config_path.display());
-
-    tokio::fs::write(
-        &temp_config_path,
-        tokio::task::spawn_blocking(move || serde_json::to_string(&config)).await??,
-    )
-    .await?;
-    tokio::fs::rename(temp_config_path, path).await?;
-
-    Ok(())
-}
-
 fn config_path() -> Result<PathBuf> {
     let mut config_path = dirs::config_dir()
         .ok_or_else(|| anyhow!("Could not find a valid config dir for this OS"))?;

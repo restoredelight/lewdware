@@ -16,8 +16,11 @@ struct Fixture {
     info: FileInfo,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    smol::block_on(run())
+}
+
+async fn run() -> Result<()> {
     let manifest = std::env::args()
         .nth(1)
         .expect("seed_previews MANIFEST.json [PACK.lwpack]");

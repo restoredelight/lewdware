@@ -7,12 +7,14 @@ use std::{
 };
 
 use anyhow::{anyhow, bail, Context};
+use async_lock::RwLock;
 use converter::{convert, ConversionOutput, ConvertedMedia, ZipSource};
+use futures::channel::oneshot;
 use futures::{stream, StreamExt};
 use shared::behaviour::MediaSlot;
 use shared::encode::{encode_file_cancellable, hash_file, HardwareEncoder};
+use shared::sync::watch;
 use tempfile::TempDir;
-use tokio::sync::{oneshot, watch, RwLock};
 use uuid::Uuid;
 
 use crate::encode::{wait_cancelled, DiscardOnDrop, UploadErrorPayload};
@@ -82,13 +84,13 @@ pub async fn run_import(
     // See encode::process_files: lifecycle operations drain this whole batch, not just one
     // file's final commit, before replacing or deleting the pack working directory.
     let _batch_guard = upload_lock.read().await;
-    let (dir, pack_id) = {
-        let lock = pack_state.lock().await;
-        match lock.as_ref() {
-            Some(pack) => (pack.dir().to_path_buf(), pack.id()),
-            None => return,
-        }
+    // Held to the end: the staging folder is in its folder, which a draft's first save deletes
+    // when the draft is dropped, while the import carries on into the saved pack (whichever pack
+    // `pack_state` holds when a file is ready; see `Imports::hold`).
+    let Some(origin) = pack_state.lock().await.clone() else {
+        return;
     };
+    let dir = origin.dir().to_path_buf();
     let staging = match tempfile::Builder::new()
         .prefix("pack-editor-import-")
         .tempdir_in(&dir)
@@ -122,7 +124,7 @@ pub async fn run_import(
         async move {
             let source_path = item.source_path.clone();
             let suggested_name = item.suggested_name.clone();
-            match import_one_media(&pack_state, pack_id, source, item, &staging, encoder).await {
+            match import_one_media(&pack_state, source, item, &staging, encoder).await {
                 Ok(Some(media_file)) => {
                     let slots = pending
                         .lock()
@@ -133,7 +135,7 @@ pub async fn run_import(
                     events(ImportEvent::Added(media_file.clone()));
 
                     if !slots.is_empty() {
-                        match fill_slots_for(&pack_state, pack_id, slots, media_file.id).await {
+                        match fill_slots_for(&pack_state, slots, media_file.id).await {
                             Ok(filled) if !filled.is_empty() => {
                                 events(ImportEvent::SlotsFilled(filled));
                             }
@@ -161,14 +163,20 @@ pub async fn run_import(
             events(ImportEvent::FileDone);
         }
     });
-    tokio::pin!(process_all);
+    let mut process_all = Box::pin(process_all);
 
-    tokio::select! {
-        _ = &mut process_all => {}
-        _ = wait_cancelled(&mut cancel) => {}
-    }
+    futures_lite::future::or(
+        async {
+            (&mut process_all).await;
+        },
+        wait_cancelled(&mut cancel),
+    )
+    .await;
+    drop(process_all);
 
     events(ImportEvent::Done);
+    drop(staging);
+    drop(origin);
 }
 
 fn group_media_references(references: Vec<(MediaSlot, String)>) -> HashMap<String, Vec<MediaSlot>> {
@@ -182,12 +190,11 @@ fn group_media_references(references: Vec<(MediaSlot, String)>) -> HashMap<Strin
 /// Resolves media slots (wallpaper, splash, etc) waiting for an imported file.
 async fn fill_slots_for(
     pack_state: &crate::PackState,
-    pack_id: Uuid,
     slots: Vec<MediaSlot>,
     media_id: u64,
 ) -> anyhow::Result<Vec<FilledSlot>> {
     let lock = pack_state.lock().await;
-    let Some(pack) = lock.as_ref().filter(|pack| pack.id() == pack_id) else {
+    let Some(pack) = lock.as_ref() else {
         return Ok(Vec::new());
     };
 
@@ -206,7 +213,6 @@ async fn fill_slots_for(
 #[allow(clippy::too_many_arguments)]
 async fn import_one_media(
     pack_state: &crate::PackState,
-    pack_id: Uuid,
     source: Arc<ZipSource>,
     media: ConvertedMedia,
     staging: &Arc<TempDir>,
@@ -215,13 +221,11 @@ async fn import_one_media(
     let extract_path = staging.path().join(format!("source-{}", Uuid::new_v4()));
     let extract_dest = extract_path.clone();
     let extract_source_path = media.source_path.clone();
-    let extract = tokio::task::spawn_blocking(move || {
-        source.extract_file(&extract_source_path, &extract_dest)
-    });
+    let extract =
+        blocking::unblock(move || source.extract_file(&extract_source_path, &extract_dest));
     DiscardOnDrop::new(extract, extract_path.clone(), staging.clone())
         .finish()
         .await
-        .map_err(|e| ImportErrorKind::Other(e.into()))?
         .map_err(ImportErrorKind::ExtractError)?;
 
     // Hash the extracted source, not the encoded output: hashes are purely a dedup key, and
@@ -231,9 +235,8 @@ async fn import_one_media(
     // additionally means a known duplicate can skip the extract's own encode+hash-of-output
     // work entirely instead of paying for it and then discarding the result.
     let hash_path = extract_path.clone();
-    let hash = tokio::task::spawn_blocking(move || hash_file(&hash_path))
+    let hash = blocking::unblock(move || hash_file(&hash_path))
         .await
-        .map_err(|e| ImportErrorKind::Other(e.into()))?
         .map_err(ImportErrorKind::HashError)?;
 
     // Duplicates are always rejected (add_file_to_import enforces this with a DB-level
@@ -257,10 +260,7 @@ async fn import_one_media(
     // for_each_concurrent(available_parallelism()) is the only limit on how many `encode_file`
     // calls run at once, which -- combined with avifenc's own default of using every core per
     // invocation -- oversubscribes far worse than the upload path's tighter semaphore does.
-    let _permit = crate::encode::encode_semaphore()
-        .acquire()
-        .await
-        .map_err(|e| ImportErrorKind::Other(anyhow!("{e}")))?;
+    let _permit = crate::encode::encode_semaphore().acquire().await;
 
     let output_path = staging.path().join(Uuid::new_v4().to_string());
     let encode_input = extract_path.clone();
@@ -270,7 +270,7 @@ async fn import_one_media(
     rayon::spawn(move || {
         // Cancelling drops `rx` (DiscardOnDrop), which stops the encode's worker.
         let result =
-            encode_file_cancellable(&encode_input, &encode_output, encoder, &|| tx.is_closed());
+            encode_file_cancellable(&encode_input, &encode_output, encoder, &|| tx.is_canceled());
         let _ = std::fs::remove_file(&encode_input);
         let _ = tx.send(result);
     });
@@ -285,10 +285,9 @@ async fn import_one_media(
         None => return Err(ImportErrorKind::Unrecognized),
     };
 
-    let mut lock = pack_state.lock().await;
+    let lock = pack_state.lock().await;
     let pack = lock
-        .as_mut()
-        .filter(|pack| pack.id() == pack_id)
+        .as_ref()
         .ok_or_else(|| ImportErrorKind::Other(anyhow!("The pack was closed while encoding")))?;
     let added = pack
         .add_file_to_import(encoded, Path::new(&media.suggested_name), hash, None)
@@ -307,6 +306,9 @@ async fn import_one_media(
             .await
             .map_err(ImportErrorKind::PackError)?;
         media_file.tags = media.tags;
+        // The converter's markers (scenery, explicit-only) change what the file is: without
+        // this, the wallpaper and splash showed among the popups until the pack was reopened.
+        media_file.derive_from_tags();
     }
 
     Ok(Some(media_file))
@@ -324,7 +326,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let file = std::fs::File::create(dir.path().join("pack.zip")).expect("create zip");
         let mut archive = zip::ZipWriter::new(file);
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
         for &(name, contents) in files {
             archive.start_file(name, options).expect("start zip file");
             archive
@@ -435,7 +437,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let file = std::fs::File::create(dir.path().join("pack.zip")).expect("create zip");
         let mut archive = zip::ZipWriter::new(file);
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
         archive
             .add_directory("img/", options)
             .expect("add img directory");

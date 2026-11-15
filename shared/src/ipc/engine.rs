@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use interprocess::local_socket::Name;
 use serde::{Deserialize, Serialize};
 
-use super::{RecvHalf, SendHalf, Stream, prelude::*, socket_name, write_line};
+use super::{RecvHalf, SendHalf, Stream, socket_name, write_line};
 use crate::logging::LogRecord;
 
 /// Reserved process status for a mode deliberately ending via the Lua exit API.
@@ -62,12 +62,12 @@ pub struct EngineLink {
 /// supervisor is always the one listening.
 pub async fn connect_engine_link(token: &str) -> Result<EngineLink> {
     let name = engine_link_socket_name()?;
-    let conn = Stream::connect(name)
+    let mut conn = Stream::connect(name)
         .await
         .context("could not connect to the supervisor's engine link")?;
 
     write_line(
-        &conn,
+        &mut conn.send,
         &serde_json::to_string(&EngineToSupervisor::Hello {
             token: token.to_string(),
         })?,

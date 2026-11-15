@@ -14,7 +14,7 @@ clap = { version = "4.6.1", features = ["derive"] }
 egui = { version = "0.34.2", features = ["serde"] }
 egui-wgpu = "0.34.2"
 egui-winit = "0.34.2"
-ffmpeg-next = "9.0.0"
+ffmpeg-next = "9.1.0"
 image = { version = "0.25.6", default-features = false, features = ["avif-native", "png", "ico"] }
 fast_image_resize = { version = "6.1.0", features = ["image"] }
 wgpu = { version = "29.0.3", features = ["static-dxc"] }
@@ -33,7 +33,7 @@ rand = "0.10.0"
 #
 # Swap back to a version requirement once this lands in a release (0.23?).
 rodio = { git = "https://github.com/RustAudio/rodio.git", rev = "c5f1e94290922fe4ee963ce6f85754ea6ba36243" }
-rusqlite = { version = "0.40.1", features = ["bundled", "fallible_uint", "serialize"] }
+rusqlite = { version = "0.42.0", features = ["bundled", "fallible_uint", "serialize"] }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.143"
 softbuffer = "0.4.6"
@@ -42,13 +42,16 @@ webbrowser = { version = "1.0.5", features = ["hardened"] }
 winit = "0.30.12"
 libc = "0.2"
 ab_glyph = "0.2.32"
-dirs = "6.0.0"
+dirs = "7"
 indexmap = "2.13.0"
 walkdir = "2.5.0"
-tokio = { version = "1.48.0", features = ["full"] }
 tracing = "0.1"
+smol = "2"
+futures-lite = "2"
+futures-util = "0.3"
+async-channel = "2"
 pollster = "1.0.1"
-mlua = { version = "0.12.0", features = ["lua55", "vendored", "anyhow", "serde", "userdata-wrappers"] }
+mlua = { version = "0.12.2", features = ["lua55", "vendored", "anyhow", "serde", "userdata-wrappers"] }
 egui_software_backend = { git = "https://github.com/DGriffin91/egui_software_backend.git", features = ["rayon"] }
 bytemuck = { version = "1.24.0", features = ["derive"] }
 r2d2 = "0.8.10"
@@ -76,5 +79,4 @@ windows = { version = "0.62", features = ["Win32_Graphics_Direct3D12", "Win32_Gr
 static-ffmpeg = ["ffmpeg-next/static"]
 
 [dev-dependencies]
-zstd = "0.13.3"
-tokio = { version = "1.48.0", features = ["test-util"] }
+zstd = "0.14.4"

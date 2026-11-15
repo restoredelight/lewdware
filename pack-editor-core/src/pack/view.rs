@@ -8,14 +8,11 @@ use std::io::{self, SeekFrom};
 
 use crate::pack::SqliteConnectionManager;
 use anyhow::Result;
+use async_fs::{File, OpenOptions};
+use futures_lite::io::{AsyncReadExt, AsyncSeekExt};
 use r2d2::PooledConnection;
 use rusqlite::params;
 use shared::encode::FileType;
-use tokio::{
-    fs::{File, OpenOptions},
-    io::{AsyncReadExt, AsyncSeekExt},
-    task::spawn_blocking,
-};
 
 impl MediaPackView {
     pub(super) async fn db_execute<T, F>(&self, mut f: F) -> Result<T>
@@ -24,11 +21,11 @@ impl MediaPackView {
         F: FnMut(PooledConnection<SqliteConnectionManager>) -> Result<T> + Send + 'static,
     {
         let pool = self.db_pool.clone();
-        spawn_blocking(move || {
+        blocking::unblock(move || {
             let conn = pool.get()?;
             f(conn)
         })
-        .await?
+        .await
     }
 
     pub(super) async fn open_read(&self) -> io::Result<File> {

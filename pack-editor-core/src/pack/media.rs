@@ -85,7 +85,7 @@ impl MediaPack {
             hash,
             history_id,
         };
-        let (add_result, file_name, size) = match spawn_blocking(move || adding.run()).await?? {
+        let (add_result, file_name, size) = match blocking::unblock(move || adding.run()).await? {
             Some(added) => added,
             None => return Ok(None),
         };
@@ -176,7 +176,7 @@ impl Adding {
         let mut file_name = self.file_name.clone();
         // Held from the append until the file's row is in: the tail only moves past a file the
         // working copy records.
-        let mut appended: Option<(tokio::sync::OwnedMutexGuard<u64>, u64)> = None;
+        let mut appended: Option<(async_lock::MutexGuardArc<u64>, u64)> = None;
         let outcome = loop {
             let offset = appended.as_ref().map(|(_, offset)| *offset);
             match self.record(&file_name, offset, size, thumbnail_length) {
@@ -288,11 +288,11 @@ impl Adding {
     /// Appends the encoded file (`length` bytes) at the tail of the pack, then its thumbnail, and
     /// syncs them. Returns the append lock with the tail where it was, which is where the file
     /// went.
-    fn append(&self, length: u64) -> Result<tokio::sync::OwnedMutexGuard<u64>> {
+    fn append(&self, length: u64) -> Result<async_lock::MutexGuardArc<u64>> {
         use std::io::{Read, Seek, SeekFrom};
         // A compaction holds the append lock for as long as it copies.
         self.compaction_epoch.fetch_add(1, Ordering::SeqCst);
-        let tail = self.tail.clone().blocking_lock_owned();
+        let tail = self.tail.clone().lock_arc_blocking();
         let started = Instant::now();
         let mut input = fs::File::open(&self.source)?;
         let mut output = fs::OpenOptions::new().write(true).open(&self.pack)?;
@@ -343,9 +343,9 @@ impl MediaPack {
         self.note_appended();
         let (pool, pack, tail) = (self.db_pool.clone(), self.file.clone(), self.tail.clone());
         self.cancel_compaction();
-        let id = spawn_blocking(move || -> Result<u64> {
+        let id = blocking::unblock(move || -> Result<u64> {
             use std::io::{Seek, SeekFrom, Write};
-            let mut tail = tail.blocking_lock_owned();
+            let mut tail = tail.lock_arc_blocking();
             let offset = *tail;
             let mut output = fs::OpenOptions::new().write(true).open(&pack)?;
             output.seek(SeekFrom::Start(offset))?;
@@ -381,7 +381,7 @@ impl MediaPack {
             *tail = offset + content.len() as u64 + thumbnail_length.unwrap_or(0);
             Ok(id)
         })
-        .await??;
+        .await?;
         self.mark_unsaved();
         Ok(id)
     }
@@ -390,7 +390,7 @@ impl MediaPack {
     /// each one follows its media's bytes. Files without one, and ids that don't exist, are left
     /// out.
     ///
-    /// Blocking, and not for a tokio worker: it takes the archive lock (as previews do) while it
+    /// Blocking, and not for an async executor thread: it takes the archive lock (as previews do) while it
     /// looks up the ranges and opens the pack, so a compaction's rename can't come between the
     /// two. The open handle then keeps reading the file the ranges are of.
     pub fn thumbnails(&self, ids: &[u64]) -> Result<Vec<(u64, Vec<u8>)>> {
@@ -399,7 +399,7 @@ impl MediaPack {
             return Ok(Vec::new());
         }
         let (mut ranges, mut file) = {
-            let _archive = self.archive_io.blocking_read();
+            let _archive = self.archive_io.read_blocking();
             let ranges = ops::library::thumbnail_ranges(&*self.db_pool.get()?, ids)?;
             if ranges.is_empty() {
                 return Ok(Vec::new());
@@ -653,17 +653,7 @@ pub fn read_files(conn: &rusqlite::Connection, ids: Option<&[u64]>) -> Result<Ve
     }
 
     for file in &mut files {
-        file.explicit_only = file.tags.iter().any(|tag| tag == tags::EXPLICIT_ONLY_TAG);
-        file.popup_eligible = !matches!(&file.file_info, FileInfo::Audio { .. })
-            && !file.explicit_only
-            && !file.tags.iter().any(|tag| tag == tags::NON_POPUP_TAG);
-        file.audio_role = matches!(&file.file_info, FileInfo::Audio { .. }).then(|| {
-            if file.tags.iter().any(|tag| tag == tags::POPUP_AUDIO_TAG) {
-                "popup".to_string()
-            } else {
-                "background".to_string()
-            }
-        });
+        file.derive_from_tags();
     }
 
     let mut artist_stmt = conn.prepare(&format!(

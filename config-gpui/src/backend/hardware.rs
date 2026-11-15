@@ -8,12 +8,13 @@
 use std::process::Stdio;
 use std::time::Duration;
 
+use futures_lite::FutureExt as _;
 use shared::audio::{self, AudioDeviceInfo, TestAudioResult};
 
 /// Runs the engine binary with `args` and returns its stdout. The probe opens an event loop or an
 /// audio device, so it is capped rather than allowed to hang the settings window.
 async fn run_engine_probe(args: &[&str], timeout: Duration, what: &str) -> anyhow::Result<Vec<u8>> {
-    let mut command = tokio::process::Command::from(
+    let mut command = async_process::Command::from(
         shared::binaries::find_engine_binary()
             .ok_or_else(|| anyhow::anyhow!("could not find the lewdware-engine binary"))?,
     );
@@ -24,9 +25,13 @@ async fn run_engine_probe(args: &[&str], timeout: Duration, what: &str) -> anyho
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let output = tokio::time::timeout(timeout, command.output())
+    let output = async { Some(command.output().await) }
+        .or(async {
+            smol::Timer::after(timeout).await;
+            None
+        })
         .await
-        .map_err(|_| anyhow::anyhow!("timed out asking the engine to {what}"))?
+        .ok_or_else(|| anyhow::anyhow!("timed out asking the engine to {what}"))?
         .map_err(|e| anyhow::anyhow!("could not run the engine to {what}: {e}"))?;
 
     if !output.status.success() {

@@ -30,193 +30,205 @@ fn damage(path: &Path, at: u64, bytes: &[u8]) {
     file.sync_data().unwrap();
 }
 
-#[tokio::test]
-async fn appends_and_rewrites_commit_a_checked_index_and_advance_seq() {
-    let tmp = tempdir().unwrap();
-    let data_dir = tempdir().unwrap();
-    let path = tmp.path().join("seq.lwpack");
-    let pack = new_test_pack(&path, data_dir.path(), "Seq").await;
-    assert_eq!(
-        pack.header.read().unwrap().seq,
-        0,
-        "a new pack has no commit yet"
-    );
-    let id = pack.id();
+#[test]
+fn appends_and_rewrites_commit_a_checked_index_and_advance_seq() {
+    smol::block_on(async {
+        let tmp = tempdir().unwrap();
+        let data_dir = tempdir().unwrap();
+        let path = tmp.path().join("seq.lwpack");
+        let pack = new_test_pack(&path, data_dir.path(), "Seq").await;
+        assert_eq!(
+            pack.header.read().unwrap().seq,
+            0,
+            "a new pack has no commit yet"
+        );
+        let id = pack.id();
 
-    let kept = insert_staged_audio(&pack, b"kept across every save").await;
-    pack.save().await.unwrap();
-    let first = committed(&path);
-    assert_eq!((first.seq, first.id), (1, id));
+        let kept = insert_staged_audio(&pack, b"kept across every save").await;
+        pack.save().await.unwrap();
+        let first = committed(&path);
+        assert_eq!((first.seq, first.id), (1, id));
 
-    // `insert_staged_audio` doesn't mark the pack dirty, and saving a clean pack writes nothing.
-    let removed = insert_staged_audio(&pack, b"removed before the in-place save").await;
-    pack.set_pack_data("edit", vec![1]).unwrap();
-    pack.save().await.unwrap();
-    assert_eq!(committed(&path).seq, 2);
+        // `insert_staged_audio` doesn't mark the pack dirty, and saving a clean pack writes nothing.
+        let removed = insert_staged_audio(&pack, b"removed before the in-place save").await;
+        pack.set_pack_data("edit", vec![1]).unwrap();
+        pack.save().await.unwrap();
+        assert_eq!(committed(&path).seq, 2);
 
-    pack.session().remove_files(&[removed]).unwrap();
-    pack.save().await.unwrap();
-    assert_eq!(committed(&path).seq, 3);
-    // A compaction is a commit too, of the same content.
-    compact(&pack).await;
-    let third = committed(&path);
-    assert_eq!((third.seq, third.id), (4, id));
-    assert_eq!(*pack.header.read().unwrap(), third);
-    pack.close().await;
-    drop(pack);
+        pack.session().remove_files(&[removed]).unwrap();
+        pack.save().await.unwrap();
+        assert_eq!(committed(&path).seq, 3);
+        // A compaction is a commit too, of the same content.
+        compact(&pack).await;
+        let third = committed(&path);
+        assert_eq!((third.seq, third.id), (4, id));
+        assert_eq!(*pack.header.read().unwrap(), third);
+        pack.close().await;
+        drop(pack);
 
-    let reopened = Arc::new(MediaPack::open(path, data_dir.path()).await.unwrap());
-    assert_eq!(*reopened.header.read().unwrap(), third);
-    let view = reopened.get_view().unwrap();
-    assert_eq!(
-        view.get_file_data(kept).await.unwrap().0,
-        b"kept across every save"
-    );
+        let reopened = Arc::new(MediaPack::open(path, data_dir.path()).await.unwrap());
+        assert_eq!(*reopened.header.read().unwrap(), third);
+        let view = reopened.get_view().unwrap();
+        assert_eq!(
+            view.get_file_data(kept).await.unwrap().0,
+            b"kept across every save"
+        );
+    })
 }
 
-#[tokio::test]
-async fn opening_repairs_a_torn_header_from_the_trailer() {
-    let tmp = tempdir().unwrap();
-    let data_dir = tempdir().unwrap();
-    let path = tmp.path().join("torn.lwpack");
-    let pack = new_test_pack(&path, data_dir.path(), "Torn").await;
-    let media = insert_staged_audio(&pack, b"survives a torn header").await;
-    pack.save().await.unwrap();
-    let header = committed(&path);
-    pack.close().await;
-    drop(pack);
+#[test]
+fn opening_repairs_a_torn_header_from_the_trailer() {
+    smol::block_on(async {
+        let tmp = tempdir().unwrap();
+        let data_dir = tempdir().unwrap();
+        let path = tmp.path().join("torn.lwpack");
+        let pack = new_test_pack(&path, data_dir.path(), "Torn").await;
+        let media = insert_staged_audio(&pack, b"survives a torn header").await;
+        pack.save().await.unwrap();
+        let header = committed(&path);
+        pack.close().await;
+        drop(pack);
 
-    // The offsets half of the header write landed as garbage.
-    damage(&path, 8, &[0xff; 24]);
-    assert!(matches!(
-        read_index(fs::File::open(&path).unwrap()),
-        Err(ReadError::DamagedHeader)
-    ));
+        // The offsets half of the header write landed as garbage.
+        damage(&path, 8, &[0xff; 24]);
+        assert!(matches!(
+            read_index(fs::File::open(&path).unwrap()),
+            Err(ReadError::DamagedHeader)
+        ));
 
-    let reopened = Arc::new(
-        MediaPack::open(path.clone(), data_dir.path())
+        let reopened = Arc::new(
+            MediaPack::open(path.clone(), data_dir.path())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(*reopened.header.read().unwrap(), header);
+        assert!(reopened.is_saved());
+        let view = reopened.get_view().unwrap();
+        assert_eq!(
+            view.get_file_data(media).await.unwrap().0,
+            b"survives a torn header"
+        );
+        assert_eq!(
+            committed(&path),
+            header,
+            "the repair is written back for readers"
+        );
+    })
+}
+
+#[test]
+fn opening_refuses_a_header_it_cannot_repair_and_leaves_the_file_alone() {
+    smol::block_on(async {
+        let tmp = tempdir().unwrap();
+        let data_dir = tempdir().unwrap();
+        let path = tmp.path().join("unrepairable.lwpack");
+        let pack = new_test_pack(&path, data_dir.path(), "Unrepairable").await;
+        pack.save().await.unwrap();
+        pack.close().await;
+        drop(pack);
+
+        let len = fs::metadata(&path).unwrap().len();
+        damage(&path, 8, &[0xff; 24]);
+        damage(&path, len - TRAILER_SIZE as u64, b"not a trailer");
+        let before = fs::read(&path).unwrap();
+
+        let error = MediaPack::open(path.clone(), data_dir.path())
             .await
-            .unwrap(),
-    );
-    assert_eq!(*reopened.header.read().unwrap(), header);
-    assert!(reopened.is_saved());
-    let view = reopened.get_view().unwrap();
-    assert_eq!(
-        view.get_file_data(media).await.unwrap().0,
-        b"survives a torn header"
-    );
-    assert_eq!(
-        committed(&path),
-        header,
-        "the repair is written back for readers"
-    );
+            .err()
+            .expect("a pack with no good header or trailer can't be opened");
+        assert!(
+            matches!(
+                error.downcast_ref::<ReadError>(),
+                Some(ReadError::Unrepairable)
+            ),
+            "{error:#}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    })
 }
 
-#[tokio::test]
-async fn opening_refuses_a_header_it_cannot_repair_and_leaves_the_file_alone() {
-    let tmp = tempdir().unwrap();
-    let data_dir = tempdir().unwrap();
-    let path = tmp.path().join("unrepairable.lwpack");
-    let pack = new_test_pack(&path, data_dir.path(), "Unrepairable").await;
-    pack.save().await.unwrap();
-    pack.close().await;
-    drop(pack);
+#[test]
+fn save_as_of_a_saved_pack_gives_the_copy_a_new_id_in_header_and_trailer() {
+    smol::block_on(async {
+        let tmp = tempdir().unwrap();
+        let data_dir = tempdir().unwrap();
+        let path = tmp.path().join("original.lwpack");
+        let copy = tmp.path().join("copy.lwpack");
+        let pack = new_test_pack(&path, data_dir.path(), "Original").await;
+        insert_staged_audio(&pack, b"copied as committed").await;
+        pack.save().await.unwrap();
+        let original = committed(&path);
 
-    let len = fs::metadata(&path).unwrap().len();
-    damage(&path, 8, &[0xff; 24]);
-    damage(&path, len - TRAILER_SIZE as u64, b"not a trailer");
-    let before = fs::read(&path).unwrap();
+        let saved_as = pack.save_as(&copy, |_, _| {}).await.unwrap().unwrap();
+        let copied = committed(&copy);
+        assert_ne!(copied.id, original.id);
+        assert_eq!(*saved_as.header.read().unwrap(), copied);
+        assert_eq!(committed(&path), original, "the original is untouched");
+        saved_as.close().await;
+        drop(saved_as);
 
-    let error = MediaPack::open(path.clone(), data_dir.path())
-        .await
-        .err()
-        .expect("a pack with no good header or trailer can't be opened");
-    assert!(
-        matches!(
-            error.downcast_ref::<ReadError>(),
-            Some(ReadError::Unrepairable)
-        ),
-        "{error:#}"
-    );
-    assert_eq!(fs::read(&path).unwrap(), before);
-}
-
-#[tokio::test]
-async fn save_as_of_a_saved_pack_gives_the_copy_a_new_id_in_header_and_trailer() {
-    let tmp = tempdir().unwrap();
-    let data_dir = tempdir().unwrap();
-    let path = tmp.path().join("original.lwpack");
-    let copy = tmp.path().join("copy.lwpack");
-    let pack = new_test_pack(&path, data_dir.path(), "Original").await;
-    insert_staged_audio(&pack, b"copied as committed").await;
-    pack.save().await.unwrap();
-    let original = committed(&path);
-
-    let saved_as = pack.save_as(&copy, |_, _| {}).await.unwrap().unwrap();
-    let copied = committed(&copy);
-    assert_ne!(copied.id, original.id);
-    assert_eq!(*saved_as.header.read().unwrap(), copied);
-    assert_eq!(committed(&path), original, "the original is untouched");
-    saved_as.close().await;
-    drop(saved_as);
-
-    // The trailer carries the new id as well, so a repair can't revert the copy to the
-    // original's identity.
-    damage(&copy, 8, &[0xff; 24]);
-    let opened = open_for_writing(
-        &mut fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&copy)
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(opened.repaired);
-    assert_eq!(opened.header, copied);
-}
-
-#[tokio::test]
-async fn save_as_with_unsaved_changes_writes_a_fresh_pack_under_a_new_id() {
-    let tmp = tempdir().unwrap();
-    let data_dir = tempdir().unwrap();
-    let path = tmp.path().join("original.lwpack");
-    let copy = tmp.path().join("edited-copy.lwpack");
-    let pack = new_test_pack(&path, data_dir.path(), "Original").await;
-    pack.save().await.unwrap();
-    let original = committed(&path);
-    pack.set_pack_data("unsaved", vec![1]).unwrap();
-
-    let saved_as = pack.save_as(&copy, |_, _| {}).await.unwrap().unwrap();
-    let copied = committed(&copy);
-    assert_ne!(copied.id, original.id);
-    assert_eq!(copied.seq, 1, "a pack of its own");
-    assert_eq!(committed(&path), original, "the original is left as it was");
-    assert_eq!(
-        copied.index_offset, HEADER_SIZE as u64,
-        "no media, so the index follows the header"
-    );
-    assert_eq!(*saved_as.header.read().unwrap(), copied);
-}
-
-#[tokio::test]
-async fn an_untitled_draft_first_saves_as_seq_one_under_its_own_id() {
-    let tmp = tempdir().unwrap();
-    let data_dir = tempdir().unwrap();
-    let destination = tmp.path().join("draft.lwpack");
-    let pack = Arc::new(
-        MediaPack::new_unsaved(data_dir.path(), "Draft")
-            .await
-            .unwrap(),
-    );
-    let id = pack.id();
-    insert_staged_audio(&pack, b"draft media").await;
-
-    let opened = pack
-        .save_as(&destination, |_, _| {})
-        .await
-        .unwrap()
+        // The trailer carries the new id as well, so a repair can't revert the copy to the
+        // original's identity.
+        damage(&copy, 8, &[0xff; 24]);
+        let opened = open_for_writing(
+            &mut fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&copy)
+                .unwrap(),
+        )
         .unwrap();
-    let header = committed(&destination);
-    assert_eq!((header.seq, header.id), (1, id));
-    assert_eq!(*opened.header.read().unwrap(), header);
+        assert!(opened.repaired);
+        assert_eq!(opened.header, copied);
+    })
+}
+
+#[test]
+fn save_as_with_unsaved_changes_writes_a_fresh_pack_under_a_new_id() {
+    smol::block_on(async {
+        let tmp = tempdir().unwrap();
+        let data_dir = tempdir().unwrap();
+        let path = tmp.path().join("original.lwpack");
+        let copy = tmp.path().join("edited-copy.lwpack");
+        let pack = new_test_pack(&path, data_dir.path(), "Original").await;
+        pack.save().await.unwrap();
+        let original = committed(&path);
+        pack.set_pack_data("unsaved", vec![1]).unwrap();
+
+        let saved_as = pack.save_as(&copy, |_, _| {}).await.unwrap().unwrap();
+        let copied = committed(&copy);
+        assert_ne!(copied.id, original.id);
+        assert_eq!(copied.seq, 1, "a pack of its own");
+        assert_eq!(committed(&path), original, "the original is left as it was");
+        assert_eq!(
+            copied.index_offset, HEADER_SIZE as u64,
+            "no media, so the index follows the header"
+        );
+        assert_eq!(*saved_as.header.read().unwrap(), copied);
+    })
+}
+
+#[test]
+fn an_untitled_draft_first_saves_as_seq_one_under_its_own_id() {
+    smol::block_on(async {
+        let tmp = tempdir().unwrap();
+        let data_dir = tempdir().unwrap();
+        let destination = tmp.path().join("draft.lwpack");
+        let pack = Arc::new(
+            MediaPack::new_unsaved(data_dir.path(), "Draft")
+                .await
+                .unwrap(),
+        );
+        let id = pack.id();
+        insert_staged_audio(&pack, b"draft media").await;
+
+        let opened = pack
+            .save_as(&destination, |_, _| {})
+            .await
+            .unwrap()
+            .unwrap();
+        let header = committed(&destination);
+        assert_eq!((header.seq, header.id), (1, id));
+        assert_eq!(*opened.header.read().unwrap(), header);
+    })
 }

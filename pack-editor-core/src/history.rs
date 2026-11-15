@@ -427,7 +427,7 @@ pub fn finish_media_import(
 ///
 /// Anything else is a real disagreement about the state -- a row that exists where the changeset
 /// expected none, or different values than it recorded -- and must not be papered over.
-fn on_conflict(conflict: ConflictType, _item: ChangesetItem) -> ConflictAction {
+fn on_conflict(conflict: ConflictType, _item: &ChangesetItem) -> ConflictAction {
     match conflict {
         ConflictType::SQLITE_CHANGESET_NOTFOUND => ConflictAction::SQLITE_CHANGESET_OMIT,
         _ => ConflictAction::SQLITE_CHANGESET_ABORT,

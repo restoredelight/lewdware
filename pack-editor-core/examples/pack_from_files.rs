@@ -15,8 +15,11 @@ use pack_editor_core::pack::MediaPack;
 use pack_editor_core::session::lifecycle::{media_paths, Imports};
 use shared::encode::HardwareEncoder;
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    smol::block_on(run())
+}
+
+async fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let out = PathBuf::from(args.next().context("usage: OUT.lwpack FILES...")?);
     let files = media_paths(args.map(PathBuf::from));

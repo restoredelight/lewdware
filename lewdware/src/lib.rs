@@ -15,6 +15,7 @@ mod app;
 mod audio;
 mod cues;
 mod error;
+mod exec;
 mod lua;
 mod media;
 mod monitor;

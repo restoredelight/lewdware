@@ -10,7 +10,7 @@
 //!
 //! We reach it through JXA (`osascript -l JavaScript`) rather than linking AppKit. `NSScreen` is
 //! main-thread-only, so calling it in-process would mean either restricting wallpaper changes to
-//! the main thread or marshalling onto the main queue from the supervisor's tokio threads -- real
+//! the main thread or marshalling onto the main queue from the supervisor's executor threads -- real
 //! deadlock surface, in a daemon, on the one platform we cannot test locally. A subprocess brings
 //! its own main thread and sidesteps the problem entirely. We already shell out for every Linux
 //! backend, so this costs a process spawn and no new concepts.

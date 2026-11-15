@@ -19,8 +19,11 @@ fn set_creator(pack: &Arc<MediaPack>, creator: &str) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    smol::block_on(run())
+}
+
+async fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let path = PathBuf::from(args.next().expect("a pack path"));
     let scratch = tempfile::tempdir()?;

@@ -33,8 +33,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
+use futures_lite::FutureExt as _;
 use shared::ipc::control::StatusInfo;
-use tokio::sync::mpsc;
 
 use crate::backend::{schedule, supervisor};
 
@@ -67,7 +67,6 @@ fn run(script: &Path, log: &Path) -> Result<bool> {
         std::env::current_exe().ok()
     ));
 
-    let runtime = tokio::runtime::Runtime::new()?;
     let mut ok = true;
     for step in script.lines().map(str::trim) {
         if step.is_empty() || step.starts_with('#') {
@@ -80,7 +79,7 @@ fn run(script: &Path, log: &Path) -> Result<bool> {
             ["open-settings"] => shared::input_monitoring::open_settings()
                 .map(|()| "opened".into())
                 .map_err(Into::into),
-            _ => runtime.block_on(async_step(&words, &mut log)),
+            _ => smol::block_on(async_step(&words, &mut log)),
         };
         match result {
             Ok(message) => log.line(&format!("  ok: {message}")),
@@ -125,11 +124,11 @@ async fn async_step(words: &[&str], log: &mut Log) -> Result<String> {
         }
         ["autostart", on @ ("on" | "off")] => {
             let enable = *on == "on";
-            tokio::task::spawn_blocking(move || schedule::set_autostart(enable)).await??;
+            blocking::unblock(move || schedule::set_autostart(enable)).await?;
             Ok(format!("autostart {on}"))
         }
         ["sleep", seconds] => {
-            tokio::time::sleep(Duration::from_secs_f64(seconds.parse()?)).await;
+            smol::Timer::after(Duration::from_secs_f64(seconds.parse()?)).await;
             Ok("slept".into())
         }
         _ => Err(anyhow!("unknown step")),
@@ -139,12 +138,18 @@ async fn async_step(words: &[&str], log: &mut Log) -> Result<String> {
 /// Follows the status like an open window, logging changes. With `until`, stops early once the
 /// stop shortcut's status is that kind, and says whether it got there.
 async fn follow(seconds: f64, until: Option<&str>, log: &mut Log) -> Result<bool> {
-    let (sender, mut updates) = mpsc::unbounded_channel();
-    let follower = tokio::spawn(supervisor::follow(sender));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs_f64(seconds);
+    let (sender, updates) = async_channel::unbounded();
+    let follower = smol::spawn(supervisor::follow(sender));
+    let deadline = std::time::Instant::now() + Duration::from_secs_f64(seconds);
     let mut last = None;
     let mut reached = false;
-    while let Ok(Some(info)) = tokio::time::timeout_at(deadline, updates.recv()).await {
+    while let Some(Ok(info)) = async { Some(updates.recv().await) }
+        .or(async {
+            smol::Timer::at(deadline).await;
+            None
+        })
+        .await
+    {
         let described = info
             .as_ref()
             .map_or("no supervisor running".into(), describe);
@@ -159,7 +164,7 @@ async fn follow(seconds: f64, until: Option<&str>, log: &mut Log) -> Result<bool
             }
         }
     }
-    follower.abort();
+    drop(follower);
     Ok(reached)
 }
 

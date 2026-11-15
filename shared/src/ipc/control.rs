@@ -5,10 +5,10 @@ use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use interprocess::local_socket::Name;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use futures_lite::io::{AsyncBufReadExt, BufReader};
 use uuid::Uuid;
 
-use super::{RecvHalf, SendHalf, Stream, prelude::*, read_line, socket_name, write_line};
+use super::{RecvHalf, SendHalf, Stream, read_line, socket_name, write_line};
 use crate::logging::LogRecord;
 use crate::utils::silence_command;
 
@@ -218,12 +218,12 @@ pub fn control_socket_name() -> Result<Name<'static>> {
 /// persistent client connection).
 pub async fn request(req: &Request) -> Result<Response> {
     let name = control_socket_name()?;
-    let conn = Stream::connect(name)
+    let mut conn = Stream::connect(name)
         .await
         .context("could not connect to the supervisor")?;
 
-    write_line(&conn, &serde_json::to_string(req)?).await?;
-    let line = read_line(&conn).await?;
+    write_line(&mut conn.send, &serde_json::to_string(req)?).await?;
+    let line = read_line(&mut conn.recv).await?;
     Ok(serde_json::from_str(line.trim_end())?)
 }
 
@@ -256,10 +256,10 @@ impl StatusSubscription {
 /// callers decide whether that means "stopped" or "spawn one".
 pub async fn subscribe() -> Result<StatusSubscription> {
     let name = control_socket_name()?;
-    let conn = Stream::connect(name)
+    let mut conn = Stream::connect(name)
         .await
         .context("could not connect to the supervisor")?;
-    write_line(&conn, &serde_json::to_string(&Request::SubscribeStatus)?).await?;
+    write_line(&mut conn.send, &serde_json::to_string(&Request::SubscribeStatus)?).await?;
     let (recv, send) = conn.split();
     Ok(StatusSubscription {
         reader: BufReader::new(recv),
@@ -290,24 +290,28 @@ impl DevLogSubscription {
 
 pub async fn subscribe_dev_logs(stream_id: Uuid) -> Result<DevLogSubscription> {
     let name = control_socket_name()?;
-    let conn = Stream::connect(name)
+    let Stream { recv, mut send } = Stream::connect(name)
         .await
         .context("could not connect to the supervisor")?;
     write_line(
-        &conn,
+        &mut send,
         &serde_json::to_string(&Request::SubscribeDevLogs { stream_id })?,
     )
     .await?;
-    let line = read_line(&conn).await?;
+    // One reader for the acknowledgement and the records after it: they can arrive in one read.
+    let mut reader = BufReader::new(recv);
+    let mut line = String::new();
+    if reader.read_line(&mut line).await? == 0 {
+        anyhow::bail!("connection closed");
+    }
     if !matches!(
         serde_json::from_str::<Response>(line.trim_end())?,
         Response::DevLogReady
     ) {
         anyhow::bail!("supervisor did not acknowledge development log subscription");
     }
-    let (recv, send) = conn.split();
     Ok(DevLogSubscription {
-        reader: BufReader::new(recv),
+        reader,
         _send: send,
     })
 }
@@ -324,7 +328,7 @@ pub async fn ensure_supervisor_running() -> Result<()> {
 
     // Up to 10s: through LaunchServices (macOS) a start takes a few seconds on a slow machine.
     for _ in 0..200 {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        async_io::Timer::after(Duration::from_millis(50)).await;
         if request(&Request::Status).await.is_ok() {
             return Ok(());
         }

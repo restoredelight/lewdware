@@ -13,9 +13,9 @@ pub async fn generate_preview(data: Vec<u8>, is_image: bool, transparent: bool) 
     // half is the picture. Only videos: a transparent image keeps a real alpha plane, so
     // cropping one would throw away the bottom half of the picture.
     let packed_alpha = transparent && !is_image;
-    tokio::task::spawn_blocking(move || {
+    blocking::unblock(move || {
         let _temp_file = _temp_file;
         shared::encode::preview_jpeg(&path, packed_alpha)
     })
-    .await?
+    .await
 }

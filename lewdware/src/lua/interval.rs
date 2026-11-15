@@ -1,13 +1,29 @@
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
+use futures_util::future::{AbortHandle, abortable};
 use mlua::{ExternalError, UserData, UserDataFields, UserDataMethods};
-use tokio::{select, sync::watch, task::JoinHandle, time::Instant};
 
+use crate::exec;
 use crate::lua::dev_log::log_noop;
 
+/// A tick this much later than its deadline counts as missed, and the schedule restarts from it
+/// rather than firing a burst to catch up.
+const MISSED_TICK_TOLERANCE: Duration = Duration::from_millis(5);
+
+/// Spawns `future` detached -- a timer keeps running after Lua drops its handle -- and returns
+/// the handle that `stop()` cancels it with.
+fn spawn_abortable(future: impl Future<Output = ()> + 'static) -> AbortHandle {
+    let (future, handle) = abortable(future);
+    exec::spawn_local(async move {
+        let _ = future.await;
+    })
+    .detach();
+    handle
+}
+
 pub struct Timer {
-    task: JoinHandle<()>,
-    duration: tokio::time::Duration,
+    task: AbortHandle,
+    duration: Duration,
     // Shared with the spawned task, which also flips this on a natural firing -- `stopped` means
     // "guaranteed never to run (again)", not just "stop() was called" (see the doc comment on
     // `stop()`).
@@ -16,13 +32,13 @@ pub struct Timer {
 }
 
 impl Timer {
-    pub fn new(duration: tokio::time::Duration, function: mlua::Function, dev_mode: bool) -> Self {
+    pub fn new(duration: Duration, function: mlua::Function, dev_mode: bool) -> Self {
         let stopped = Rc::new(Cell::new(false));
 
-        let task = tokio::task::spawn_local({
+        let task = spawn_abortable({
             let stopped = stopped.clone();
             async move {
-                tokio::time::sleep(duration).await;
+                exec::sleep(duration).await;
 
                 stopped.set(true);
                 if let Err(err) = function.call::<()>(()) {
@@ -67,53 +83,67 @@ impl UserData for Timer {
 }
 
 pub struct Interval {
-    task: JoinHandle<()>,
-    duration: tokio::time::Duration,
-    interval_tx: watch::Sender<tokio::time::Duration>,
+    task: AbortHandle,
+    duration: Duration,
+    interval_tx: async_channel::Sender<Duration>,
     stopped: Cell<bool>,
     dev_mode: bool,
 }
 
+enum Wake {
+    Tick,
+    DurationChanged(Option<Duration>),
+}
+
 impl Interval {
-    pub fn new(duration: tokio::time::Duration, function: mlua::Function, dev_mode: bool) -> Self {
-        let (interval_tx, mut interval_rx) = watch::channel(duration);
-        interval_rx.mark_unchanged();
+    pub fn new(duration: Duration, function: mlua::Function, dev_mode: bool) -> Self {
+        let (interval_tx, interval_rx) = async_channel::unbounded();
 
-        let task = tokio::task::spawn_local(async move {
-            let mut interval = tokio::time::interval(duration);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
-            interval.tick().await;
-            let mut last_tick = Instant::now();
-            let mut interval_rx_opt = Some(interval_rx);
+        let task = spawn_abortable(async move {
+            let mut period = duration;
+            let mut last_tick = exec::now();
+            let mut next = last_tick + period;
+            // `None` once the `Interval` is dropped: nothing can change the duration any more,
+            // but the interval keeps running.
+            let mut interval_rx = Some(interval_rx);
 
             loop {
-                if let Some(interval_rx) = &mut interval_rx_opt {
-                    select! {
-                        tick = interval.tick() => {
-                            last_tick = tick;
+                let wake = match &interval_rx {
+                    Some(rx) => {
+                        futures_lite::future::or(
+                            async {
+                                exec::sleep_until(next).await;
+                                Wake::Tick
+                            },
+                            async { Wake::DurationChanged(rx.recv().await.ok()) },
+                        )
+                        .await
+                    }
+                    None => {
+                        exec::sleep_until(next).await;
+                        Wake::Tick
+                    }
+                };
 
-                            if let Err(err) = function.call::<()>(()) {
-                                tracing::error!("Error in Interval handler:\n{err}");
-                            }
-                        },
-                        result = interval_rx.changed() => {
-                            if result.is_ok() {
-                                let duration = *interval_rx.borrow();
-                                interval =
-                                    tokio::time::interval_at(last_tick + duration, duration);
-                                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                            } else {
-                                interval_rx_opt = None;
-                            }
+                match wake {
+                    Wake::Tick => {
+                        last_tick = next;
+                        let now = exec::now();
+                        next = if now > next + MISSED_TICK_TOLERANCE {
+                            now + period
+                        } else {
+                            next + period
+                        };
+
+                        if let Err(err) = function.call::<()>(()) {
+                            tracing::error!("Error in Interval handler:\n{err}");
                         }
                     }
-                } else {
-                    interval.tick().await;
-
-                    if let Err(err) = function.call::<()>(()) {
-                        tracing::error!("Error in Interval handler:\n{err}");
+                    Wake::DurationChanged(Some(duration)) => {
+                        period = duration;
+                        next = last_tick + period;
                     }
+                    Wake::DurationChanged(None) => interval_rx = None,
                 }
             }
         });
@@ -160,9 +190,9 @@ impl UserData for Interval {
                 return Ok(false);
             }
 
-            this.duration = tokio::time::Duration::from_millis(duration);
+            this.duration = Duration::from_millis(duration);
             this.interval_tx
-                .send(this.duration)
+                .try_send(this.duration)
                 .map_err(|err| err.into_lua_err())?;
 
             Ok(true)

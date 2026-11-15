@@ -16,8 +16,11 @@ use rusqlite::params;
 
 const TAGS: &[&str] = &["red", "blue", "green", "outdoor", "portrait", "loop"];
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    smol::block_on(run())
+}
+
+async fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let count: usize = args.next().map(|n| n.parse()).transpose()?.unwrap_or(200);
     let name = args.next().unwrap_or_else(|| "Seeded pack".to_string());

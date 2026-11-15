@@ -1,7 +1,7 @@
 //! Progress from the media pipelines (`encode::process_files`, `encode::process_file_into_slot`,
 //! `import::run_import`), reported through a callback rather than any one UI's event system.
 //!
-//! The callback runs on whichever tokio worker the pipeline is on, in the order the events
+//! The callback runs on whichever worker thread the pipeline is on, in the order the events
 //! happen. Keep it cheap: forward the event to the UI thread and return.
 
 use std::sync::Arc;

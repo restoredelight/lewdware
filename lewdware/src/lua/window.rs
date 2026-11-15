@@ -566,11 +566,12 @@ impl<T: EventPoster> InnerWindow<T> {
             if spawned {
                 // Already spawned: still fire `cb`, but queued rather than inline — a Lewdware
                 // function must never call back into Lua synchronously (execution model rule 1).
-                tokio::task::spawn_local(async move {
+                crate::exec::spawn_local(async move {
                     if let Err(err) = cb.call::<()>(()) {
                         tracing::error!("{err}");
                     }
-                });
+                })
+                .detach();
             } else {
                 this.inner_window()
                     .state

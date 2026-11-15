@@ -58,7 +58,7 @@ pub struct LewdwareApp {
     /// logged; the wallpaper just never visibly changed.
     wallpaper_file: Option<ExtractedFile>,
     lua_request_rx: std::sync::mpsc::Receiver<lua::LuaRequest>,
-    lua_event_tx: tokio::sync::mpsc::UnboundedSender<lua::Event>,
+    lua_event_tx: async_channel::Sender<lua::Event>,
     _lua_thread_handle: LuaThreadHandle,
     monitors: Monitors,
     window_pool: WindowPool,
@@ -246,7 +246,7 @@ impl LewdwareApp {
             ItemSlot::Pending(_) | ItemSlot::Audio(_) => lua::Event::AudioFinish { id },
         };
 
-        if self.lua_event_tx.send(event).is_err() {
+        if self.lua_event_tx.try_send(event).is_err() {
             tracing::debug!("Couldn't send item completion event: Lua thread has shut down");
         }
     }
@@ -327,7 +327,7 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
                             let state = &popup.state;
                             if state
                                 .lua_event_tx()
-                                .send(lua::Event::WindowClicked {
+                                .try_send(lua::Event::WindowClicked {
                                     id: state.popup_id(),
                                 })
                                 .is_err()
@@ -455,7 +455,7 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
         for (id, fade_id) in finished_audio_fades {
             if let Err(err) = self
                 .lua_event_tx
-                .send(lua::Event::VolumeFadeFinish { id, fade_id })
+                .try_send(lua::Event::VolumeFadeFinish { id, fade_id })
             {
                 tracing::error!("{err}");
             }
@@ -463,7 +463,7 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
         for (id, fade_id) in finished_video_fades {
             if let Err(err) = self
                 .lua_event_tx
-                .send(lua::Event::VolumeFadeFinish { id, fade_id })
+                .try_send(lua::Event::VolumeFadeFinish { id, fade_id })
             {
                 tracing::error!("{err}");
             }

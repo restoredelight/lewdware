@@ -60,16 +60,12 @@ pub fn dev(_args: DevArgs) -> anyhow::Result<()> {
 
     println!("Built");
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
     let dev_stream_id = Uuid::new_v4();
-    rt.block_on(shared::ipc::control::ensure_supervisor_running())?;
-    let log_subscription = rt.block_on(shared::ipc::control::subscribe_dev_logs(dev_stream_id))?;
+    smol::block_on(shared::ipc::control::ensure_supervisor_running())?;
+    let log_subscription = smol::block_on(shared::ipc::control::subscribe_dev_logs(dev_stream_id))?;
     spawn_dev_log_stream(log_subscription);
 
-    rt.block_on(restart_session(&file.path, dev_stream_id))?;
+    smol::block_on(restart_session(&file.path, dev_stream_id))?;
 
     println!("Spawned");
 
@@ -90,7 +86,7 @@ pub fn dev(_args: DevArgs) -> anyhow::Result<()> {
         file.file.seek(SeekFrom::Start(0))?;
         build_to(&mut file.file, &root, config)?;
 
-        rt.block_on(restart_session(&file.path, dev_stream_id))?;
+        smol::block_on(restart_session(&file.path, dev_stream_id))?;
     }
 
     Ok(())
@@ -115,19 +111,13 @@ async fn restart_session(mode_path: &Path, dev_stream_id: Uuid) -> anyhow::Resul
     }
 }
 
-/// Renders the typed, session-scoped stream supplied by the supervisor. This thread owns a small
-/// runtime because the file watcher below deliberately remains blocking; neither side needs to
+/// Renders the typed, session-scoped stream supplied by the supervisor. This thread blocks on the
+/// stream itself because the file watcher below deliberately remains blocking; neither side needs to
 /// poll a shared log file or interpret tracing's presentation format.
 fn spawn_dev_log_stream(mut subscription: DevLogSubscription) {
     thread::spawn(move || {
         let use_ansi = std::io::stdout().is_terminal();
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        else {
-            return;
-        };
-        rt.block_on(async move {
+        smol::block_on(async move {
             while let Ok(record) = subscription.next().await {
                 println!("{}", format_dev_log_record(&record, use_ansi));
             }

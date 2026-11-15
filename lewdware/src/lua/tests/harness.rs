@@ -5,10 +5,10 @@ use std::{
     time::Duration,
 };
 
+use async_channel::Sender as UnboundedSender;
 use shared::behaviour::Behaviour;
 use shared::user_config::{Permissions, Volume};
 use tempfile::NamedTempFile;
-use tokio::sync::mpsc::UnboundedSender;
 
 use super::*;
 use crate::{app::UserEvent, monitor::Monitor};
@@ -38,6 +38,17 @@ pub(super) const FIXTURE_MEDIA: u64 = 1;
 /// in the file (content doesn't matter — `get_image_file` is a raw byte copy, never
 /// decoded here), so `get_image_file`/`wallpaper.set` have real data to read rather than
 /// erroring on a null offset.
+/// Runs a test body with a fresh executor and a manual clock on this thread. The body itself is
+/// not a task on the executor: it drives the executor by hand, through [`Harness::advance`] (or
+/// [`crate::exec::run_until_idle`]), so nothing the mode spawned runs except when it says so.
+pub(super) fn run_test<T>(body: impl std::future::Future<Output = T>) -> T {
+    let _executor = crate::exec::enter();
+    let _clock = crate::exec::ManualClock::install();
+    let output = smol::block_on(body);
+    crate::exec::leave();
+    output
+}
+
 pub(super) fn pack_fixture(with_image: bool) -> NamedTempFile {
     const IMAGE_BYTES: &[u8] = b"not a real avif, just needs to be some bytes";
 
@@ -72,9 +83,9 @@ pub(super) fn pack_fixture(with_image: bool) -> NamedTempFile {
             rusqlite::params![MEDIA_OFFSET, IMAGE_BYTES.len() as u64],
         )
         .unwrap();
-        write_pack(&db, IMAGE_BYTES)
+        write_pack(&mut db, IMAGE_BYTES)
     } else {
-        write_pack(&db, &[])
+        write_pack(&mut db, &[])
     }
 }
 
@@ -82,7 +93,7 @@ pub(super) fn pack_fixture(with_image: bool) -> NamedTempFile {
 const MEDIA_OFFSET: u64 = shared::pack::HEADER_SIZE as u64;
 
 /// Writes `db` out as a pack file holding `media` at [`MEDIA_OFFSET`].
-fn write_pack(db: &rusqlite::Connection, media: &[u8]) -> NamedTempFile {
+fn write_pack(db: &mut rusqlite::Connection, media: &[u8]) -> NamedTempFile {
     let index = db.serialize(rusqlite::MAIN_DB).unwrap();
     let mut file = NamedTempFile::new().unwrap();
     file.write_all(&shared::pack::build_pack(
@@ -134,7 +145,7 @@ pub(super) fn pack_fixture_with_tagged_video(tags: &[&str]) -> NamedTempFile {
         rusqlite::params![MEDIA_OFFSET, VIDEO_BYTES.len() as u64],
     )
     .unwrap();
-    write_pack(&db, VIDEO_BYTES)
+    write_pack(&mut db, VIDEO_BYTES)
 }
 
 /// Build a `.lwpack` fixture with the given tagged image rows (name, tags) and, if `Some`, a
@@ -192,7 +203,7 @@ pub(super) fn pack_fixture_with_data(
     };
     metadata.insert(&db).unwrap();
 
-    write_pack(&db, &[])
+    write_pack(&mut db, &[])
 }
 
 /// Build a `Mode` from in-memory Lua source, without needing a real `.lwmode` file.
@@ -419,7 +430,7 @@ pub(super) fn run_fake_handler(
                     WindowAction::CloseWindow { tx } => {
                         closed_windows.insert(id);
                         recorded.lock().unwrap().push(Recorded::CloseWindow { id });
-                        let _ = event_tx.send(Event::WindowClosed { id });
+                        let _ = event_tx.try_send(Event::WindowClosed { id });
                         let _ = tx.send(());
                     }
                     WindowAction::Move { tx, .. } => {
@@ -451,7 +462,7 @@ pub(super) fn run_fake_handler(
                         }
                         let _ = tx.send(Ok(()));
                         if opts.is_some() {
-                            let _ = event_tx.send(Event::VolumeFadeFinish { id, fade_id });
+                            let _ = event_tx.try_send(Event::VolumeFadeFinish { id, fade_id });
                         }
                     }
                     WindowAction::SetVideoLoop { tx, .. } => {
@@ -534,13 +545,13 @@ pub(super) fn run_fake_handler(
                             volume: opts.volume,
                             duration: opts.duration,
                         });
-                        let _ = event_tx.send(Event::VolumeFadeFinish { id, fade_id });
+                        let _ = event_tx.try_send(Event::VolumeFadeFinish { id, fade_id });
                     }
                     let _ = tx.send(());
                 }
                 AudioAction::Stop { tx } => {
                     let _ = tx.send(());
-                    let _ = event_tx.send(Event::AudioFinish { id });
+                    let _ = event_tx.try_send(Event::AudioFinish { id });
                 }
                 AudioAction::AddCue { tx, cue_id, time } => {
                     recorded
@@ -565,7 +576,7 @@ pub(super) fn run_fake_handler(
 /// `app.rs`, which is what makes this possible without a real event loop.
 pub(super) struct Harness {
     pub(super) runtime: Rc<LuaRuntime<EmptyPoster>>,
-    pub(super) event_rx: tokio::sync::mpsc::UnboundedReceiver<Event>,
+    pub(super) event_rx: async_channel::Receiver<Event>,
     /// Lets a test simulate an `Event` the real main thread would send but that the fake
     /// handler doesn't model — e.g. `WindowSpawned`, which (unlike `WindowClosed`) is never
     /// the reply to a `LuaRequest`: in the real app it fires from `WindowState::show()` once
@@ -611,7 +622,7 @@ impl Harness {
         let (request_tx, request_rx) = std::sync::mpsc::sync_channel(20);
         let request_sender = RequestSender::new(request_tx, event_poster);
 
-        let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = async_channel::unbounded();
         let event_tx_clone = event_tx.clone();
         let recorded = Arc::new(Mutex::new(Vec::new()));
         {
@@ -722,7 +733,7 @@ impl Harness {
     /// Simulate an `Event` the fake handler doesn't produce itself — see the field doc on
     /// [`Harness::event_tx`].
     pub(super) fn send_event(&self, event: Event) {
-        let _ = self.event_tx.send(event);
+        let _ = self.event_tx.try_send(event);
     }
 
     pub(super) fn run_entrypoint(&mut self, entrypoint: &str) -> mlua::Result<()> {
@@ -740,22 +751,12 @@ impl Harness {
         }
     }
 
-    /// Advances paused virtual time so `after()`/`every()` timers due within `duration` fire,
-    /// then delivers any resulting events.
+    /// Advances the test's manual clock (see [`run_test`]) so `after()`/`every()` timers due
+    /// within `duration` fire, in deadline order, then delivers any resulting events.
     pub(super) async fn advance(&mut self, duration: Duration) {
-        // Advancing in one large jump can skip over intermediate timers that only get
-        // (re-)armed as a side effect of an earlier one firing (e.g. `Interval`'s next
-        // `tick()` call, made fresh each loop iteration in `interval.rs`) -- stepping in small
-        // increments, yielding between each, gives every one of them a chance to register and
-        // fire in order.
-        let step = Duration::from_millis(10);
-        let mut remaining = duration;
-        while remaining > Duration::ZERO {
-            let this_step = step.min(remaining);
-            tokio::time::advance(this_step).await;
-            tokio::task::yield_now().await;
-            remaining -= this_step;
-        }
+        crate::exec::ManualClock::current()
+            .expect("Harness::advance needs a manual clock: run the test with `run_test`")
+            .advance(duration);
         self.pump_events();
     }
 

@@ -1,12 +1,14 @@
 //! Compositor shortcuts for Wayland. Never fall back to X11 RECORD on this path.
 use anyhow::{Context, Result, bail, ensure};
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut, Shortcut};
+use futures_lite::future::or;
 use futures_util::StreamExt;
+use shared::sync::watch;
 use shared::{ipc::control::StopShortcutStatus as Status, user_config::Key};
-use tokio::sync::{mpsc, watch};
 
 use super::ConfigureRequest;
 use crate::control::ControlMessage;
+use crate::util::recv_or_pending;
 
 const SHORTCUT_ID: &str = "stop-immediately";
 const MEDIA_KEYS: &str = "org.gnome.settings-daemon.plugins.media-keys";
@@ -27,7 +29,7 @@ fn is_gnome() -> bool {
         .any(|s| s.eq_ignore_ascii_case("gnome"))
 }
 
-async fn publish(tx: &mpsc::Sender<ControlMessage>, status: Status) {
+async fn publish(tx: &async_channel::Sender<ControlMessage>, status: Status) {
     let _ = tx.send(ControlMessage::StopShortcutChanged(status)).await;
 }
 
@@ -39,9 +41,9 @@ fn refuse(reply: ConfigureRequest) {
 }
 
 pub async fn run(
-    tx: mpsc::Sender<ControlMessage>,
+    tx: async_channel::Sender<ControlMessage>,
     mut keys: watch::Receiver<Key>,
-    mut configure: mpsc::Receiver<ConfigureRequest>,
+    mut configure: async_channel::Receiver<ConfigureRequest>,
 ) {
     loop {
         let key = keys.borrow_and_update().clone();
@@ -50,10 +52,14 @@ pub async fn run(
         // sessions, including cancellation while the user is still in the permission dialog.
         let result = match zbus::Connection::session().await {
             Ok(connection) => {
-                let result = tokio::select! {
-                    result = run_connected(&connection, &key, &tx, &mut configure) => Some(result),
-                    _ = keys.changed() => None,
-                };
+                let result = or(
+                    async { Some(run_connected(&connection, &key, &tx, &mut configure).await) },
+                    async {
+                        let _ = keys.changed().await;
+                        None
+                    },
+                )
+                .await;
                 let _ = connection.close().await;
                 result
             }
@@ -72,14 +78,18 @@ pub async fn run(
             // Wait for a new key, refusing settings requests meanwhile: queued, they'd open the
             // desktop's settings out of nowhere once a session came back.
             loop {
-                tokio::select! {
-                    changed = keys.changed() => {
-                        if changed.is_err() {
-                            return;
-                        }
-                        break;
-                    }
-                    Some(reply) = configure.recv() => refuse(reply),
+                enum Wake {
+                    Key(bool),
+                    Configure(ConfigureRequest),
+                }
+                let wake = or(async { Wake::Key(keys.changed().await.is_ok()) }, async {
+                    Wake::Configure(recv_or_pending(&configure).await)
+                })
+                .await;
+                match wake {
+                    Wake::Key(false) => return,
+                    Wake::Key(true) => break,
+                    Wake::Configure(reply) => refuse(reply),
                 }
             }
         } else if keys.has_changed().is_err() {
@@ -91,12 +101,12 @@ pub async fn run(
 async fn run_connected(
     connection: &zbus::Connection,
     key: &Key,
-    tx: &mpsc::Sender<ControlMessage>,
-    configure: &mut mpsc::Receiver<ConfigureRequest>,
+    tx: &async_channel::Sender<ControlMessage>,
+    configure: &mut async_channel::Receiver<ConfigureRequest>,
 ) -> Result<()> {
     let introspection = zbus::fdo::IntrospectableProxy::builder(connection)
-        .destination("org.freedesktop.portal.Desktop")?
-        .path("/org/freedesktop/portal/desktop")?
+        .destination("org.freedesktop.portal.Desktop")
+        .path("/org/freedesktop/portal/desktop")
         .build()
         .await?
         .introspect()
@@ -116,12 +126,19 @@ async fn run_connected(
                     },
                 };
                 publish(tx, status).await;
-                let pause = tokio::time::sleep(std::time::Duration::from_secs(3));
-                tokio::pin!(pause);
+                let mut pause = smol::Timer::after(std::time::Duration::from_secs(3));
                 loop {
-                    tokio::select! {
-                        _ = &mut pause => break,
-                        Some(reply) = configure.recv() => refuse(reply),
+                    let reply = or(
+                        async {
+                            (&mut pause).await;
+                            None
+                        },
+                        async { Some(recv_or_pending(&configure).await) },
+                    )
+                    .await;
+                    match reply {
+                        None => break,
+                        Some(reply) => refuse(reply),
                     }
                 }
             }
@@ -130,7 +147,7 @@ async fn run_connected(
             message: "This desktop has no GlobalShortcuts portal. Bind a desktop shortcut to lewdware-supervisor stop-immediately.".into(),
             can_setup: false,
         }).await;
-        while let Some(reply) = configure.recv().await {
+        while let Ok(reply) = configure.recv().await {
             refuse(reply);
         }
         return std::future::pending().await;
@@ -160,31 +177,56 @@ async fn run_connected(
         .response()?;
     publish(tx, portal_status(response.shortcuts(), can_configure)).await;
     loop {
-        tokio::select! {
-            event = activated.next() => {
+        enum Wake<A, C> {
+            Activated(Option<A>),
+            Changed(Option<C>),
+            Configure(ConfigureRequest),
+            Closed,
+        }
+        // Each branch is cancellation-safe: stream `next` and channel `recv` keep their item
+        // until polled to completion. A closed `configure` channel parks its branch.
+        let wake = or(
+            or(async { Wake::Activated(activated.next().await) }, async {
+                Wake::Changed(changed.next().await)
+            }),
+            or(
+                async { Wake::Configure(recv_or_pending(&configure).await) },
+                async {
+                    closed.next().await;
+                    Wake::Closed
+                },
+            ),
+        )
+        .await;
+        match wake {
+            Wake::Activated(event) => {
                 let event = event.context("GlobalShortcuts activation stream ended")?;
-                if event.session_handle().as_str() == session_path && event.shortcut_id() == SHORTCUT_ID {
+                if event.session_handle().as_str() == session_path
+                    && event.shortcut_id() == SHORTCUT_ID
+                {
                     tx.send(ControlMessage::StopKeyPressed).await?;
                 }
             }
-            event = changed.next() => {
+            Wake::Changed(event) => {
                 let event = event.context("GlobalShortcuts change stream ended")?;
                 if event.session_handle().as_str() == session_path {
                     publish(tx, portal_status(event.shortcuts(), can_configure)).await;
                 }
             }
-            Some(reply) = configure.recv() => {
+            Wake::Configure(reply) => {
                 let result = if can_configure {
                     portal
                         .configure_shortcuts(&session, None, Default::default())
                         .await
                         .context("Opening the desktop's shortcut settings")
                 } else {
-                    Err(anyhow::anyhow!("This desktop can't open its shortcut settings for Lewdware"))
+                    Err(anyhow::anyhow!(
+                        "This desktop can't open its shortcut settings for Lewdware"
+                    ))
                 };
                 let _ = reply.send(result);
             }
-            _ = closed.next() => bail!("Desktop closed the global shortcut session"),
+            Wake::Closed => bail!("Desktop closed the global shortcut session"),
         }
     }
 }
@@ -226,7 +268,7 @@ async fn register_app_id(connection: &zbus::Connection) {
     // The portal finds new desktop entries through a directory monitor, so give it a moment.
     let mut last = err;
     for _ in 0..10 {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        smol::Timer::after(std::time::Duration::from_millis(300)).await;
         match register().await {
             Ok(()) => {
                 tracing::info!(
@@ -366,9 +408,9 @@ fn gnome_trigger(key: &Key) -> Result<String> {
 }
 
 async fn settings(args: &[&str]) -> Result<String> {
-    let mut command = tokio::process::Command::new("gsettings");
+    let mut command = async_process::Command::new("gsettings");
     command.args(args).kill_on_drop(true);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(3), command.output())
+    let output = crate::util::timeout(std::time::Duration::from_secs(3), command.output())
         .await
         .context("gsettings timed out")?
         .context("Could not run gsettings")?;
@@ -587,9 +629,13 @@ mod tests {
             assert!(strings_variant(invalid).is_err(), "{invalid}");
         }
     }
-    #[tokio::test]
+    #[test]
     #[ignore = "run by isolated desktop regression runner"]
-    async fn isolated_regression_gnome() {
+    fn isolated_regression_gnome() {
+        smol::block_on(isolated_regression_gnome_inner());
+    }
+
+    async fn isolated_regression_gnome_inner() {
         assert!(std::env::var_os("LEWDWARE_ISOLATED_TEST").is_some());
         let original = vec![
             "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/",

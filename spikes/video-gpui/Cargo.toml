@@ -10,10 +10,10 @@ publish = false
 # build (zbus's `tokio` feature) breaks gpui apps.
 
 [dependencies]
-gpui-kit = "0.9.0"
+gpui-kit = "0.9.1"
 media-gpui = { path = "../../media-gpui" }
 # Matches lewdware/Cargo.toml.
-ffmpeg-next = "9.0.0"
+ffmpeg-next = "9.1.0"
 anyhow = "1"
 libc = "0.2"
 tracing = "0.1"

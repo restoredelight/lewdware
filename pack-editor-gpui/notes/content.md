@@ -31,7 +31,7 @@ in `pack/tests/content.rs`.
   searchable browser of acceptable files (wallpaper: images; splash: images and videos), capped at
   120 tiles with a "search to narrow" readout; Remove clears the slot (scenery that only the slot
   used leaves with it, as before); Upload... picks a file through rfd and imports it into the slot
-  on the tokio runtime (`ops::content::import_into_slot` over `encode::process_file_into_slot`),
+  on the shared-gpui runtime (`ops::content::import_into_slot` over `encode::process_file_into_slot`),
   holding off suspend, showing busy only after a file is chosen, and noting when the file was
   already in the pack.
 - **Editing model**: one input entity at a time; a field is plain text until clicked. Text commits

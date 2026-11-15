@@ -57,9 +57,9 @@ pub fn run() {
             let (window, _) = gpui_kit::open_window(options, cx, |_, cx| cx.new(shell::Shell::new))
                 .expect("failed to open the window");
 
-            if let Some(mut requests) = show_requests.take() {
+            if let Some(requests) = show_requests.take() {
                 cx.spawn(async move |cx| {
-                    while requests.recv().await.is_some() {
+                    while requests.recv().await.is_ok() {
                         let _ = window.update(cx, |_, window, _| window.activate_window());
                     }
                 })

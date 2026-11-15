@@ -1,8 +1,9 @@
 use std::fs::File;
 
 use anyhow::{Context, Result};
+use async_channel as mpsc;
+use shared::sync::watch;
 use shared::user_config::AppConfig;
-use tokio::sync::mpsc;
 
 use crate::control::{Control, ControlMessage};
 
@@ -21,7 +22,7 @@ pub fn run() -> Result<()> {
     // If a previous run died mid-episode it may have left a pack's wallpaper on the desktop.
     crate::wallpaper::recover_stranded();
 
-    // Loaded once, synchronously, before the tokio runtime exists -- both the stop shortcut
+    // Loaded once, synchronously, before the async executor is running -- both the stop shortcut
     // (unchanged) and the schedule engine (new) need their initial values before anything else
     // spins up.
     let config = shared::user_config::load_config().unwrap_or_else(|err| {
@@ -37,9 +38,8 @@ pub fn run() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn run_linux(config: AppConfig) -> Result<()> {
-    let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(async {
-        let (control_tx, control_rx) = mpsc::channel::<ControlMessage>(64);
+    smol::block_on(async {
+        let (control_tx, control_rx) = mpsc::bounded::<ControlMessage>(64);
         // No icon is created here: the tray task starts empty and only shows one once `Control`
         // publishes a state that warrants it.
         let tray = crate::tray::spawn(control_tx.clone());
@@ -54,8 +54,7 @@ fn run_linux(config: AppConfig) -> Result<()> {
 fn run_non_linux(config: AppConfig) -> Result<()> {
     use tao::event_loop::EventLoopBuilder;
 
-    let rt = tokio::runtime::Runtime::new()?;
-    let (control_tx, control_rx) = mpsc::channel::<ControlMessage>(64);
+    let (control_tx, control_rx) = mpsc::bounded::<ControlMessage>(64);
 
     #[allow(unused_mut)]
     let mut event_loop = EventLoopBuilder::<crate::tray::TrayView>::with_user_event().build();
@@ -72,10 +71,10 @@ fn run_non_linux(config: AppConfig) -> Result<()> {
 
     let tray_control_tx = control_tx.clone();
     let loop_control_tx = control_tx.clone();
-    let tray = rt.block_on(async { crate::tray::spawn(tray_control_tx, proxy) });
+    let tray = crate::tray::spawn(tray_control_tx, proxy);
 
     std::thread::spawn(move || {
-        rt.block_on(run_services(control_tx, control_rx, config, tray));
+        smol::block_on(run_services(control_tx, control_rx, config, tray));
     });
 
     crate::tray::run_event_loop(event_loop, loop_control_tx)
@@ -96,7 +95,7 @@ async fn run_services(
     // Push side of `Request::Subscribe`: Control publishes, the IPC server streams to
     // subscribers. Seeded with an idle status so a subscriber that connects before Control's
     // first publish still gets a coherent snapshot.
-    let (status_tx, status_rx) = tokio::sync::watch::channel(shared::ipc::control::StatusInfo {
+    let (status_tx, status_rx) = watch::channel(shared::ipc::control::StatusInfo {
         session: shared::ipc::control::SessionState::Idle,
         stop_shortcut: Default::default(),
         session_kind: None,
@@ -115,24 +114,30 @@ async fn run_services(
     });
     // Development records are ephemeral and session-scoped. A bounded broadcast channel keeps a
     // slow or disconnected `lw mode dev` client from back-pressuring the engine.
-    let (dev_log_tx, _) = tokio::sync::broadcast::channel(1024);
+    // `async-broadcast` is a ring only while it has an active receiver, so the server keeps an
+    // inactive one and activates a fresh receiver (starting at the tail) per subscriber.
+    let (mut dev_log_tx, dev_log_rx) = async_broadcast::broadcast(1024);
+    // Overflow drops the oldest record instead of blocking the sender; a lagging receiver skips.
+    dev_log_tx.set_overflow(true);
+    let dev_log_rx = dev_log_rx.deactivate();
 
     {
         let control_tx = control_tx.clone();
-        let dev_log_rx = dev_log_tx.subscribe();
-        tokio::spawn(async move {
+        smol::spawn(async move {
             if let Err(err) = crate::ipc_server::run(control_tx, status_rx, dev_log_rx).await {
                 tracing::error!("ipc server exited: {err}");
             }
-        });
+        })
+        .detach();
     }
     {
         let control_tx = control_tx.clone();
-        tokio::spawn(async move {
+        smol::spawn(async move {
             if let Err(err) = crate::engine_link::run(control_tx).await {
                 tracing::error!("engine link server exited: {err}");
             }
-        });
+        })
+        .detach();
     }
 
     Control::new(

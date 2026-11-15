@@ -1,11 +1,10 @@
 use std::time::Duration;
 
 use anyhow::Result;
+use futures_lite::FutureExt;
+use futures_lite::io::{AsyncBufReadExt, BufReader};
 use shared::ipc::engine::{EngineToSupervisor, SupervisorToEngine};
-use shared::ipc::{RecvHalf, SendHalf};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use shared::ipc::{RecvHalf, SendHalf, write_line};
 
 use crate::control::ControlMessage;
 
@@ -19,7 +18,10 @@ pub enum SessionCommand {
     Kill,
     /// Handed off by `engine_link` once the spawned engine's `Hello` has been matched to this
     /// session.
-    AttachLink { recv: RecvHalf, send: SendHalf },
+    AttachLink {
+        reader: BufReader<RecvHalf>,
+        send: SendHalf,
+    },
 }
 
 /// What actually happened when the child exited -- `control.rs` (not this module) decides what
@@ -42,91 +44,107 @@ impl SessionExit {
 /// it `SessionCommand`s.
 pub fn spawn(
     seq: u64,
-    mut cmd: tokio::process::Command,
-    control_tx: mpsc::Sender<ControlMessage>,
-) -> Result<(u32, mpsc::Sender<SessionCommand>)> {
+    mut cmd: async_process::Command,
+    control_tx: async_channel::Sender<ControlMessage>,
+) -> Result<(u32, async_channel::Sender<SessionCommand>)> {
     let mut child = cmd.spawn()?;
-    let pid = child
-        .id()
-        .ok_or_else(|| anyhow::anyhow!("child exited before its pid could be read"))?;
+    let pid = child.id();
 
-    let (cmd_tx, mut cmd_rx) = mpsc::channel::<SessionCommand>(8);
+    let (cmd_tx, cmd_rx) = async_channel::bounded::<SessionCommand>(8);
 
-    tokio::spawn(async move {
+    smol::spawn(async move {
+        enum Wake {
+            Exited(std::io::Result<std::process::ExitStatus>),
+            Command(SessionCommand),
+        }
+
         let mut engine_send: Option<SendHalf> = None;
-        let mut reader_task: Option<JoinHandle<()>> = None;
+        // Dropping a `Task` cancels it, which is the abort the session needs once the child is gone.
+        let mut reader_task: Option<smol::Task<()>> = None;
 
         loop {
-            tokio::select! {
-                status = child.wait() => {
-                    if let Some(rt) = reader_task.take() {
-                        rt.abort();
-                    }
+            // `Child::status` and `Receiver::recv` are both cancellation-safe. A closed command
+            // channel parks its branch (the child is still waited on), as `Some(x) = recv()` did.
+            let wake = async { Wake::Exited(child.status().await) }
+                .or(async { Wake::Command(crate::util::recv_or_pending(&cmd_rx).await) })
+                .await;
+            match wake {
+                Wake::Exited(status) => {
+                    drop(reader_task.take());
                     let _ = control_tx
                         .send(ControlMessage::SessionExited {
                             seq,
-                            exit: SessionExit { status: status.ok(), we_commanded_stop: false },
+                            exit: SessionExit {
+                                status: status.ok(),
+                                we_commanded_stop: false,
+                            },
                         })
                         .await;
                     return;
                 }
-                Some(command) = cmd_rx.recv() => {
-                    match command {
-                        SessionCommand::AttachLink { recv, send } => {
-                            engine_send = Some(send);
-                            let tx = control_tx.clone();
-                            reader_task = Some(tokio::spawn(read_reports(seq, recv, tx)));
-                        }
-                        SessionCommand::Terminate | SessionCommand::Kill => {
-                            let immediate = matches!(command, SessionCommand::Kill);
-
-                            if !immediate && let Some(send) = engine_send.as_mut() {
-                                let _ = send_stop(send).await;
-                            }
-
-                            let grace = if immediate { Duration::ZERO } else { GRACE_PERIOD };
-                            let status = tokio::select! {
-                                s = child.wait() => s,
-                                _ = tokio::time::sleep(grace) => {
-                                    let _ = child.start_kill();
-                                    child.wait().await
-                                }
-                            };
-
-                            if let Some(rt) = reader_task.take() {
-                                rt.abort();
-                            }
-
-                            let _ = control_tx
-                                .send(ControlMessage::SessionExited {
-                                    seq,
-                                    exit: SessionExit { status: status.ok(), we_commanded_stop: true },
-                                })
-                                .await;
-                            return;
-                        }
+                Wake::Command(command) => match command {
+                    SessionCommand::AttachLink { reader, send } => {
+                        engine_send = Some(send);
+                        let tx = control_tx.clone();
+                        reader_task = Some(smol::spawn(read_reports(seq, reader, tx)));
                     }
-                }
+                    SessionCommand::Terminate | SessionCommand::Kill => {
+                        let immediate = matches!(command, SessionCommand::Kill);
+
+                        if !immediate && let Some(send) = engine_send.as_mut() {
+                            let _ = send_stop(send).await;
+                        }
+
+                        let grace = if immediate {
+                            Duration::ZERO
+                        } else {
+                            GRACE_PERIOD
+                        };
+                        let status = match crate::util::timeout(grace, child.status()).await {
+                            Some(status) => status,
+                            None => {
+                                let _ = child.kill();
+                                child.status().await
+                            }
+                        };
+
+                        drop(reader_task.take());
+
+                        let _ = control_tx
+                            .send(ControlMessage::SessionExited {
+                                seq,
+                                exit: SessionExit {
+                                    status: status.ok(),
+                                    we_commanded_stop: true,
+                                },
+                            })
+                            .await;
+                        return;
+                    }
+                },
             }
         }
-    });
+    })
+    .detach();
 
     Ok((pid, cmd_tx))
 }
 
 async fn send_stop(send: &mut SendHalf) -> Result<()> {
-    let mut line = serde_json::to_string(&SupervisorToEngine::Stop)?;
-    line.push('\n');
-    send.write_all(line.as_bytes()).await?;
+    let line = serde_json::to_string(&SupervisorToEngine::Stop)?;
+    write_line(send, &line).await?;
     Ok(())
 }
 
 /// Reads `EngineToSupervisor` reports off the engine-link connection for the lifetime of the
-/// session, forwarding each as a `ControlMessage::EngineReported`. Aborted from the outside (via
-/// the `JoinHandle`) once the session ends, so no explicit exit condition is needed here beyond
+/// session, forwarding each as a `ControlMessage::EngineReported`. Cancelled from the outside (by
+/// dropping its `Task`) once the session ends, so no explicit exit condition is needed here beyond
 /// the connection closing.
-async fn read_reports(seq: u64, recv: RecvHalf, control_tx: mpsc::Sender<ControlMessage>) {
-    let mut reader = BufReader::new(recv);
+async fn read_reports(
+    seq: u64,
+    mut reader: BufReader<RecvHalf>,
+    control_tx: async_channel::Sender<ControlMessage>,
+) {
     let mut line = String::new();
 
     loop {

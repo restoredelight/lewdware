@@ -134,7 +134,10 @@ impl ZipSource {
     }
 
     fn from_archive(archive: ZipArchive<BufReader<fs::File>>) -> anyhow::Result<Self> {
-        let raw_names: Vec<String> = archive.file_names().map(|s| s.to_string()).collect();
+        let raw_names: Vec<String> = archive
+            .file_names()
+            .map(|name| name.map(|name| name.into_owned()))
+            .collect::<Result<_, _>>()?;
         let root_prefix = detect_root_prefix(&raw_names);
 
         let mut entries: Vec<String> = raw_names
@@ -399,7 +402,7 @@ mod tests {
         {
             let file = fs::File::create(&zip_path).unwrap();
             let mut writer = zip::ZipWriter::new(file);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
             writer.start_file("img/a.png", options).unwrap();
             writer.write_all(b"a").unwrap();
             writer.start_file("img/._a.png", options).unwrap();
@@ -421,7 +424,7 @@ mod tests {
         {
             let file = fs::File::create(&zip_path).unwrap();
             let mut writer = zip::ZipWriter::new(file);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
             writer.add_directory("MyPack/img/", options).unwrap();
             writer.finish().unwrap();
         }
@@ -550,7 +553,7 @@ mod tests {
         {
             let file = fs::File::create(&zip_path).unwrap();
             let mut writer = zip::ZipWriter::new(file);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
             writer.start_file("MyPack/info.json", options).unwrap();
             writer.write_all(b"{}").unwrap();
             writer.start_file("MyPack/img/a.png", options).unwrap();

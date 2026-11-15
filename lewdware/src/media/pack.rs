@@ -14,7 +14,6 @@ use shared::{
     pack::{Header, Metadata, read_index},
 };
 use tempfile::NamedTempFile;
-use tokio::sync::oneshot;
 
 use crate::{
     lua::{Media, MediaData},
@@ -396,7 +395,7 @@ impl MediaPack {
         let image = reader.decode()?;
 
         if image.width() != width || image.height() != height {
-            let (tx, rx) = oneshot::channel();
+            let (tx, rx) = async_channel::bounded(1);
 
             rayon::spawn(move || {
                 use fast_image_resize::{
@@ -414,10 +413,11 @@ impl MediaPack {
                             .expect("buffer size is always width * height * 4")
                     })
                     .map_err(|_| MediaError::Internal("Image resizing failed"));
-                let _ = tx.send(result);
+                let _ = tx.send_blocking(result);
             });
 
-            rx.await
+            rx.recv()
+                .await
                 .map_err(|_| MediaError::Internal("Image resizing sender dropped"))?
         } else {
             Ok(image.into_rgba8())

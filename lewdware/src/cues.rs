@@ -10,7 +10,7 @@
 //! (microseconds for video, frames for audio), and so is the pass counting, which each player
 //! tracks for itself.
 
-use tokio::sync::mpsc::UnboundedSender;
+use async_channel::Sender as UnboundedSender;
 
 use crate::lua::{self, ItemId};
 
@@ -91,7 +91,7 @@ impl CueEvents {
 
     /// Never blocks, so it is safe to call from the audio output callback.
     pub fn fire(&self, cue_id: u64) {
-        let _ = self.lua_event_tx.send(lua::Event::Cue {
+        let _ = self.lua_event_tx.try_send(lua::Event::Cue {
             id: self.item_id,
             cue_id,
         });

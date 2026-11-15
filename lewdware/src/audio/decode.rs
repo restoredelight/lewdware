@@ -844,14 +844,14 @@ mod track_source {
         chunks: mpsc::SyncSender<Chunk>,
         commands: mpsc::Sender<AddCue>,
         clock: TrackClock,
-        events: tokio::sync::mpsc::UnboundedReceiver<Event>,
+        events: async_channel::Receiver<Event>,
     }
 
     /// A stereo track at 1000 frames a second, so a frame and a millisecond are the same thing.
     fn track() -> Track {
         let (chunks, rx) = mpsc::sync_channel(16);
         let (commands, commands_rx) = mpsc::channel();
-        let (events_tx, events) = tokio::sync::mpsc::unbounded_channel();
+        let (events_tx, events) = async_channel::unbounded();
         let clock = TrackClock::new(NonZero::new(RATE).unwrap());
 
         let source = TrackSource {

@@ -20,9 +20,8 @@ const SEQUENCE: &[u8] =
 
 async fn open_session(dir: &tempfile::TempDir) -> Session {
     let pack = new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await;
-    tokio::task::spawn_blocking(move || Session::open(pack))
+    blocking::unblock(move || Session::open(pack))
         .await
-        .unwrap()
         .unwrap()
 }
 
@@ -31,164 +30,177 @@ async fn on_ui<T: Send + 'static>(
     session: Session,
     write: impl FnOnce(&mut Session) -> T + Send + 'static,
 ) -> (Session, T) {
-    tokio::task::spawn_blocking(move || {
+    blocking::unblock(move || {
         let mut session = session;
         let value = write(&mut session);
         (session, value)
     })
     .await
-    .unwrap()
 }
 
 // ── Metadata ────────────────────────────────────────────────────────────────────────────────
 
-#[tokio::test(flavor = "multi_thread")]
-async fn renaming_the_pack_updates_the_cached_name_and_undoes() {
-    let dir = tempfile::tempdir().unwrap();
-    let session = open_session(&dir).await;
+#[test]
+fn renaming_the_pack_updates_the_cached_name_and_undoes() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let session = open_session(&dir).await;
 
-    let (session, applied) = on_ui(session, |s| {
-        s.set_metadata(MetadataField::Name("  Renamed  ".into()))
+        let (session, applied) = on_ui(session, |s| {
+            s.set_metadata(MetadataField::Name("  Renamed  ".into()))
+        })
+        .await;
+        let applied = applied.unwrap();
+        assert!(applied.value);
+        assert!(applied.changes.scopes.contains(Scope::Metadata));
+        assert_eq!(applied.history.undo_label.as_deref(), Some("Rename pack"));
+        assert_eq!(session.pack().name(), "Renamed");
+        assert_eq!(session.metadata().name, "Renamed");
+        assert!(!session.pack().is_saved());
+
+        let (session, undone) = on_ui(session, |s| s.undo()).await;
+        undone.unwrap();
+        assert_eq!(session.pack().name(), "Test");
     })
-    .await;
-    let applied = applied.unwrap();
-    assert!(applied.value);
-    assert!(applied.changes.scopes.contains(Scope::Metadata));
-    assert_eq!(applied.history.undo_label.as_deref(), Some("Rename pack"));
-    assert_eq!(session.pack().name(), "Renamed");
-    assert_eq!(session.metadata().name, "Renamed");
-    assert!(!session.pack().is_saved());
-
-    let (session, undone) = on_ui(session, |s| s.undo()).await;
-    undone.unwrap();
-    assert_eq!(session.pack().name(), "Test");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_blank_name_is_refused_and_changes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let session = open_session(&dir).await;
-    let (session, result) = on_ui(session, |s| {
-        s.set_metadata(MetadataField::Name("   ".into()))
+#[test]
+fn a_blank_name_is_refused_and_changes_nothing() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let session = open_session(&dir).await;
+        let (session, result) = on_ui(session, |s| {
+            s.set_metadata(MetadataField::Name("   ".into()))
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(session.pack().name(), "Test");
+        assert!(!session.history().can_undo);
     })
-    .await;
-    assert!(result.is_err());
-    assert_eq!(session.pack().name(), "Test");
-    assert!(!session.history().can_undo);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn optional_fields_trim_and_blank_clears() {
-    let dir = tempfile::tempdir().unwrap();
-    let session = open_session(&dir).await;
-    let (session, _) = on_ui(session, |s| {
-        s.set_metadata(MetadataField::Creator(Some(" Someone ".into())))
+#[test]
+fn optional_fields_trim_and_blank_clears() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let session = open_session(&dir).await;
+        let (session, _) = on_ui(session, |s| {
+            s.set_metadata(MetadataField::Creator(Some(" Someone ".into())))
+                .unwrap();
+            s.set_metadata(MetadataField::Description(Some(
+                "Line one\nLine two\n".into(),
+            )))
             .unwrap();
-        s.set_metadata(MetadataField::Description(Some(
-            "Line one\nLine two\n".into(),
-        )))
-        .unwrap();
-        s.set_metadata(MetadataField::Version(Some("1.0".into())))
-            .unwrap();
-    })
-    .await;
-    let metadata = session.metadata();
-    assert_eq!(metadata.creator.as_deref(), Some("Someone"));
-    assert_eq!(metadata.description.as_deref(), Some("Line one\nLine two"));
-    assert_eq!(metadata.version.as_deref(), Some("1.0"));
+            s.set_metadata(MetadataField::Version(Some("1.0".into())))
+                .unwrap();
+        })
+        .await;
+        let metadata = session.metadata();
+        assert_eq!(metadata.creator.as_deref(), Some("Someone"));
+        assert_eq!(metadata.description.as_deref(), Some("Line one\nLine two"));
+        assert_eq!(metadata.version.as_deref(), Some("1.0"));
 
-    let (session, applied) = on_ui(session, |s| {
-        s.set_metadata(MetadataField::Creator(Some("   ".into())))
+        let (session, applied) = on_ui(session, |s| {
+            s.set_metadata(MetadataField::Creator(Some("   ".into())))
+        })
+        .await;
+        assert!(applied.unwrap().value);
+        assert_eq!(session.metadata().creator, None);
     })
-    .await;
-    assert!(applied.unwrap().value);
-    assert_eq!(session.metadata().creator, None);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn setting_the_same_value_records_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let session = open_session(&dir).await;
-    let (session, applied) = on_ui(session, |s| {
-        s.set_metadata(MetadataField::Name("Test".into()))
+#[test]
+fn setting_the_same_value_records_nothing() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let session = open_session(&dir).await;
+        let (session, applied) = on_ui(session, |s| {
+            s.set_metadata(MetadataField::Name("Test".into()))
+        })
+        .await;
+        let applied = applied.unwrap();
+        assert!(!applied.value);
+        assert!(applied.changes.is_empty());
+        assert!(!session.history().can_undo);
     })
-    .await;
-    let applied = applied.unwrap();
-    assert!(!applied.value);
-    assert!(applied.changes.is_empty());
-    assert!(!session.history().can_undo);
 }
 
 // ── Modes ───────────────────────────────────────────────────────────────────────────────────
 
-#[tokio::test(flavor = "multi_thread")]
-async fn adding_a_mode_describes_it_and_refuses_duplicates() {
-    let dir = tempfile::tempdir().unwrap();
-    let session = open_session(&dir).await;
-    let (session, added) = on_ui(session, |s| s.add_mode(SANDBOX.to_vec())).await;
-    let added = added.unwrap();
-    assert!(added.changes.scopes.contains(Scope::Modes));
-    assert_eq!(added.value.size, SANDBOX.len() as u64);
-    assert!(added
-        .history
-        .undo_label
-        .as_deref()
-        .is_some_and(|label| label.starts_with("Add mode")));
-    assert_eq!(session.modes().unwrap(), vec![added.value.clone()]);
+#[test]
+fn adding_a_mode_describes_it_and_refuses_duplicates() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let session = open_session(&dir).await;
+        let (session, added) = on_ui(session, |s| s.add_mode(SANDBOX.to_vec())).await;
+        let added = added.unwrap();
+        assert!(added.changes.scopes.contains(Scope::Modes));
+        assert_eq!(added.value.size, SANDBOX.len() as u64);
+        assert!(added
+            .history
+            .undo_label
+            .as_deref()
+            .is_some_and(|label| label.starts_with("Add mode")));
+        assert_eq!(session.modes().unwrap(), vec![added.value.clone()]);
 
-    let (session, again) = on_ui(session, |s| s.add_mode(SANDBOX.to_vec())).await;
-    assert!(again
-        .unwrap_err()
-        .to_string()
-        .contains("already in this pack"));
-    let (session, junk) = on_ui(session, |s| s.add_mode(b"not a mode".to_vec())).await;
-    assert!(junk.is_err());
-    assert_eq!(session.modes().unwrap().len(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn removing_the_recommended_mode_clears_the_recommendation_in_one_step() {
-    let dir = tempfile::tempdir().unwrap();
-    let session = open_session(&dir).await;
-    let (session, (sandbox, sequence)) = on_ui(session, |s| {
-        let sandbox = s.add_mode(SANDBOX.to_vec()).unwrap().value;
-        let sequence = s.add_mode(SEQUENCE.to_vec()).unwrap().value;
-        s.set_metadata(MetadataField::RecommendedMode(Some(
-            RecommendedMode::Pack { id: sandbox.id },
-        )))
-        .unwrap();
-        (sandbox, sequence)
+        let (session, again) = on_ui(session, |s| s.add_mode(SANDBOX.to_vec())).await;
+        assert!(again
+            .unwrap_err()
+            .to_string()
+            .contains("already in this pack"));
+        let (session, junk) = on_ui(session, |s| s.add_mode(b"not a mode".to_vec())).await;
+        assert!(junk.is_err());
+        assert_eq!(session.modes().unwrap().len(), 1);
     })
-    .await;
-
-    // Removing a different mode leaves the recommendation alone.
-    let (session, _) = on_ui(session, move |s| s.remove_mode(sequence.id).unwrap()).await;
-    assert_eq!(
-        session.metadata().recommended_mode,
-        Some(RecommendedMode::Pack { id: sandbox.id })
-    );
-
-    let (session, removed) = on_ui(session, move |s| s.remove_mode(sandbox.id)).await;
-    let removed = removed.unwrap();
-    assert!(removed.changes.scopes.contains(Scope::Modes));
-    assert!(removed.changes.scopes.contains(Scope::Metadata));
-    assert_eq!(session.metadata().recommended_mode, None);
-    assert!(session.modes().unwrap().is_empty());
-
-    let (session, _) = on_ui(session, |s| s.undo().unwrap()).await;
-    assert_eq!(session.modes().unwrap().len(), 1);
-    assert_eq!(
-        session.metadata().recommended_mode,
-        Some(RecommendedMode::Pack { id: sandbox.id })
-    );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn removing_a_missing_mode_fails() {
-    let dir = tempfile::tempdir().unwrap();
-    let session = open_session(&dir).await;
-    let (_, result) = on_ui(session, |s| s.remove_mode(42)).await;
-    assert!(result.is_err());
+#[test]
+fn removing_the_recommended_mode_clears_the_recommendation_in_one_step() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let session = open_session(&dir).await;
+        let (session, (sandbox, sequence)) = on_ui(session, |s| {
+            let sandbox = s.add_mode(SANDBOX.to_vec()).unwrap().value;
+            let sequence = s.add_mode(SEQUENCE.to_vec()).unwrap().value;
+            s.set_metadata(MetadataField::RecommendedMode(Some(
+                RecommendedMode::Pack { id: sandbox.id },
+            )))
+            .unwrap();
+            (sandbox, sequence)
+        })
+        .await;
+
+        // Removing a different mode leaves the recommendation alone.
+        let (session, _) = on_ui(session, move |s| s.remove_mode(sequence.id).unwrap()).await;
+        assert_eq!(
+            session.metadata().recommended_mode,
+            Some(RecommendedMode::Pack { id: sandbox.id })
+        );
+
+        let (session, removed) = on_ui(session, move |s| s.remove_mode(sandbox.id)).await;
+        let removed = removed.unwrap();
+        assert!(removed.changes.scopes.contains(Scope::Modes));
+        assert!(removed.changes.scopes.contains(Scope::Metadata));
+        assert_eq!(session.metadata().recommended_mode, None);
+        assert!(session.modes().unwrap().is_empty());
+
+        let (session, _) = on_ui(session, |s| s.undo().unwrap()).await;
+        assert_eq!(session.modes().unwrap().len(), 1);
+        assert_eq!(
+            session.metadata().recommended_mode,
+            Some(RecommendedMode::Pack { id: sandbox.id })
+        );
+    })
+}
+
+#[test]
+fn removing_a_missing_mode_fails() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let session = open_session(&dir).await;
+        let (_, result) = on_ui(session, |s| s.remove_mode(42)).await;
+        assert!(result.is_err());
+    })
 }
 
 // ── Import progress ─────────────────────────────────────────────────────────────────────────
@@ -241,93 +253,202 @@ fn recorder() -> (crate::events::Events, Arc<StdMutex<Vec<ImportEvent>>>) {
     )
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_batch_reports_skips_and_failures_and_always_finishes() {
-    let dir = tempfile::tempdir().unwrap();
-    let pack = new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await;
-    insert_staged_audio(&pack, b"already here").await;
-    let imports = Imports::new(pack.clone());
+#[test]
+fn a_batch_reports_skips_and_failures_and_always_finishes() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await;
+        insert_staged_audio(&pack, b"already here").await;
+        let imports = Imports::new(pack.clone());
 
-    // A copy of a file the pack has (skipped without encoding), and a path that's gone.
-    let duplicate = dir.path().join("copy.opus");
-    std::fs::write(&duplicate, b"already here").unwrap();
-    let missing = dir.path().join("missing.png");
+        // A copy of a file the pack has (skipped without encoding), and a path that's gone.
+        let duplicate = dir.path().join("copy.opus");
+        std::fs::write(&duplicate, b"already here").unwrap();
+        let missing = dir.path().join("missing.png");
 
-    let (events, seen) = recorder();
-    imports
-        .files(
-            vec![duplicate, missing],
-            events,
-            HardwareEncoder::SoftwareFallback,
-        )
-        .await;
+        let (events, seen) = recorder();
+        imports
+            .files(
+                vec![duplicate, missing],
+                events,
+                HardwareEncoder::SoftwareFallback,
+            )
+            .await;
 
-    let seen = seen.lock().unwrap().clone();
-    assert!(matches!(
-        seen.first(),
-        Some(ImportEvent::Start { total: 2 })
-    ));
-    assert!(matches!(seen.last(), Some(ImportEvent::Done)));
-    let mut progress = ImportProgress::default();
-    for event in &seen {
-        progress.apply(event);
-    }
-    assert!(!progress.running());
-    assert_eq!(
-        (progress.done, progress.skipped, progress.errors.len()),
-        (2, 1, 1)
-    );
-    assert_eq!(progress.errors[0].file_name, "missing.png");
+        let seen = seen.lock().unwrap().clone();
+        assert!(matches!(
+            seen.first(),
+            Some(ImportEvent::Start { total: 2 })
+        ));
+        assert!(matches!(seen.last(), Some(ImportEvent::Done)));
+        let mut progress = ImportProgress::default();
+        for event in &seen {
+            progress.apply(event);
+        }
+        assert!(!progress.running());
+        assert_eq!(
+            (progress.done, progress.skipped, progress.errors.len()),
+            (2, 1, 1)
+        );
+        assert_eq!(progress.errors[0].file_name, "missing.png");
 
-    // The session folds the same events in without complaint.
-    let mut session = tokio::task::spawn_blocking(move || Session::open(pack))
-        .await
-        .unwrap()
-        .unwrap();
-    for event in &seen {
-        session.import_event(event).unwrap();
-    }
-    assert_eq!(session.media().len(), 1);
+        // The session folds the same events in without complaint.
+        let mut session = blocking::unblock(move || Session::open(pack))
+            .await
+            .unwrap();
+        for event in &seen {
+            session.import_event(event).unwrap();
+        }
+        assert_eq!(session.media().len(), 1);
+    })
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_closed_importer_imports_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let pack = new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await;
-    let imports = Imports::new(pack.clone());
-    imports.close().await;
+#[test]
+fn a_closed_importer_imports_nothing() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await;
+        let imports = Imports::new(pack.clone());
+        imports.close().await;
 
-    let file = dir.path().join("new.opus");
-    std::fs::write(&file, b"new").unwrap();
-    let (events, seen) = recorder();
-    imports
-        .files(vec![file], events, HardwareEncoder::SoftwareFallback)
-        .await;
-    let seen = seen.lock().unwrap().clone();
-    assert!(matches!(
-        seen.as_slice(),
-        [ImportEvent::Start { .. }, ImportEvent::Done]
-    ));
-    let connection = pack.connection().unwrap();
-    assert!(crate::pack::read_files(&connection, None)
-        .unwrap()
-        .is_empty());
+        let file = dir.path().join("new.opus");
+        std::fs::write(&file, b"new").unwrap();
+        let (events, seen) = recorder();
+        imports
+            .files(vec![file], events, HardwareEncoder::SoftwareFallback)
+            .await;
+        let seen = seen.lock().unwrap().clone();
+        assert!(matches!(
+            seen.as_slice(),
+            [ImportEvent::Start { .. }, ImportEvent::Done]
+        ));
+        let connection = pack.connection().unwrap();
+        assert!(crate::pack::read_files(&connection, None)
+            .unwrap()
+            .is_empty());
+    })
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn stopping_waits_for_a_running_batch() {
-    let dir = tempfile::tempdir().unwrap();
-    let pack = new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await;
-    let imports = Imports::new(pack);
-    let held = imports.exclusive().await;
-    let stop = tokio::spawn(imports.stop());
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(!stop.is_finished());
-    drop(held);
-    tokio::time::timeout(std::time::Duration::from_secs(5), stop)
+#[test]
+fn stopping_waits_for_a_running_batch() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await;
+        let imports = Imports::new(pack);
+        let held = imports.exclusive().await;
+        let stop = smol::spawn(imports.stop());
+        smol::Timer::after(std::time::Duration::from_millis(50)).await;
+        assert!(!stop.is_finished());
+        drop(held);
+        timeout(std::time::Duration::from_secs(5), stop)
+            .await
+            .unwrap();
+    })
+}
+
+/// A draft's first save and Save As reopen the pack at the new file. A running import isn't made
+/// to finish first: its files after the save go into the saved copy, as an undo step of their
+/// own there, and none are lost or land in the old pack.
+#[test]
+fn save_as_hands_a_running_import_over() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = new_test_pack(&dir.path().join("old.lwpack"), dir.path(), "Test").await;
+        hand_over_while_saving(pack, &dir).await;
+    })
+}
+
+/// The draft's folder, where the import stages its encodes, goes once the draft is dropped.
+#[test]
+fn a_drafts_first_save_hands_a_running_import_over() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = Arc::new(MediaPack::new_unsaved(dir.path(), "Test").await.unwrap());
+        hand_over_while_saving(pack, &dir).await;
+    })
+}
+
+async fn hand_over_while_saving(pack: Arc<MediaPack>, dir: &tempfile::TempDir) {
+    {
+        let imports = Imports::new(pack.clone());
+        let count = 16;
+        let files: Vec<_> = (0..count)
+            .map(|index| {
+                let path = dir.path().join(format!("{index}.webp"));
+                let shade = (index * 15) as u8;
+                image::RgbImage::from_pixel(64, 48, image::Rgb([shade, 255 - shade, 90]))
+                    .save(&path)
+                    .unwrap();
+                path
+            })
+            .collect();
+
+        let (events, seen) = recorder();
+        let run = smol::spawn(imports.files(files, events, HardwareEncoder::SoftwareFallback));
+        // Saved once the first file is in, so the rest land after the save.
+        timeout(std::time::Duration::from_secs(60), async {
+            while !seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event, ImportEvent::Added(_)))
+            {
+                smol::Timer::after(std::time::Duration::from_millis(5)).await;
+            }
+        })
         .await
-        .unwrap()
-        .unwrap();
+        .expect("the first file never landed");
+        let mut held = imports.hold().await;
+        let in_before = crate::pack::read_files(&pack.connection().unwrap(), None)
+            .unwrap()
+            .len();
+        let saved = pack
+            .save_as(&dir.path().join("new.lwpack"), |_, _| {})
+            .await
+            .unwrap()
+            .expect("a new file");
+        let saved = Arc::new(saved);
+        held.retarget(saved.clone());
+        drop(held);
+        // As the editor does: a saved pack is discarded, and either is dropped.
+        if !pack.is_untitled() {
+            pack.close_and_discard().await;
+        }
+        drop(pack);
+        timeout(std::time::Duration::from_secs(120), run)
+            .await
+            .expect("the import never finished");
+
+        let seen = seen.lock().unwrap().clone();
+        let errors: Vec<_> = seen
+            .iter()
+            .filter_map(|event| match event {
+                ImportEvent::Error(error) => Some(error.error.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        let added = seen
+            .iter()
+            .filter(|event| matches!(event, ImportEvent::Added(_)))
+            .count();
+        assert_eq!(added, count);
+        let files = crate::pack::read_files(&saved.connection().unwrap(), None).unwrap();
+        assert_eq!(files.len(), count);
+        // Each one readable from the saved pack, not just listed.
+        for file in &files {
+            assert!(!read_back(&saved, file.id).await.is_empty());
+        }
+        if in_before < count {
+            let session = blocking::unblock(move || Session::open(saved))
+                .await
+                .unwrap();
+            assert!(
+                session.history().can_undo,
+                "the files after the save are an undo step in the saved pack"
+            );
+        }
+    }
 }
 
 #[test]
@@ -369,48 +490,51 @@ fn edgeware_zip(path: &Path, entries: &[(&str, &[u8])]) {
     zip.finish().unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_edgeware_zip_becomes_a_named_draft_with_media_waiting() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let source = dir.path().join("pack.zip");
-    edgeware_zip(
-        &source,
-        &[
-            (
-                "info.json",
-                br#"{"name": "Converted", "creator": "Someone"}"#,
-            ),
-            ("img/a.png", b"not really a png"),
-            ("img/b.png", b"nor this"),
-        ],
-    );
+#[test]
+fn an_edgeware_zip_becomes_a_named_draft_with_media_waiting() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let source = dir.path().join("pack.zip");
+        edgeware_zip(
+            &source,
+            &[
+                (
+                    "info.json",
+                    br#"{"name": "Converted", "creator": "Someone"}"#,
+                ),
+                ("img/a.png", b"not really a png"),
+                ("img/b.png", b"nor this"),
+            ],
+        );
 
-    let draft = create_from_edgeware(&source, data.path()).await.unwrap();
-    assert!(draft.pack.is_untitled());
-    assert_eq!(draft.pack.name(), "Converted");
-    assert_eq!(draft.pack.metadata().creator.as_deref(), Some("Someone"));
-    assert_eq!(draft.media.len(), 2);
-    // Seeding the draft isn't an edit to undo.
-    let session = tokio::task::spawn_blocking(move || Session::open(Arc::new(draft.pack)))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(!session.history().can_undo);
+        let draft = create_from_edgeware(&source, data.path()).await.unwrap();
+        assert!(draft.pack.is_untitled());
+        assert_eq!(draft.pack.name(), "Converted");
+        assert_eq!(draft.pack.metadata().creator.as_deref(), Some("Someone"));
+        assert_eq!(draft.media.len(), 2);
+        // Seeding the draft isn't an edit to undo.
+        let session = blocking::unblock(move || Session::open(Arc::new(draft.pack)))
+            .await
+            .unwrap();
+        assert!(!session.history().can_undo);
+    })
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_zip_that_isnt_a_pack_leaves_no_draft() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let source = dir.path().join("other.zip");
-    edgeware_zip(&source, &[("readme.md", b"hello")]);
+#[test]
+fn a_zip_that_isnt_a_pack_leaves_no_draft() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let source = dir.path().join("other.zip");
+        edgeware_zip(&source, &[("readme.md", b"hello")]);
 
-    assert!(create_from_edgeware(&source, data.path()).await.is_err());
-    assert!(
-        create_from_edgeware(&dir.path().join("nothing.zip"), data.path())
-            .await
-            .is_err()
-    );
-    assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+        assert!(create_from_edgeware(&source, data.path()).await.is_err());
+        assert!(
+            create_from_edgeware(&dir.path().join("nothing.zip"), data.path())
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+    })
 }

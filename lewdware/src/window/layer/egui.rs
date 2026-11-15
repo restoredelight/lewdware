@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
+use async_channel::Sender as UnboundedSender;
 use egui::TextEdit;
-use tokio::sync::mpsc::UnboundedSender;
 use winit::{
     dpi::PhysicalPosition,
     event::{Touch, WindowEvent},
@@ -124,7 +124,7 @@ fn send_dialog_interaction(
             values,
         },
     };
-    if lua_event_tx.send(event).is_err() {
+    if lua_event_tx.try_send(event).is_err() {
         tracing::debug!("Couldn't send dialog interaction event: Lua thread has shut down");
     }
 }

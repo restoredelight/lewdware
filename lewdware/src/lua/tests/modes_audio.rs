@@ -4,224 +4,216 @@ use shared::user_config::Volume;
 
 use super::{harness::*, mode_support::*, *};
 
-#[tokio::test(start_paused = true)]
-async fn experience_stage_tag_restricts_background_audio() {
-    LocalSet::new()
-        .run_until(async {
-            const MEDIA: &[(&str, &[&str])] = &[("calm.ogg", &["soft"]), ("harsh.ogg", &["harsh"])];
+#[test]
+fn experience_stage_tag_restricts_background_audio() {
+    run_test(async {
+        const MEDIA: &[(&str, &[&str])] = &[("calm.ogg", &["soft"]), ("harsh.ogg", &["harsh"])];
 
-            let timeline = levels_to_timeline(vec![Level {
-                tags: Some(vec!["harsh".to_string()]),
-                ..Default::default()
-            }]);
+        let timeline = levels_to_timeline(vec![Level {
+            tags: Some(vec!["harsh".to_string()]),
+            ..Default::default()
+        }]);
 
-            let mut config = isolated_experience_process_config();
-            config.insert(
-                "background_audio_enabled".to_string(),
-                OptionValue::Boolean(true),
-            );
+        let mut config = isolated_experience_process_config();
+        config.insert(
+            "background_audio_enabled".to_string(),
+            OptionValue::Boolean(true),
+        );
 
-            let mut harness = Harness::with_pack_and_timeline(
-                &real_experience_mode_sources(),
-                pack_fixture_with_data(MEDIA, None),
-                Content::default(),
-                timeline,
-                config,
-                all_capabilities(),
-                Volume::default(),
-            );
-            harness.run_entrypoint("main.lua").unwrap();
+        let mut harness = Harness::with_pack_and_timeline(
+            &real_experience_mode_sources(),
+            pack_fixture_with_data(MEDIA, None),
+            Content::default(),
+            timeline,
+            config,
+            all_capabilities(),
+            Volume::default(),
+        );
+        harness.run_entrypoint("main.lua").unwrap();
 
-            assert_eq!(
-                harness.recorded(),
-                vec![Recorded::SpawnAudio {
-                    media_id: 2,
-                    volume: 1.0,
-                }],
-                "the stage restricts content to `harsh`, so harsh.ogg is the only background \
+        assert_eq!(
+            harness.recorded(),
+            vec![Recorded::SpawnAudio {
+                media_id: 2,
+                volume: 1.0,
+            }],
+            "the stage restricts content to `harsh`, so harsh.ogg is the only background \
                  track eligible -- calm.ogg must not be picked"
-            );
-        })
-        .await;
+        );
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn experience_stage_audio_switches_once_and_none_retains_it() {
-    LocalSet::new()
-        .run_until(async {
-            const MEDIA: &[(&str, &[&str])] = &[("first.ogg", &[]), ("second.ogg", &[])];
-            let mut timeline = levels_to_timeline(vec![
-                Level::default(),
-                Level {
-                    at_seconds: 0.1,
-                    ..Default::default()
-                },
-                Level {
-                    at_seconds: 0.2,
-                    ..Default::default()
-                },
-            ]);
-            timeline.stages[0].content.audio = Some(1);
-            timeline.stages[1].content.audio = Some(2);
-            // Third remains None: it must retain second. Repeating the second id would likewise
-            // compare equal and avoid a restart.
-            let mut config = isolated_experience_process_config();
-            config.insert(
-                "background_audio_enabled".into(),
-                OptionValue::Boolean(true),
-            );
-            let mut harness = Harness::with_pack_and_timeline(
-                &real_experience_mode_sources(),
-                pack_fixture_with_data(MEDIA, None),
-                Content::default(),
-                timeline,
-                config,
-                all_capabilities(),
-                Volume::default(),
-            );
-            harness.run_entrypoint("main.lua").unwrap();
-            harness.advance(Duration::from_millis(300)).await;
-            let audio: Vec<_> = harness
+#[test]
+fn experience_stage_audio_switches_once_and_none_retains_it() {
+    run_test(async {
+        const MEDIA: &[(&str, &[&str])] = &[("first.ogg", &[]), ("second.ogg", &[])];
+        let mut timeline = levels_to_timeline(vec![
+            Level::default(),
+            Level {
+                at_seconds: 0.1,
+                ..Default::default()
+            },
+            Level {
+                at_seconds: 0.2,
+                ..Default::default()
+            },
+        ]);
+        timeline.stages[0].content.audio = Some(1);
+        timeline.stages[1].content.audio = Some(2);
+        // Third remains None: it must retain second. Repeating the second id would likewise
+        // compare equal and avoid a restart.
+        let mut config = isolated_experience_process_config();
+        config.insert(
+            "background_audio_enabled".into(),
+            OptionValue::Boolean(true),
+        );
+        let mut harness = Harness::with_pack_and_timeline(
+            &real_experience_mode_sources(),
+            pack_fixture_with_data(MEDIA, None),
+            Content::default(),
+            timeline,
+            config,
+            all_capabilities(),
+            Volume::default(),
+        );
+        harness.run_entrypoint("main.lua").unwrap();
+        harness.advance(Duration::from_millis(300)).await;
+        let audio: Vec<_> = harness
+            .recorded()
+            .iter()
+            .filter_map(|entry| match entry {
+                Recorded::SpawnAudio { media_id, .. } => Some(*media_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(audio, vec![1, 2]);
+    });
+}
+
+#[test]
+fn experience_scheduled_sounds_count_towards_stage_end() {
+    run_test(async {
+        use shared::behaviour::{
+            CountScope, EndStrategy, EventCountCondition, EventKind, EventSchedule, Interval,
+        };
+
+        const MEDIA: &[(&str, &[&str])] = &[("sting.ogg", &[shared::tags::POPUP_AUDIO_TAG])];
+        let mut timeline = levels_to_timeline(vec![
+            Level::default(),
+            Level {
+                at_seconds: 100.0,
+                ..Default::default()
+            },
+        ]);
+        let first = &mut timeline.stages[0];
+        first.events.sound = Some(EventSchedule {
+            interval: Interval::Fixed { seconds: 0.05 },
+            initial_delay_seconds: Some(0.01),
+            max_concurrent: None,
+        });
+        first.end = Some(shared::behaviour::StageEnd {
+            duration_seconds: None,
+            event_count: Some(EventCountCondition {
+                event: EventKind::Sound,
+                count: 2,
+                scope: CountScope::Stage,
+            }),
+            strategy: EndStrategy::Any,
+        });
+
+        let mut config = isolated_experience_process_config();
+        config.insert("popup_audio_enabled".into(), OptionValue::Boolean(true));
+        let mut harness = Harness::with_pack_and_timeline(
+            &real_experience_mode_sources(),
+            pack_fixture_with_data(MEDIA, None),
+            Content::default(),
+            timeline,
+            config,
+            all_capabilities(),
+            Volume::default(),
+        );
+        harness.run_entrypoint("main.lua").unwrap();
+        harness.advance(Duration::from_millis(150)).await;
+
+        assert_eq!(
+            harness
+                .recorded()
+                .iter()
+                .filter(|entry| matches!(entry, Recorded::SpawnAudio { media_id: 1, .. }))
+                .count(),
+            2
+        );
+        assert_eq!(
+            harness.eval_number("require('timeline').stage_index()"),
+            2.0
+        );
+    });
+}
+
+#[test]
+fn experience_crossfade_starts_the_next_track_before_the_transition_ends() {
+    run_test(async {
+        use shared::behaviour::TransitionCategory;
+
+        const MEDIA: &[(&str, &[&str])] = &[("first.ogg", &[]), ("second.ogg", &[])];
+        let mut timeline = levels_to_timeline(vec![
+            Level::default(),
+            Level {
+                at_seconds: 0.1,
+                ..Default::default()
+            },
+        ]);
+        timeline.stages[0].content.audio = Some(1);
+        timeline.stages[1].content.audio = Some(2);
+        timeline.transitions[0].duration_seconds = 1.0;
+        timeline.transitions[0].affected = vec![TransitionCategory::Crossfade];
+
+        let mut config = isolated_experience_process_config();
+        config.insert(
+            "background_audio_enabled".into(),
+            OptionValue::Boolean(true),
+        );
+        let mut harness = Harness::with_pack_and_timeline(
+            &real_experience_mode_sources(),
+            pack_fixture_with_data(MEDIA, None),
+            Content::default(),
+            timeline,
+            config,
+            all_capabilities(),
+            Volume::default(),
+        );
+        harness.run_entrypoint("main.lua").unwrap();
+        harness.advance(Duration::from_millis(200)).await;
+
+        let audio: Vec<_> = harness
+            .recorded()
+            .iter()
+            .filter_map(|entry| match entry {
+                Recorded::SpawnAudio { media_id, .. } => Some(*media_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(audio, vec![1, 2]);
+        assert_eq!(
+            harness
                 .recorded()
                 .iter()
                 .filter_map(|entry| match entry {
-                    Recorded::SpawnAudio { media_id, .. } => Some(*media_id),
+                    Recorded::FadeAudioVolume {
+                        volume, duration, ..
+                    } => {
+                        Some((*volume, *duration))
+                    }
                     _ => None,
                 })
-                .collect();
-            assert_eq!(audio, vec![1, 2]);
-        })
-        .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn experience_scheduled_sounds_count_towards_stage_end() {
-    LocalSet::new()
-        .run_until(async {
-            use shared::behaviour::{
-                CountScope, EndStrategy, EventCountCondition, EventKind, EventSchedule, Interval,
-            };
-
-            const MEDIA: &[(&str, &[&str])] = &[("sting.ogg", &[shared::tags::POPUP_AUDIO_TAG])];
-            let mut timeline = levels_to_timeline(vec![
-                Level::default(),
-                Level {
-                    at_seconds: 100.0,
-                    ..Default::default()
-                },
-            ]);
-            let first = &mut timeline.stages[0];
-            first.events.sound = Some(EventSchedule {
-                interval: Interval::Fixed { seconds: 0.05 },
-                initial_delay_seconds: Some(0.01),
-                max_concurrent: None,
-            });
-            first.end = Some(shared::behaviour::StageEnd {
-                duration_seconds: None,
-                event_count: Some(EventCountCondition {
-                    event: EventKind::Sound,
-                    count: 2,
-                    scope: CountScope::Stage,
-                }),
-                strategy: EndStrategy::Any,
-            });
-
-            let mut config = isolated_experience_process_config();
-            config.insert("popup_audio_enabled".into(), OptionValue::Boolean(true));
-            let mut harness = Harness::with_pack_and_timeline(
-                &real_experience_mode_sources(),
-                pack_fixture_with_data(MEDIA, None),
-                Content::default(),
-                timeline,
-                config,
-                all_capabilities(),
-                Volume::default(),
-            );
-            harness.run_entrypoint("main.lua").unwrap();
-            harness.advance(Duration::from_millis(150)).await;
-
-            assert_eq!(
-                harness
-                    .recorded()
-                    .iter()
-                    .filter(|entry| matches!(entry, Recorded::SpawnAudio { media_id: 1, .. }))
-                    .count(),
-                2
-            );
-            assert_eq!(
-                harness.eval_number("require('timeline').stage_index()"),
-                2.0
-            );
-        })
-        .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn experience_crossfade_starts_the_next_track_before_the_transition_ends() {
-    LocalSet::new()
-        .run_until(async {
-            use shared::behaviour::TransitionCategory;
-
-            const MEDIA: &[(&str, &[&str])] = &[("first.ogg", &[]), ("second.ogg", &[])];
-            let mut timeline = levels_to_timeline(vec![
-                Level::default(),
-                Level {
-                    at_seconds: 0.1,
-                    ..Default::default()
-                },
-            ]);
-            timeline.stages[0].content.audio = Some(1);
-            timeline.stages[1].content.audio = Some(2);
-            timeline.transitions[0].duration_seconds = 1.0;
-            timeline.transitions[0].affected = vec![TransitionCategory::Crossfade];
-
-            let mut config = isolated_experience_process_config();
-            config.insert(
-                "background_audio_enabled".into(),
-                OptionValue::Boolean(true),
-            );
-            let mut harness = Harness::with_pack_and_timeline(
-                &real_experience_mode_sources(),
-                pack_fixture_with_data(MEDIA, None),
-                Content::default(),
-                timeline,
-                config,
-                all_capabilities(),
-                Volume::default(),
-            );
-            harness.run_entrypoint("main.lua").unwrap();
-            harness.advance(Duration::from_millis(200)).await;
-
-            let audio: Vec<_> = harness
-                .recorded()
-                .iter()
-                .filter_map(|entry| match entry {
-                    Recorded::SpawnAudio { media_id, .. } => Some(*media_id),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(audio, vec![1, 2]);
-            assert_eq!(
-                harness
-                    .recorded()
-                    .iter()
-                    .filter_map(|entry| match entry {
-                        Recorded::FadeAudioVolume {
-                            volume, duration, ..
-                        } => {
-                            Some((*volume, *duration))
-                        }
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>(),
-                vec![(0.0, 1000), (1.0, 1000)]
-            );
-            assert_eq!(
-                harness.eval_string("require('timeline').phase()"),
-                "transition"
-            );
-        })
-        .await;
+                .collect::<Vec<_>>(),
+            vec![(0.0, 1000), (1.0, 1000)]
+        );
+        assert_eq!(
+            harness.eval_string("require('timeline').phase()"),
+            "transition"
+        );
+    });
 }
 
 /// The fallback that keeps converted packs audible. Edgeware moods tag the images, not the
@@ -229,43 +221,41 @@ async fn experience_crossfade_starts_the_next_track_before_the_transition_ends()
 /// restricted stage silent. An empty narrowed pool falls back to the whole background pool --
 /// interaction rule 5 (empty pools are skip-and-continue), applied to a loop that would
 /// otherwise have no way to restart itself.
-#[tokio::test(start_paused = true)]
-async fn experience_background_audio_falls_back_when_no_track_carries_the_stages_tags() {
-    LocalSet::new()
-        .run_until(async {
-            const MEDIA: &[(&str, &[&str])] = &[("art.avif", &["kinky"]), ("music.ogg", &[])];
+#[test]
+fn experience_background_audio_falls_back_when_no_track_carries_the_stages_tags() {
+    run_test(async {
+        const MEDIA: &[(&str, &[&str])] = &[("art.avif", &["kinky"]), ("music.ogg", &[])];
 
-            let timeline = levels_to_timeline(vec![Level {
-                tags: Some(vec!["kinky".to_string()]),
-                ..Default::default()
-            }]);
+        let timeline = levels_to_timeline(vec![Level {
+            tags: Some(vec!["kinky".to_string()]),
+            ..Default::default()
+        }]);
 
-            let mut config = isolated_experience_process_config();
-            config.insert(
-                "background_audio_enabled".to_string(),
-                OptionValue::Boolean(true),
-            );
+        let mut config = isolated_experience_process_config();
+        config.insert(
+            "background_audio_enabled".to_string(),
+            OptionValue::Boolean(true),
+        );
 
-            let mut harness = Harness::with_pack_and_timeline(
-                &real_experience_mode_sources(),
-                pack_fixture_with_data(MEDIA, None),
-                Content::default(),
-                timeline,
-                config,
-                all_capabilities(),
-                Volume::default(),
-            );
-            harness.run_entrypoint("main.lua").unwrap();
+        let mut harness = Harness::with_pack_and_timeline(
+            &real_experience_mode_sources(),
+            pack_fixture_with_data(MEDIA, None),
+            Content::default(),
+            timeline,
+            config,
+            all_capabilities(),
+            Volume::default(),
+        );
+        harness.run_entrypoint("main.lua").unwrap();
 
-            assert_eq!(
-                harness.recorded(),
-                vec![Recorded::SpawnAudio {
-                    media_id: 2,
-                    volume: 1.0,
-                }],
-                "music.ogg carries none of the stage's tags, but silence is the wrong answer: \
+        assert_eq!(
+            harness.recorded(),
+            vec![Recorded::SpawnAudio {
+                media_id: 2,
+                volume: 1.0,
+            }],
+            "music.ogg carries none of the stage's tags, but silence is the wrong answer: \
                  the narrowed pool is empty, so the whole background pool applies"
-            );
-        })
-        .await;
+        );
+    });
 }

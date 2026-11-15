@@ -19,7 +19,12 @@ pub fn system_appearance() -> Option<Appearance> {
 
 #[cfg(target_os = "linux")]
 fn read_portal() -> Option<Appearance> {
-    let connection = zbus::blocking::Connection::session().ok()?;
+    futures_lite::future::block_on(read_portal_async())
+}
+
+#[cfg(target_os = "linux")]
+async fn read_portal_async() -> Option<Appearance> {
+    let connection = zbus::Connection::session().await.ok()?;
     let reply = connection
         .call_method(
             Some("org.freedesktop.portal.Desktop"),
@@ -28,13 +33,14 @@ fn read_portal() -> Option<Appearance> {
             "Read",
             &("org.freedesktop.appearance", "color-scheme"),
         )
+        .await
         .ok()?;
 
     // Settings.Read returns a variant whose payload can itself be variant-wrapped.
     let body = reply.body();
-    let outer: zbus::zvariant::Value<'_> = body.deserialize().ok()?;
+    let outer: zbus::Variant<'_> = body.deserialize().ok()?;
     let value = match outer {
-        zbus::zvariant::Value::Value(inner) => u32::try_from(*inner).ok()?,
+        zbus::Variant::Variant(inner) => u32::try_from(*inner).ok()?,
         other => u32::try_from(other).ok()?,
     };
 

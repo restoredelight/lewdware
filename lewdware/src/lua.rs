@@ -13,6 +13,7 @@ mod window;
 use std::{cell::RefCell, collections::HashMap, fs::File, io::Cursor, rc::Rc, sync::Arc, thread};
 
 use anyhow::bail;
+use async_channel::Sender as UnboundedSender;
 use mlua::{ExternalResult, Lua, StdLib};
 use shared::{
     behaviour::{Content, Timeline, effective_config, effective_options},
@@ -20,10 +21,6 @@ use shared::{
         Metadata, OptionValue, StoredValue, VERSION_MAJOR, read_mode_metadata, resolve_options,
     },
     user_config::AppConfig,
-};
-use tokio::{
-    sync::{mpsc::UnboundedSender, oneshot},
-    task::LocalSet,
 };
 use uuid::Uuid;
 
@@ -122,7 +119,7 @@ pub type Windows<T> = Rc<RefCell<HashMap<ItemId, Window<T>>>>;
 pub type AudioHandles<T> = Rc<RefCell<HashMap<ItemId, Rc<AudioHandle<T>>>>>;
 
 pub struct LuaThreadHandle {
-    shutdown_tx: Option<oneshot::Sender<()>>,
+    shutdown_tx: Option<async_channel::Sender<()>>,
     join_handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -131,7 +128,7 @@ const SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 impl LuaThreadHandle {
     pub fn shutdown(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
+            let _ = tx.try_send(());
         }
 
         if let Some(handle) = self.join_handle.take() {
@@ -318,15 +315,12 @@ pub fn start_lua_thread<T: EventPoster>(
     std::sync::mpsc::Receiver<LuaRequest>,
     LuaThreadHandle,
 ) {
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = async_channel::unbounded();
     let (request_tx, request_rx) = std::sync::mpsc::sync_channel(20);
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let (shutdown_tx, shutdown_rx) = async_channel::bounded(1);
 
     let join_handle = thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("Failed to build tokio runtime");
+        let executor = crate::exec::enter();
 
         let mut file: Box<dyn ReadSeek> = match config.mode.clone() {
             shared::user_config::Mode::Sandbox => {
@@ -427,8 +421,6 @@ pub fn start_lua_thread<T: EventPoster>(
             Some(pack_info)
         };
 
-        let mut local = LocalSet::new();
-
         let runtime = match LuaRuntime::new(
             mode,
             RequestSender::new(request_tx, event_poster),
@@ -458,7 +450,7 @@ pub fn start_lua_thread<T: EventPoster>(
 
         let runtime_clone = runtime.clone();
 
-        local.spawn_local(async move {
+        crate::exec::spawn_local(async move {
             if let Err(err) = runtime_clone.run_entrypoint(entrypoint) {
                 tracing::error!("{err}");
                 crate::supervisor_link::report(
@@ -469,14 +461,15 @@ pub fn start_lua_thread<T: EventPoster>(
             }
 
             tracing::info!("Code finished");
-        });
+        })
+        .detach();
 
         // Kept alive past the two `spawn_local` calls below (which each move their own clone),
         // so storage can still be flushed synchronously once they're cancelled on shutdown.
         let runtime_for_shutdown = runtime.clone();
 
-        local.spawn_local(async move {
-            while let Some(event) = event_rx.recv().await {
+        let events = crate::exec::spawn_local(async move {
+            while let Ok(event) = event_rx.recv().await {
                 if let Err(err) = runtime.handle_event(event) {
                     tracing::error!("{err}");
                     crate::supervisor_link::report(
@@ -488,30 +481,33 @@ pub fn start_lua_thread<T: EventPoster>(
             }
         });
 
-        rt.block_on(async {
-            tokio::select! {
-                _ = &mut local => {}
-                _ = shutdown_rx => {
-                    tracing::info!("Lua thread received shutdown signal");
-                }
-            }
-        });
+        // Runs until the event channel closes or the main thread asks the Lua thread to stop.
+        crate::exec::run(futures_lite::future::or(
+            async {
+                events.await;
+            },
+            async {
+                let _ = shutdown_rx.recv().await;
+                tracing::info!("Lua thread received shutdown signal");
+            },
+        ));
 
-        // A debounced storage write scheduled on `local` would otherwise never run: `drop(local)`
+        // A debounced storage write scheduled on the executor would otherwise never run: `exec::leave()`
         // below cancels every task still spawned on it, silently losing the last write of the
         // session. Flushing synchronously here, before that drop, guarantees it's persisted.
         if let Err(err) = runtime_for_shutdown.flush_storage() {
             tracing::warn!("Failed to flush lewdware.storage on shutdown: {err}");
         }
 
-        // Cancels any tasks still spawned on `local` (mode scripts almost always have at least
+        // Cancels any tasks still spawned on the executor (mode scripts almost always have at least
         // one `every`/`after` timer running forever, so we get here via the shutdown signal
-        // rather than `local` finishing on its own). This drops the last references to
+        // rather than the events task finishing on its own). This drops the last references to
         // `LuaRuntime` and this thread's `MediaManager` clone. The main thread opened the media
         // manager and holds its own clone too (see `LewdwareApp::new`), so the manager's request
         // channel — and hence its thread's shutdown/temp-file cleanup — is the main thread's
         // responsibility to wait on, not ours.
-        drop(local);
+        crate::exec::leave();
+        drop(executor);
 
         tracing::info!("Thread killed");
     });

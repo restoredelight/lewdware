@@ -29,7 +29,7 @@
 - Import: toolbar "Import" menu (Add files... / Add folder...), actions `ImportFiles` /
   `ImportFolder` (Ctrl/Cmd+I for files) that any view can dispatch (e.g. the library's empty
   state), and dropping files/folders on the window (`on_drop::<ExternalPaths>` on the shell) with
-  the "drop to import" overlay. Imports run on the tokio runtime under `keep_awake`, events come
+  the "drop to import" overlay. Imports run on the shared-gpui runtime under `keep_awake`, events come
   back through a channel and are folded in batches (one `Changed` per batch). One import = one
   undo entry.
 - Import window (bottom right, spawned-window motif): progress bar, "n / m files", Stop, skipped
@@ -56,8 +56,10 @@
   restores from the file, reopens the session, keeps the current view); Ctrl/Cmd+N and +O on the
   start screen; closing (pack or window) is refused while importing ("Stop the import before
   closing the pack."), as in Tauri; close detaches/cancels imports before closing the pack; Save As
-  and a draft's first save wait for running imports (`Imports::exclusive`) because they move the
-  working copy; dropping is disabled while saving.
+  and a draft's first save don't wait for running imports: they hold them (`Imports::hold`, which
+  waits only for the file being added), save, and hand them the new pack (`HeldImports::retarget`),
+  where a batch carries on under an undo entry of its own (November 2026; they used to wait for the
+  whole import); dropping is disabled while saving.
 - Hardware encoder is probed once in the background at startup (`editor::detect_encoder`); an
   import waits on the probe off the UI thread.
 
@@ -107,7 +109,7 @@ _Written at the merge (2026-11-09). Items done since have been removed; the READ
 - `pack-editor-core/src/pack/tests/mod.rs`: `mod lifecycle;` added.
 - New files (mine): `pack-editor-core/src/pack/tests/lifecycle.rs`, `pack-editor-gpui/src/imports.rs`,
   `pack-editor-gpui/src/menu.rs`, `pack-editor-gpui/src/views/pack/{metadata,modes}.rs`.
-- No Cargo.toml changes (converter types are re-exported from core; tokio types stay generic).
+- No Cargo.toml changes (converter types are re-exported from core; async types stay generic).
 
 ## For the merger
 

@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use tokio::sync::mpsc;
+use async_channel as mpsc;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
@@ -33,7 +33,7 @@ pub struct WindowState {
     monitor_position: LogicalPosition<i32>,
     monitor_size: LogicalSize<u32>,
     position: LogicalPosition<i32>,
-    lua_event_tx: mpsc::UnboundedSender<lua::Event>,
+    lua_event_tx: mpsc::Sender<lua::Event>,
     current_move: Option<Move>,
     last_move_update: Instant,
     current_fade: Option<Fade>,
@@ -109,7 +109,7 @@ impl WindowState {
     pub fn new(
         window: Arc<Window>,
         opts: &WindowOpts,
-        lua_event_tx: mpsc::UnboundedSender<lua::Event>,
+        lua_event_tx: mpsc::Sender<lua::Event>,
         popup_id: ItemId,
         event_loop_proxy: EventLoopProxy<UserEvent>,
         redraw_wakeup_pending: Arc<AtomicBool>,
@@ -352,7 +352,7 @@ impl WindowState {
             }
 
             if complete {
-                if let Err(err) = self.lua_event_tx.send(lua::Event::MoveFinish {
+                if let Err(err) = self.lua_event_tx.try_send(lua::Event::MoveFinish {
                     id: self.id,
                     move_id: current_move.id,
                     x: self.position.x,
@@ -414,7 +414,7 @@ impl WindowState {
         }
 
         if is_finished {
-            if let Err(err) = self.lua_event_tx.send(lua::Event::FadeFinish {
+            if let Err(err) = self.lua_event_tx.try_send(lua::Event::FadeFinish {
                 id: self.id,
                 fade_id,
             }) {
@@ -525,7 +525,7 @@ impl WindowState {
     pub fn show(&self) {
         if self
             .lua_event_tx
-            .send(lua::Event::WindowSpawned { id: self.id })
+            .try_send(lua::Event::WindowSpawned { id: self.id })
             .is_err()
         {
             tracing::debug!("Couldn't send WindowSpawned event: Lua thread has shut down");
@@ -563,7 +563,7 @@ impl WindowState {
         self.transparent
     }
 
-    pub fn lua_event_tx(&self) -> &mpsc::UnboundedSender<lua::Event> {
+    pub fn lua_event_tx(&self) -> &mpsc::Sender<lua::Event> {
         &self.lua_event_tx
     }
 

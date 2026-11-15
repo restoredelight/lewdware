@@ -5,7 +5,7 @@ use indexmap::IndexMap;
 use mlua::{Lua, LuaSerdeExt, Value as LuaValue};
 use rusqlite::Connection;
 use serde_json::Value as JsonValue;
-use tokio::task::JoinHandle;
+use smol::Task;
 
 /// Total bytes a mode's storage may hold. Deliberately generous -- this is meant to catch modes
 /// that accidentally accumulate unbounded state (e.g. logging every event forever), not to be a
@@ -33,7 +33,7 @@ struct Inner {
     /// shouldn't be protected from eviction just because they're read every frame).
     cache: IndexMap<String, JsonValue>,
     total_bytes: usize,
-    flush_task: Option<JoinHandle<()>>,
+    flush_task: Option<Task<()>>,
 }
 
 fn storage_path(scope_key: &str) -> anyhow::Result<PathBuf> {
@@ -179,29 +179,28 @@ impl Storage {
     }
 
     /// Synchronously flushes any pending write. Called once, on Lua thread shutdown, since a
-    /// debounced flush scheduled on the (about to be dropped) `LocalSet` would otherwise never
+    /// debounced flush scheduled on the (about to be dropped) executor would otherwise never
     /// run, silently losing the last write in a session.
     pub fn flush_now(&self) -> anyhow::Result<()> {
         let mut inner = self.inner.borrow_mut();
-        if let Some(task) = inner.flush_task.take() {
-            task.abort();
-        }
+        // Dropping the task cancels it.
+        inner.flush_task = None;
         flush(&mut inner)
     }
 }
 
 fn schedule_flush(inner_rc: &Rc<RefCell<Inner>>) {
     let mut inner = inner_rc.borrow_mut();
-    if let Some(task) = inner.flush_task.take() {
-        task.abort();
-    }
-
+    // Replacing the pending task (if any) cancels it.
     let inner_rc = inner_rc.clone();
-    inner.flush_task = Some(tokio::task::spawn_local(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    inner.flush_task = Some(crate::exec::spawn_local(async move {
+        crate::exec::sleep(Duration::from_millis(500)).await;
 
         let mut inner = inner_rc.borrow_mut();
-        inner.flush_task = None;
+        // This task is finishing anyway; detach rather than drop its own handle from inside it.
+        if let Some(task) = inner.flush_task.take() {
+            task.detach();
+        }
         if let Err(err) = flush(&mut inner) {
             tracing::warn!("Failed to flush lewdware.storage: {err}");
         }
@@ -310,66 +309,62 @@ mod tests {
         lua.load(src).eval().unwrap()
     }
 
-    #[tokio::test]
-    async fn set_then_get_roundtrips_primitives() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let (storage, _dir) = temp_storage();
-                let lua = Lua::new();
+    #[test]
+    fn set_then_get_roundtrips_primitives() {
+        crate::exec::run_test(async {
+            let (storage, _dir) = temp_storage();
+            let lua = Lua::new();
 
-                storage
-                    .set("bool".to_string(), LuaValue::Boolean(true))
-                    .unwrap();
-                storage
-                    .set("num".to_string(), LuaValue::Number(1.5))
-                    .unwrap();
-                storage
-                    .set("str".to_string(), eval(&lua, "\"hello\""))
-                    .unwrap();
+            storage
+                .set("bool".to_string(), LuaValue::Boolean(true))
+                .unwrap();
+            storage
+                .set("num".to_string(), LuaValue::Number(1.5))
+                .unwrap();
+            storage
+                .set("str".to_string(), eval(&lua, "\"hello\""))
+                .unwrap();
 
-                assert_eq!(storage.get(&lua, "bool").unwrap(), LuaValue::Boolean(true));
-                assert_eq!(storage.get(&lua, "num").unwrap(), LuaValue::Number(1.5));
-                assert!(matches!(
-                    storage.get(&lua, "str").unwrap(),
-                    LuaValue::String(_)
-                ));
-                assert_eq!(storage.get(&lua, "missing").unwrap(), LuaValue::Nil);
-            })
-            .await;
+            assert_eq!(storage.get(&lua, "bool").unwrap(), LuaValue::Boolean(true));
+            assert_eq!(storage.get(&lua, "num").unwrap(), LuaValue::Number(1.5));
+            assert!(matches!(
+                storage.get(&lua, "str").unwrap(),
+                LuaValue::String(_)
+            ));
+            assert_eq!(storage.get(&lua, "missing").unwrap(), LuaValue::Nil);
+        });
     }
 
-    #[tokio::test]
-    async fn set_then_get_roundtrips_arrays_and_maps() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let (storage, _dir) = temp_storage();
-                let lua = Lua::new();
+    #[test]
+    fn set_then_get_roundtrips_arrays_and_maps() {
+        crate::exec::run_test(async {
+            let (storage, _dir) = temp_storage();
+            let lua = Lua::new();
 
-                storage
-                    .set("arr".to_string(), eval(&lua, "{1, 2, 3}"))
-                    .unwrap();
-                storage
-                    .set("map".to_string(), eval(&lua, r#"{ a = 1, b = "two" }"#))
-                    .unwrap();
+            storage
+                .set("arr".to_string(), eval(&lua, "{1, 2, 3}"))
+                .unwrap();
+            storage
+                .set("map".to_string(), eval(&lua, r#"{ a = 1, b = "two" }"#))
+                .unwrap();
 
-                let arr = storage.get(&lua, "arr").unwrap();
-                let table = match arr {
-                    LuaValue::Table(t) => t,
-                    _ => panic!("expected a table"),
-                };
-                assert_eq!(table.raw_len(), 3);
-                assert_eq!(table.get::<i64>(1).unwrap(), 1);
-                assert_eq!(table.get::<i64>(3).unwrap(), 3);
+            let arr = storage.get(&lua, "arr").unwrap();
+            let table = match arr {
+                LuaValue::Table(t) => t,
+                _ => panic!("expected a table"),
+            };
+            assert_eq!(table.raw_len(), 3);
+            assert_eq!(table.get::<i64>(1).unwrap(), 1);
+            assert_eq!(table.get::<i64>(3).unwrap(), 3);
 
-                let map = storage.get(&lua, "map").unwrap();
-                let table = match map {
-                    LuaValue::Table(t) => t,
-                    _ => panic!("expected a table"),
-                };
-                assert_eq!(table.get::<i64>("a").unwrap(), 1);
-                assert_eq!(table.get::<String>("b").unwrap(), "two");
-            })
-            .await;
+            let map = storage.get(&lua, "map").unwrap();
+            let table = match map {
+                LuaValue::Table(t) => t,
+                _ => panic!("expected a table"),
+            };
+            assert_eq!(table.get::<i64>("a").unwrap(), 1);
+            assert_eq!(table.get::<String>("b").unwrap(), "two");
+        });
     }
 
     #[test]
@@ -409,74 +404,68 @@ mod tests {
         assert!(err.to_string().contains("too large") || err.to_string().contains("bytes"));
     }
 
-    #[tokio::test]
-    async fn remove_and_clear() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let (storage, _dir) = temp_storage();
-                let lua = Lua::new();
+    #[test]
+    fn remove_and_clear() {
+        crate::exec::run_test(async {
+            let (storage, _dir) = temp_storage();
+            let lua = Lua::new();
 
-                storage
-                    .set("a".to_string(), LuaValue::Boolean(true))
-                    .unwrap();
-                storage
-                    .set("b".to_string(), LuaValue::Boolean(false))
-                    .unwrap();
+            storage
+                .set("a".to_string(), LuaValue::Boolean(true))
+                .unwrap();
+            storage
+                .set("b".to_string(), LuaValue::Boolean(false))
+                .unwrap();
 
-                assert!(storage.remove("a"));
-                assert!(!storage.remove("a"));
-                assert_eq!(storage.get(&lua, "a").unwrap(), LuaValue::Nil);
-                assert_eq!(storage.keys(), vec!["b".to_string()]);
+            assert!(storage.remove("a"));
+            assert!(!storage.remove("a"));
+            assert_eq!(storage.get(&lua, "a").unwrap(), LuaValue::Nil);
+            assert_eq!(storage.keys(), vec!["b".to_string()]);
 
-                storage.clear();
-                assert!(storage.keys().is_empty());
-            })
-            .await;
+            storage.clear();
+            assert!(storage.keys().is_empty());
+        });
     }
 
-    #[tokio::test]
-    async fn eviction_drops_oldest_keys_first_when_over_quota() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let (storage, _dir) = temp_storage();
-                let lua = Lua::new();
+    #[test]
+    fn eviction_drops_oldest_keys_first_when_over_quota() {
+        crate::exec::run_test(async {
+            let (storage, _dir) = temp_storage();
+            let lua = Lua::new();
 
-                let chunk = "x".repeat(MAX_TOTAL_BYTES / 3);
-                for i in 0..5 {
-                    let value = eval(&lua, &format!("\"{chunk}\""));
-                    storage.set(format!("key{i}"), value).unwrap();
-                }
+            let chunk = "x".repeat(MAX_TOTAL_BYTES / 3);
+            for i in 0..5 {
+                let value = eval(&lua, &format!("\"{chunk}\""));
+                storage.set(format!("key{i}"), value).unwrap();
+            }
 
-                // Only ~2 chunks fit under the quota at once; the earliest keys should have been
-                // evicted.
-                assert_eq!(storage.get(&lua, "key0").unwrap(), LuaValue::Nil);
-                assert!(!storage.keys().contains(&"key0".to_string()));
-                assert!(storage.keys().contains(&"key4".to_string()));
+            // Only ~2 chunks fit under the quota at once; the earliest keys should have been
+            // evicted.
+            assert_eq!(storage.get(&lua, "key0").unwrap(), LuaValue::Nil);
+            assert!(!storage.keys().contains(&"key0".to_string()));
+            assert!(storage.keys().contains(&"key4".to_string()));
 
-                let inner = storage.inner.borrow();
-                assert!(inner.total_bytes <= MAX_TOTAL_BYTES);
-            })
-            .await;
+            let inner = storage.inner.borrow();
+            assert!(inner.total_bytes <= MAX_TOTAL_BYTES);
+        });
     }
 
-    #[tokio::test]
-    async fn flush_now_persists_to_disk_and_reopen_reads_it_back() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let (storage, dir) = temp_storage();
-                let lua = Lua::new();
+    #[test]
+    fn flush_now_persists_to_disk_and_reopen_reads_it_back() {
+        crate::exec::run_test(async {
+            let (storage, dir) = temp_storage();
+            let lua = Lua::new();
 
-                storage
-                    .set("persisted".to_string(), eval(&lua, "42"))
-                    .unwrap();
-                storage.flush_now().unwrap();
+            storage
+                .set("persisted".to_string(), eval(&lua, "42"))
+                .unwrap();
+            storage.flush_now().unwrap();
 
-                let reopened = Storage::open_at(dir.path().join("test.db")).unwrap();
-                assert_eq!(
-                    reopened.get(&lua, "persisted").unwrap(),
-                    LuaValue::Integer(42)
-                );
-            })
-            .await;
+            let reopened = Storage::open_at(dir.path().join("test.db")).unwrap();
+            assert_eq!(
+                reopened.get(&lua, "persisted").unwrap(),
+                LuaValue::Integer(42)
+            );
+        });
     }
 }

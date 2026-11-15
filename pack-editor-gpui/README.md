@@ -28,7 +28,7 @@ Never enable zbus's `tokio` feature anywhere in the workspace; see `config-gpui/
 | `binaries/` | The avifenc sidecar, built by `deploy/*/build_avifenc_sidecar.*`. Not committed. Video and audio encode through the linked FFmpeg, in a `--encode-worker` child process; no ffmpeg programs ship. |
 | `THIRD_PARTY_LICENSES.md`, `COPYING.LGPLv2.1` | Licences for the linked FFmpeg and its codec libraries and for the avifenc sidecar; the installers ship both. |
 
-Design tokens, fonts, shared components and the tokio runtime come from `shared-gpui/`.
+Design tokens, fonts, shared components and the async runtime (smol) come from `shared-gpui/`.
 
 ## How a view works
 

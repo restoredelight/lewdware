@@ -23,6 +23,7 @@ mod shutdown;
 mod state;
 mod stop_key;
 mod tray;
+mod util;
 mod wallpaper;
 
 #[derive(Parser)]

@@ -8,6 +8,7 @@ pub mod encode;
 pub mod input_monitoring;
 #[cfg(feature = "ipc")]
 pub mod ipc;
+pub mod sync;
 pub mod logging;
 pub mod mode;
 pub mod monitor;

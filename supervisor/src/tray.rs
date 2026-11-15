@@ -13,7 +13,7 @@
 //! `Control` owns the state and pushes a [`TrayView`] whenever it changes; the backend diffs
 //! nothing and simply applies it.
 
-use tokio::sync::mpsc;
+use async_channel as mpsc;
 
 use crate::control::ControlMessage;
 
@@ -65,7 +65,7 @@ impl TrayUpdater {
     #[cfg(test)]
     pub fn for_test() -> Self {
         Self {
-            tx: mpsc::channel(1).0,
+            tx: mpsc::bounded(1).0,
         }
     }
 
@@ -74,8 +74,8 @@ impl TrayUpdater {
     }
 }
 
-/// Fire-and-forget: tray callbacks run on threads we do not control (a ksni task inside the tokio
-/// runtime, or the OS event loop), where `blocking_send` would either panic or stall the UI.
+/// Fire-and-forget: tray callbacks run on threads we do not control (a ksni task on the async
+/// executor, or the OS event loop), where a blocking send would stall the UI.
 fn send(control_tx: &mpsc::Sender<ControlMessage>, action: TrayAction) {
     if control_tx
         .try_send(ControlMessage::TrayAction { action })
@@ -91,12 +91,12 @@ fn send(control_tx: &mpsc::Sender<ControlMessage>, action: TrayAction) {
 pub fn spawn(control_tx: mpsc::Sender<ControlMessage>) -> TrayUpdater {
     use ksni::TrayMethods;
 
-    let (tx, mut rx) = mpsc::channel::<TrayView>(8);
+    let (tx, rx) = mpsc::bounded::<TrayView>(8);
     let icon_theme_path = install_symbolic_icon().unwrap_or_default();
 
-    tokio::spawn(async move {
+    smol::spawn(async move {
         let mut handle: Option<ksni::Handle<LewdwareTray>> = None;
-        while let Some(TrayView(contents)) = rx.recv().await {
+        while let Ok(TrayView(contents)) = rx.recv().await {
             match (contents, &handle) {
                 (Some(contents), Some(live)) => {
                     live.update(move |tray: &mut LewdwareTray| tray.contents = contents)
@@ -123,7 +123,8 @@ pub fn spawn(control_tx: mpsc::Sender<ControlMessage>) -> TrayUpdater {
                 (None, None) => {}
             }
         }
-    });
+    })
+    .detach();
 
     TrayUpdater { tx }
 }
@@ -228,14 +229,15 @@ pub fn spawn(
     use std::sync::{Arc, Mutex};
     use tray_icon::menu::{MenuEvent, MenuId};
 
-    let (tx, mut rx) = mpsc::channel::<TrayView>(8);
-    tokio::spawn(async move {
-        while let Some(view) = rx.recv().await {
+    let (tx, rx) = mpsc::bounded::<TrayView>(8);
+    smol::spawn(async move {
+        while let Ok(view) = rx.recv().await {
             if proxy.send_event(view).is_err() {
                 break;
             }
         }
-    });
+    })
+    .detach();
 
     // v1 registered `set_event_handler(Some(move |_| ...))`, which ignored the menu id and fired
     // panic for *any* item. Harmless with one item; a panic-on-every-click bug the moment a second

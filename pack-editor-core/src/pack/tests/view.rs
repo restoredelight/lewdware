@@ -2,46 +2,48 @@
 
 use super::*;
 
-#[tokio::test]
-async fn native_preview_range_pins_unsaved_and_saved_bytes_across_saves() {
-    use std::io::{Read, Seek, SeekFrom};
-    let dir = tempfile::tempdir().unwrap();
-    let pack = new_test_pack(&dir.path().join("preview.lwpack"), dir.path(), "Preview").await;
-    let bytes = b"native preview bytes";
-    let id = insert_staged_audio(&pack, bytes).await;
-    let open = || async {
-        pack.get_view()
-            .unwrap()
-            .open_file_range(
-                id,
-                Range {
-                    start: Some(0),
-                    end: None,
-                },
-            )
-            .await
-            .unwrap()
-            .0
-            .into_file_range()
-            .await
-            .unwrap()
-    };
-    // Imported, not saved: already in the pack, straight after the header.
-    let (mut unsaved, offset, length) = open().await;
-    assert_eq!((offset, length), (64, bytes.len() as u64));
-    let mut read = vec![0; length as usize];
-    unsaved.read_exact(&mut read).unwrap();
-    assert_eq!(read, bytes);
-    pack.save().await.unwrap();
-    let (mut archived, offset, length) = open().await;
-    assert_eq!(offset, 64, "a save doesn't move it");
-    insert_staged_audio(&pack, b"another file forces a new save generation").await;
-    pack.save().await.unwrap();
-    archived.seek(SeekFrom::Start(offset)).unwrap();
-    read.resize(length as usize, 0);
-    archived.read_exact(&mut read).unwrap();
-    assert_eq!(read, bytes);
-    pack.close().await;
+#[test]
+fn native_preview_range_pins_unsaved_and_saved_bytes_across_saves() {
+    smol::block_on(async {
+        use std::io::{Read, Seek, SeekFrom};
+        let dir = tempfile::tempdir().unwrap();
+        let pack = new_test_pack(&dir.path().join("preview.lwpack"), dir.path(), "Preview").await;
+        let bytes = b"native preview bytes";
+        let id = insert_staged_audio(&pack, bytes).await;
+        let open = || async {
+            pack.get_view()
+                .unwrap()
+                .open_file_range(
+                    id,
+                    Range {
+                        start: Some(0),
+                        end: None,
+                    },
+                )
+                .await
+                .unwrap()
+                .0
+                .into_file_range()
+                .await
+                .unwrap()
+        };
+        // Imported, not saved: already in the pack, straight after the header.
+        let (mut unsaved, offset, length) = open().await;
+        assert_eq!((offset, length), (64, bytes.len() as u64));
+        let mut read = vec![0; length as usize];
+        unsaved.read_exact(&mut read).unwrap();
+        assert_eq!(read, bytes);
+        pack.save().await.unwrap();
+        let (mut archived, offset, length) = open().await;
+        assert_eq!(offset, 64, "a save doesn't move it");
+        insert_staged_audio(&pack, b"another file forces a new save generation").await;
+        pack.save().await.unwrap();
+        archived.seek(SeekFrom::Start(offset)).unwrap();
+        read.resize(length as usize, 0);
+        archived.read_exact(&mut read).unwrap();
+        assert_eq!(read, bytes);
+        pack.close().await;
+    })
 }
 
 #[test]

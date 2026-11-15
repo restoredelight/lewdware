@@ -8,6 +8,7 @@
 #
 #   shot NAME           screenshot to <out-dir>/NAME.png
 #   click X Y           left-click at window coordinates
+#   dblclick X Y        double-click at window coordinates
 #   move X Y            move the pointer (for hover states)
 #   drag X1 Y1 X2 Y2    press at one point, move in steps, release at the other
 #   key COMBO           xdotool key combo, e.g. shift+Escape, ctrl+a, Tab
@@ -131,6 +132,7 @@ while [[ $# -gt 0 ]]; do
     case $step in
         shot) import -window root "$out/$1.png"; echo "shot $out/$1.png"; shift ;;
         click) xdotool mousemove "$1" "$2" click 1; sleep 0.5; shift 2 ;;
+        dblclick) xdotool mousemove "$1" "$2" click --repeat 2 --delay 60 1; sleep 0.5; shift 2 ;;
         move) xdotool mousemove "$1" "$2"; sleep 0.5; shift 2 ;;
         drag)
             x1=$1 y1=$2 x2=$3 y2=$4; shift 4

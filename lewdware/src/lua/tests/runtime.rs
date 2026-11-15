@@ -4,44 +4,41 @@ use shared::user_config::{Permissions, Volume};
 
 use super::{harness::*, *};
 
-#[tokio::test(start_paused = true)]
-async fn spawn_image_popup_request_stream() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn spawn_image_popup_request_stream() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         local image = lewdware.media.get_image("pic.avif")
                         assert(image ~= nil, "expected fixture image")
                         local window = lewdware.popup.image(image)
                         window:close()
                     "#,
-                )],
-                true,
-            );
+            )],
+            true,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
+        harness.run_entrypoint("main.lua").unwrap();
 
-            assert_eq!(
-                harness.recorded(),
-                vec![
-                    Recorded::SpawnImage { media_id: 1 },
-                    Recorded::CloseWindow { id: ItemId(0) },
-                ]
-            );
-        })
-        .await;
+        assert_eq!(
+            harness.recorded(),
+            vec![
+                Recorded::SpawnImage { media_id: 1 },
+                Recorded::CloseWindow { id: ItemId(0) },
+            ]
+        );
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn window_and_audio_handles_share_one_id_sequence() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn window_and_audio_handles_share_one_id_sequence() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         local image = lewdware.media.get_image("pic.avif")
                         local first = lewdware.popup.image(image)
                         local audio = lewdware.play_audio({
@@ -56,26 +53,24 @@ async fn window_and_audio_handles_share_one_id_sequence() {
                         assert(audio.id == 1)
                         assert(second.id == 2)
                     "#,
-                )],
-                true,
-            );
+            )],
+            true,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
 /// The fixture image carries the tags `red` and `blue`. Exercises the Lua-facing `tags`
 /// argument end-to-end: the plain-list shorthand (= `any`), the `{ any, all, none }` table
 /// form, and the unknown-tag semantics documented in `QueryMediaOpts`.
-#[tokio::test(start_paused = true)]
-async fn tag_filters_accept_shorthand_and_table_forms() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn tag_filters_accept_shorthand_and_table_forms() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         local function count(filter)
                             return #lewdware.media.list_images({ tags = filter })
                         end
@@ -89,23 +84,21 @@ async fn tag_filters_accept_shorthand_and_table_forms() {
                         assert(count({ none = { "unknown" } }) == 1, "unknown none tag excludes nothing")
                         assert(count({ any = { "red" }, none = { "blue" } }) == 0, "fields combine")
                     "#,
-                )],
-                true,
-            );
+            )],
+            true,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn media_tags_and_list_tags() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn media_tags_and_list_tags() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         local image = lewdware.media.get_image("pic.avif")
                         table.sort(image.tags)
                         assert(#image.tags == 2, "expected 2 tags, got " .. #image.tags)
@@ -118,48 +111,44 @@ async fn media_tags_and_list_tags() {
                         assert(tags[1] == "blue")
                         assert(tags[2] == "red")
                     "#,
-                )],
-                true,
-            );
+            )],
+            true,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn timer_stop_prevents_a_pending_firing() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn timer_stop_prevents_a_pending_firing() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         local timer = lewdware.after(1000, function()
                             lewdware.open_link("https://should-not-fire.example")
                         end)
                         timer:stop()
                     "#,
-                )],
-                false,
-            );
+            )],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-            harness.advance(Duration::from_millis(2000)).await;
+        harness.run_entrypoint("main.lua").unwrap();
+        harness.advance(Duration::from_millis(2000)).await;
 
-            assert_eq!(harness.recorded(), vec![]);
-        })
-        .await;
+        assert_eq!(harness.recorded(), vec![]);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn interval_keeps_firing_after_a_callback_errors() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn interval_keeps_firing_after_a_callback_errors() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         COUNT = 0
                         lewdware.every(1000, function()
                             COUNT = COUNT + 1
@@ -169,173 +158,159 @@ async fn interval_keeps_firing_after_a_callback_errors() {
                             lewdware.open_link("tick " .. COUNT)
                         end)
                     "#,
-                )],
-                false,
-            );
+            )],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
+        harness.run_entrypoint("main.lua").unwrap();
 
-            // First tick errors inside the callback -- caught internally by `Interval`'s own
-            // task (see `interval.rs`), so it must not kill the interval or the mode. Advanced
-            // in multiple separate steps and past the nominal 2000ms for two ticks: a blocking
-            // round trip through the fake handler's real OS thread (`open_link`'s request/
-            // reply) eats into the paused clock's slack each time, on top of
-            // `MissedTickBehavior::Delay` scheduling the next tick from when the previous one
-            // actually completed rather than off a fixed schedule.
-            harness.advance(Duration::from_millis(1000)).await;
-            harness.advance(Duration::from_millis(1000)).await;
-            harness.advance(Duration::from_millis(1000)).await;
+        // First tick errors inside the callback -- caught internally by `Interval`'s own
+        // task (see `interval.rs`), so it must not kill the interval or the mode. Advanced in
+        // two separate steps, to check the interval keeps firing across them: the manual clock
+        // is exact, so ticks land at precisely 1000ms and 2000ms.
+        harness.advance(Duration::from_millis(1000)).await;
+        harness.advance(Duration::from_millis(1000)).await;
 
-            // Exactly one recorded request -- tick 1's `open_link` never ran (it errored
-            // first), tick 2's did, proving the interval survived the error and kept firing.
-            assert_eq!(
-                harness.recorded(),
-                vec![Recorded::OpenLink {
-                    url: "tick 2".to_string()
-                }]
-            );
-        })
-        .await;
+        // Exactly one recorded request -- tick 1's `open_link` never ran (it errored
+        // first), tick 2's did, proving the interval survived the error and kept firing.
+        assert_eq!(
+            harness.recorded(),
+            vec![Recorded::OpenLink {
+                url: "tick 2".to_string()
+            }]
+        );
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn require_caches_modules_and_runs_them_once() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[
-                    (
-                        "main.lua",
-                        r#"
+#[test]
+fn require_caches_modules_and_runs_them_once() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[
+                (
+                    "main.lua",
+                    r#"
                             local a1 = require("a")
                             local a2 = require("a")
                             assert(a1.count == 1, "module body should only run once")
                             assert(a1 == a2, "require should return the cached value")
                         "#,
-                    ),
-                    (
-                        "a.lua",
-                        r#"
+                ),
+                (
+                    "a.lua",
+                    r#"
                             COUNT = (COUNT or 0) + 1
                             return { count = COUNT }
                         "#,
-                    ),
-                ],
-                false,
-            );
+                ),
+            ],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn require_detects_circular_dependencies() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[
-                    ("main.lua", r#"require("a")"#),
-                    ("a.lua", r#"require("b")"#),
-                    ("b.lua", r#"require("a")"#),
-                ],
-                false,
-            );
+#[test]
+fn require_detects_circular_dependencies() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[
+                ("main.lua", r#"require("a")"#),
+                ("a.lua", r#"require("b")"#),
+                ("b.lua", r#"require("a")"#),
+            ],
+            false,
+        );
 
-            let err = harness.run_entrypoint("main.lua").unwrap_err();
-            assert!(
-                err.to_string().contains("circular"),
-                "expected a circular-require error, got: {err}"
-            );
-        })
-        .await;
+        let err = harness.run_entrypoint("main.lua").unwrap_err();
+        assert!(
+            err.to_string().contains("circular"),
+            "expected a circular-require error, got: {err}"
+        );
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn lewdware_pack_absent_for_pack_embedded_modes() {
-    LocalSet::new()
-        .run_until(async {
-            // `Harness::new` always builds its `LuaRuntime` with `pack_info: None` -- the
-            // same as what `start_lua_thread` passes for `Mode::Pack`.
-            let mut harness =
-                Harness::new(&[("main.lua", r#"assert(lewdware.pack == nil)"#)], false);
+#[test]
+fn lewdware_pack_absent_for_pack_embedded_modes() {
+    run_test(async {
+        // `Harness::new` always builds its `LuaRuntime` with `pack_info: None` -- the
+        // same as what `start_lua_thread` passes for `Mode::Pack`.
+        let mut harness = Harness::new(&[("main.lua", r#"assert(lewdware.pack == nil)"#)], false);
 
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn lewdware_pack_reflects_pack_metadata_for_standalone_modes() {
-    LocalSet::new()
-        .run_until(async {
-            let pack_file = pack_fixture(false);
-            let event_poster = EmptyPoster();
+#[test]
+fn lewdware_pack_reflects_pack_metadata_for_standalone_modes() {
+    run_test(async {
+        let pack_file = pack_fixture(false);
+        let event_poster = EmptyPoster();
 
-            let (media_manager, _metadata, pack_id) =
-                MediaManager::open(pack_file.path(), event_poster.clone(), None).unwrap();
+        let (media_manager, _metadata, pack_id) =
+            MediaManager::open(pack_file.path(), event_poster.clone(), None).unwrap();
 
-            let (request_tx, _request_rx) = std::sync::mpsc::sync_channel(20);
-            let request_sender = RequestSender::new(request_tx, event_poster);
+        let (request_tx, _request_rx) = std::sync::mpsc::sync_channel(20);
+        let request_sender = RequestSender::new(request_tx, event_poster);
 
-            let pack_info = PackInfo {
-                id: pack_id,
-                metadata: shared::pack::Metadata {
-                    name: "Test Pack".to_string(),
-                    creator: Some("tester".to_string()),
-                    description: None,
-                    version: Some("2.0.0".to_string()),
-                    recommended_mode: None,
-                },
-            };
+        let pack_info = PackInfo {
+            id: pack_id,
+            metadata: shared::pack::Metadata {
+                name: "Test Pack".to_string(),
+                creator: Some("tester".to_string()),
+                description: None,
+                version: Some("2.0.0".to_string()),
+                recommended_mode: None,
+            },
+        };
 
-            let mode = make_mode(&[(
-                "main.lua",
-                r#"
+        let mode = make_mode(&[(
+            "main.lua",
+            r#"
                     assert(lewdware.pack.name == "Test Pack", "wrong name")
                     assert(lewdware.pack.author == "tester", "wrong author")
                     assert(lewdware.pack.version == "2.0.0", "wrong version")
                     assert(type(lewdware.pack.id) == "string", "id should be a string")
                 "#,
-            )]);
+        )]);
 
-            let storage_dir = tempfile::tempdir().unwrap();
-            let storage = storage::Storage::open_at(storage_dir.path().join("test.db")).unwrap();
+        let storage_dir = tempfile::tempdir().unwrap();
+        let storage = storage::Storage::open_at(storage_dir.path().join("test.db")).unwrap();
 
-            let runtime = LuaRuntime::new(
-                mode,
-                request_sender,
-                media_manager,
-                storage,
-                api::ApiOptions {
-                    pack_info: Some(pack_info),
-                    config: HashMap::new(),
-                    content: lua_view(&Content::default(), |_| None),
-                    timeline: lua_view(&Timeline::default(), |_| None),
-                    chrome: ChromeDefaults::default(),
-                    gpu_available: false,
-                    dev_mode: false,
-                },
-                false,
-            )
-            .unwrap();
+        let runtime = LuaRuntime::new(
+            mode,
+            request_sender,
+            media_manager,
+            storage,
+            api::ApiOptions {
+                pack_info: Some(pack_info),
+                config: HashMap::new(),
+                content: lua_view(&Content::default(), |_| None),
+                timeline: lua_view(&Timeline::default(), |_| None),
+                chrome: ChromeDefaults::default(),
+                gpu_available: false,
+                dev_mode: false,
+            },
+            false,
+        )
+        .unwrap();
 
-            runtime.run_entrypoint("main.lua".to_string()).unwrap();
+        runtime.run_entrypoint("main.lua".to_string()).unwrap();
 
-            assert_eq!(
-                runtime
-                    .lua
-                    .globals()
-                    .get::<mlua::Table>("lewdware")
-                    .unwrap()
-                    .get::<mlua::Table>("pack")
-                    .unwrap()
-                    .get::<String>("id")
-                    .unwrap(),
-                pack_id.to_string()
-            );
-        })
-        .await;
+        assert_eq!(
+            runtime
+                .lua
+                .globals()
+                .get::<mlua::Table>("lewdware")
+                .unwrap()
+                .get::<mlua::Table>("pack")
+                .unwrap()
+                .get::<String>("id")
+                .unwrap(),
+            pack_id.to_string()
+        );
+    });
 }
 
 /// Exercises the dev-mode no-op logging path (execution model rule 3) for real, inside an
@@ -344,64 +319,61 @@ async fn lewdware_pack_reflects_pack_metadata_for_standalone_modes() {
 /// subscriber -- which is racy across parallel test threads, see `watchdog.rs`'s test module
 /// doc comment) but whether `dev_log::log_noop`'s `Lua::inspect_stack` call could itself
 /// error or panic inside a real callback and turn a no-op into a hard failure.
-#[tokio::test(start_paused = true)]
-async fn dev_mode_no_op_logging_does_not_break_the_call() {
-    LocalSet::new()
-        .run_until(async {
-            let pack_file = pack_fixture(false);
-            let event_poster = EmptyPoster();
+#[test]
+fn dev_mode_no_op_logging_does_not_break_the_call() {
+    run_test(async {
+        let pack_file = pack_fixture(false);
+        let event_poster = EmptyPoster();
 
-            let (media_manager, _metadata, _pack_id) =
-                MediaManager::open(pack_file.path(), event_poster.clone(), None).unwrap();
+        let (media_manager, _metadata, _pack_id) =
+            MediaManager::open(pack_file.path(), event_poster.clone(), None).unwrap();
 
-            // Timer:stop() never touches the request sender, so this can go nowhere -- no
-            // fake handler thread needed for this test.
-            let (request_tx, _request_rx) = std::sync::mpsc::sync_channel(20);
-            let request_sender = RequestSender::new(request_tx, event_poster);
+        // Timer:stop() never touches the request sender, so this can go nowhere -- no
+        // fake handler thread needed for this test.
+        let (request_tx, _request_rx) = std::sync::mpsc::sync_channel(20);
+        let request_sender = RequestSender::new(request_tx, event_poster);
 
-            let mode = make_mode(&[(
-                "main.lua",
-                r#"
+        let mode = make_mode(&[(
+            "main.lua",
+            r#"
                     local timer = lewdware.after(1000, function() end)
                     assert(timer:stop() == true, "first stop should succeed")
                     assert(timer:stop() == false, "second stop is a no-op, logged in dev mode")
                 "#,
-            )]);
+        )]);
 
-            let storage_dir = tempfile::tempdir().unwrap();
-            let storage = storage::Storage::open_at(storage_dir.path().join("test.db")).unwrap();
+        let storage_dir = tempfile::tempdir().unwrap();
+        let storage = storage::Storage::open_at(storage_dir.path().join("test.db")).unwrap();
 
-            let runtime = LuaRuntime::new(
-                mode,
-                request_sender,
-                media_manager,
-                storage,
-                api::ApiOptions {
-                    pack_info: None,
-                    config: HashMap::new(),
-                    content: lua_view(&Content::default(), |_| None),
-                    timeline: lua_view(&Timeline::default(), |_| None),
-                    chrome: ChromeDefaults::default(),
-                    gpu_available: false,
-                    dev_mode: true,
-                },
-                true,
-            )
-            .unwrap();
+        let runtime = LuaRuntime::new(
+            mode,
+            request_sender,
+            media_manager,
+            storage,
+            api::ApiOptions {
+                pack_info: None,
+                config: HashMap::new(),
+                content: lua_view(&Content::default(), |_| None),
+                timeline: lua_view(&Timeline::default(), |_| None),
+                chrome: ChromeDefaults::default(),
+                gpu_available: false,
+                dev_mode: true,
+            },
+            true,
+        )
+        .unwrap();
 
-            runtime.run_entrypoint("main.lua".to_string()).unwrap();
-        })
-        .await;
+        runtime.run_entrypoint("main.lua".to_string()).unwrap();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn lewdware_storage_get_set_remove_clear_keys_roundtrip() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn lewdware_storage_get_set_remove_clear_keys_roundtrip() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         assert(lewdware.storage.get("count") == nil, "should start empty")
                         assert(#lewdware.storage.keys() == 0)
 
@@ -427,23 +399,21 @@ async fn lewdware_storage_get_set_remove_clear_keys_roundtrip() {
                         lewdware.storage.clear()
                         assert(#lewdware.storage.keys() == 0)
                     "#,
-                )],
-                false,
-            );
+            )],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn lewdware_storage_rejects_unstorable_values_with_a_lua_error() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn lewdware_storage_rejects_unstorable_values_with_a_lua_error() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         local ok, err = pcall(function()
                             lewdware.storage.set("bad", print)
                         end)
@@ -453,24 +423,22 @@ async fn lewdware_storage_rejects_unstorable_values_with_a_lua_error() {
                             "unexpected error: " .. tostring(err)
                         )
                     "#,
-                )],
-                false,
-            );
+            )],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn audio_handle_finished_stops_callbacks_from_firing_again() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[
-                    (
-                        "main.lua",
-                        r#"
+#[test]
+fn audio_handle_finished_stops_callbacks_from_firing_again() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[
+                (
+                    "main.lua",
+                    r#"
                             local audio = lewdware.play_audio(
                                 { id = 0, name = "test", type = "audio", duration = 1.0 }
                             )
@@ -488,10 +456,10 @@ async fn audio_handle_finished_stops_callbacks_from_firing_again() {
 
                             AUDIO = audio
                         "#,
-                    ),
-                    (
-                        "after_finish.lua",
-                        r#"
+                ),
+                (
+                    "after_finish.lua",
+                    r#"
                             assert(AUDIO.finished == true, "finished after AudioFinish event")
                             assert(FINISH_COUNT == 1, "on_finish should fire exactly once")
 
@@ -500,24 +468,23 @@ async fn audio_handle_finished_stops_callbacks_from_firing_again() {
                             assert(AUDIO:set_volume(0.9) == false, "no-op once finished")
                             assert(AUDIO:stop() == false, "no-op once finished")
                         "#,
-                    ),
-                ],
-                false,
-            );
+                ),
+            ],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
+        harness.run_entrypoint("main.lua").unwrap();
 
-            // Simulates a natural finish (or, equally, a decode failure -- both go through
-            // this same event) -- see `AudioHandle::on_finish`'s doc comment.
-            harness.send_event(Event::AudioFinish { id: ItemId(0) });
-            harness.pump_events();
+        // Simulates a natural finish (or, equally, a decode failure -- both go through
+        // this same event) -- see `AudioHandle::on_finish`'s doc comment.
+        harness.send_event(Event::AudioFinish { id: ItemId(0) });
+        harness.pump_events();
 
-            harness.run_entrypoint("after_finish.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("after_finish.lua").unwrap();
+    });
 }
 
-#[tokio::test(start_paused = true)]
+#[test]
 /// Everything `stop()` guarantees synchronously: it reports success, marks the handle finished
 /// at once, does *not* fire the completion callback inline, and is a no-op the second time.
 ///
@@ -531,13 +498,12 @@ async fn audio_handle_finished_stops_callbacks_from_firing_again() {
 /// and the deterministic ones stay. `audio_handle_on_finish_fires_once` covers a finish event
 /// reaching the callback, injecting the event directly instead of racing for it. What is no
 /// longer covered anywhere is specifically that *`stop()` itself* emits that event.
-async fn audio_handle_stop_is_immediate_and_idempotent() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+fn audio_handle_stop_is_immediate_and_idempotent() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         local audio = lewdware.play_audio(
                             { id = 0, name = "test", type = "audio", duration = 1.0 }
                         )
@@ -553,13 +519,12 @@ async fn audio_handle_stop_is_immediate_and_idempotent() {
                         assert(audio:stop() == false, "a second stop is a no-op")
                         assert(audio:pause() == false, "no-op after stop")
                         "#,
-                )],
-                false,
-            );
+            )],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
 /// A callback dispatched from `handle_event` may itself call back into the API and touch the
@@ -569,15 +534,14 @@ async fn audio_handle_stop_is_immediate_and_idempotent() {
 /// `RefCell already borrowed` error, because the lookup's borrow guard, written inline in an
 /// `if let` scrutinee, stayed live for the whole body. Callback errors are logged rather than
 /// propagated, so this asserts on the observable result instead.
-#[tokio::test(start_paused = true)]
-async fn callbacks_can_re_enter_the_collection_they_were_dispatched_from() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[
-                    (
-                        "main.lua",
-                        r#"
+#[test]
+fn callbacks_can_re_enter_the_collection_they_were_dispatched_from() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[
+                (
+                    "main.lua",
+                    r#"
                             CHAINED = nil
                             REOPENED = nil
 
@@ -597,36 +561,34 @@ async fn callbacks_can_re_enter_the_collection_they_were_dispatched_from() {
                             end)
                             window:close()
                         "#,
-                    ),
-                    (
-                        "after.lua",
-                        r#"
+                ),
+                (
+                    "after.lua",
+                    r#"
                             assert(CHAINED ~= nil, "on_finish should be able to play_audio")
                             assert(REOPENED ~= nil, "on_close should be able to spawn a popup")
                         "#,
-                    ),
-                ],
-                true,
-            );
+                ),
+            ],
+            true,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
+        harness.run_entrypoint("main.lua").unwrap();
 
-            harness.send_event(Event::AudioFinish { id: ItemId(0) });
-            harness.pump_events();
+        harness.send_event(Event::AudioFinish { id: ItemId(0) });
+        harness.pump_events();
 
-            harness.run_entrypoint("after.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("after.lua").unwrap();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn video_window_set_loop_succeeds() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn video_window_set_loop_succeeds() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         local video = {
                             id = 0,
                             name = "test",
@@ -641,23 +603,21 @@ async fn video_window_set_loop_succeeds() {
                         assert(window:close() == true)
                         assert(window:set_loop(true) == false, "set_loop on a closed window is a no-op")
                     "#,
-                )],
-                false,
-            );
+            )],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn video_window_set_volume_succeeds() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn video_window_set_volume_succeeds() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         local video = {
                             id = 0,
                             name = "test",
@@ -670,23 +630,21 @@ async fn video_window_set_volume_succeeds() {
                         local window = lewdware.popup.video(video)
                         window:set_volume(0.5)
                     "#,
-                )],
-                false,
-            );
+            )],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn video_window_fade_volume_sends_an_engine_timed_fade() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn video_window_fade_volume_sends_an_engine_timed_fade() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         local video = {
                             id = 0,
                             name = "test",
@@ -699,18 +657,17 @@ async fn video_window_fade_volume_sends_an_engine_timed_fade() {
                         local window = lewdware.popup.video(video)
                         assert(window:fade_volume({ volume=0.25, duration=750 }) == true)
                     "#,
-                )],
-                false,
-            );
+            )],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-            assert!(harness.recorded().iter().any(|entry| matches!(
-                entry,
-                Recorded::FadeVideoVolume { volume, duration: 750, .. }
-                    if (*volume - 0.25).abs() < f32::EPSILON
-            )));
-        })
-        .await;
+        harness.run_entrypoint("main.lua").unwrap();
+        assert!(harness.recorded().iter().any(|entry| matches!(
+            entry,
+            Recorded::FadeVideoVolume { volume, duration: 750, .. }
+                if (*volume - 0.25).abs() < f32::EPSILON
+        )));
+    });
 }
 
 /// The user-owned master volume (`AppConfig.volume`) is independent per channel -- video's
@@ -718,14 +675,13 @@ async fn video_window_fade_volume_sends_an_engine_timed_fade() {
 /// Applied where the raw spawn-time volume from Lua first enters `LewdwareApp` (see
 /// `spawn_video`/`spawn_audio`'s comments), reproduced here in the fake handler (see
 /// `Harness::with_volume`) so the effective volume is exactly what a real session would use.
-#[tokio::test(start_paused = true)]
-async fn master_volume_scales_spawn_time_volume_independently_per_channel() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::with_volume(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn master_volume_scales_spawn_time_volume_independently_per_channel() {
+    run_test(async {
+        let mut harness = Harness::with_volume(
+            &[(
+                "main.lua",
+                r#"
                         local video = {
                             id = 0,
                             name = "test",
@@ -740,41 +696,39 @@ async fn master_volume_scales_spawn_time_volume_independently_per_channel() {
                         local audio = { id = 0, name = "test", type = "audio", duration = 1.0 }
                         lewdware.play_audio(audio, { volume = 0.8 })
                     "#,
-                )],
-                false,
-                Volume {
-                    video: 0.5,
-                    audio: 0.25,
+            )],
+            false,
+            Volume {
+                video: 0.5,
+                audio: 0.25,
+            },
+        );
+
+        harness.run_entrypoint("main.lua").unwrap();
+
+        assert_eq!(
+            harness.recorded(),
+            vec![
+                Recorded::SpawnVideo {
+                    media_id: 0,
+                    volume: 0.3, // 0.6 requested * 0.5 master
                 },
-            );
-
-            harness.run_entrypoint("main.lua").unwrap();
-
-            assert_eq!(
-                harness.recorded(),
-                vec![
-                    Recorded::SpawnVideo {
-                        media_id: 0,
-                        volume: 0.3, // 0.6 requested * 0.5 master
-                    },
-                    Recorded::SpawnAudio {
-                        media_id: 0,
-                        volume: 0.2, // 0.8 requested * 0.25 master
-                    },
-                ]
-            );
-        })
-        .await;
+                Recorded::SpawnAudio {
+                    media_id: 0,
+                    volume: 0.2, // 0.8 requested * 0.25 master
+                },
+            ]
+        );
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn dead_window_semantics() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn dead_window_semantics() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         local image = lewdware.media.get_image("pic.avif")
                         local window = lewdware.popup.image(image)
 
@@ -809,13 +763,12 @@ async fn dead_window_semantics() {
                         assert(window:on_spawn(function() ran = true end) == false)
                         assert(not ran)
                     "#,
-                )],
-                true,
-            );
+            )],
+            true,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
 /// Exercises the Lua-facing side of `Window:on_click()`: registration, fan-out to multiple
@@ -824,15 +777,14 @@ async fn dead_window_semantics() {
 /// + release inside the content area, decorations excluded) lives in the winit/egui rendering
 /// layer (`window/state.rs`, `window/window_type.rs`), which this Lua-only harness
 /// doesn't exercise.
-#[tokio::test(start_paused = true)]
-async fn window_on_click_fires_and_is_a_no_op_when_closed() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[
-                    (
-                        "main.lua",
-                        r#"
+#[test]
+fn window_on_click_fires_and_is_a_no_op_when_closed() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[
+                (
+                    "main.lua",
+                    r#"
                             local image = lewdware.media.get_image("pic.avif")
                             WINDOW = lewdware.popup.image(image)
                             CLICKS = 0
@@ -840,45 +792,43 @@ async fn window_on_click_fires_and_is_a_no_op_when_closed() {
                             assert(WINDOW:on_click(function() CLICKS = CLICKS + 1 end) == true)
                             assert(WINDOW:on_click(function() CLICKS = CLICKS + 1 end) == true)
                         "#,
-                    ),
-                    (
-                        "after_clicks.lua",
-                        r#"
+                ),
+                (
+                    "after_clicks.lua",
+                    r#"
                             assert(CLICKS == 4, "both callbacks should fire on every click")
 
                             assert(WINDOW:close() == true)
                             assert(WINDOW:on_click(function() CLICKS = CLICKS + 1 end) == false)
                         "#,
-                    ),
-                ],
-                true,
-            );
+                ),
+            ],
+            true,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
+        harness.run_entrypoint("main.lua").unwrap();
 
-            harness.send_event(Event::WindowClicked { id: ItemId(0) });
-            harness.send_event(Event::WindowClicked { id: ItemId(0) });
-            harness.pump_events();
+        harness.send_event(Event::WindowClicked { id: ItemId(0) });
+        harness.send_event(Event::WindowClicked { id: ItemId(0) });
+        harness.pump_events();
 
-            harness.run_entrypoint("after_clicks.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("after_clicks.lua").unwrap();
+    });
 }
 
 /// Exercises `Window.spawned`/`Window:on_spawn()` end to end: the field flips only once the
 /// (here, manually injected) `WindowSpawned` event is delivered, callbacks registered before
 /// that fire in registration order, and a callback registered *after* the window has already
-/// spawned still fires -- but queued via `tokio::task::spawn_local`, not inline (execution
+/// spawned still fires -- but queued via `exec::spawn_local`, not inline (execution
 /// model rule 1: no Lewdware function may call back into Lua synchronously).
-#[tokio::test(start_paused = true)]
-async fn window_spawn_fires_callbacks_and_queues_late_registration() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[
-                    (
-                        "main.lua",
-                        r#"
+#[test]
+fn window_spawn_fires_callbacks_and_queues_late_registration() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[
+                (
+                    "main.lua",
+                    r#"
                             local image = lewdware.media.get_image("pic.avif")
                             WINDOW = lewdware.popup.image(image)
                             ORDER = {}
@@ -888,10 +838,10 @@ async fn window_spawn_fires_callbacks_and_queues_late_registration() {
                             WINDOW:on_spawn(function() table.insert(ORDER, "first") end)
                             WINDOW:on_spawn(function() table.insert(ORDER, "second") end)
                         "#,
-                    ),
-                    (
-                        "after_spawn.lua",
-                        r#"
+                ),
+                (
+                    "after_spawn.lua",
+                    r#"
                             assert(WINDOW.spawned == true, "spawned once the event is delivered")
                             assert(#ORDER == 2, "both callbacks should have fired")
                             assert(
@@ -902,31 +852,30 @@ async fn window_spawn_fires_callbacks_and_queues_late_registration() {
                             WINDOW:on_spawn(function() table.insert(ORDER, "late") end)
                             assert(#ORDER == 2, "a late on_spawn callback must not fire inline")
                         "#,
-                    ),
-                    (
-                        "after_queue_runs.lua",
-                        r#"
+                ),
+                (
+                    "after_queue_runs.lua",
+                    r#"
                             assert(#ORDER == 3, "the late callback fires once queued")
                             assert(ORDER[3] == "late")
                         "#,
-                    ),
-                ],
-                true,
-            );
+                ),
+            ],
+            true,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
+        harness.run_entrypoint("main.lua").unwrap();
 
-            harness.send_event(Event::WindowSpawned { id: ItemId(0) });
-            harness.pump_events();
+        harness.send_event(Event::WindowSpawned { id: ItemId(0) });
+        harness.pump_events();
 
-            harness.run_entrypoint("after_spawn.lua").unwrap();
+        harness.run_entrypoint("after_spawn.lua").unwrap();
 
-            // Let the `spawn_local`'d late callback actually run.
-            harness.advance(Duration::from_millis(10)).await;
+        // Let the `spawn_local`'d late callback actually run.
+        harness.advance(Duration::from_millis(10)).await;
 
-            harness.run_entrypoint("after_queue_runs.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("after_queue_runs.lua").unwrap();
+    });
 }
 
 /// Exercises the `lewdware.popup.dialog()` binding end to end: `values()`/`value()` reflect
@@ -934,15 +883,14 @@ async fn window_spawn_fires_callbacks_and_queues_late_registration() {
 /// existed), and `on_select`/`on_submit` (fired here via manually injected events, since the
 /// fake handler doesn't model real button clicks/Enter presses) receive the button/element id
 /// alongside a snapshot of every input's current value.
-#[tokio::test(start_paused = true)]
-async fn dialog_values_update_and_callbacks() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[
-                    (
-                        "main.lua",
-                        r#"
+#[test]
+fn dialog_values_update_and_callbacks() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[
+                (
+                    "main.lua",
+                    r#"
                             DIALOG = lewdware.popup.dialog({
                                 elements = {
                                     { type = "text", text = "Confirm?" },
@@ -964,10 +912,10 @@ async fn dialog_values_update_and_callbacks() {
                                 table.insert(SUBMITS, { element_id, values.name })
                             end)
                         "#,
-                    ),
-                    (
-                        "check_values.lua",
-                        r#"
+                ),
+                (
+                    "check_values.lua",
+                    r#"
                             assert(DIALOG:values().name == "Bob", "initial_value seeds values()")
                             assert(DIALOG:value("name") == "Bob")
                             assert(DIALOG:value("missing") == nil)
@@ -977,10 +925,10 @@ async fn dialog_values_update_and_callbacks() {
 
                             assert(DIALOG:update("missing", { value = "x" }) == false)
                         "#,
-                    ),
-                    (
-                        "check_callbacks.lua",
-                        r#"
+                ),
+                (
+                    "check_callbacks.lua",
+                    r#"
                             assert(#CLICKS == 1, "on_select should have fired once")
                             assert(CLICKS[1][1] == "yes")
                             assert(CLICKS[1][2] == "Alice", "click payload carries live values")
@@ -988,44 +936,42 @@ async fn dialog_values_update_and_callbacks() {
                             assert(#SUBMITS == 1, "on_submit should have fired once")
                             assert(SUBMITS[1][1] == "name")
                         "#,
-                    ),
-                ],
-                false,
-            );
+                ),
+            ],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-            assert_eq!(harness.recorded(), vec![Recorded::SpawnDialog]);
+        harness.run_entrypoint("main.lua").unwrap();
+        assert_eq!(harness.recorded(), vec![Recorded::SpawnDialog]);
 
-            harness.run_entrypoint("check_values.lua").unwrap();
+        harness.run_entrypoint("check_values.lua").unwrap();
 
-            harness.send_event(Event::DialogSelect {
-                id: ItemId(0),
-                button_id: "yes".to_string(),
-                values: HashMap::from([("name".to_string(), "Alice".to_string())]),
-            });
-            harness.send_event(Event::DialogSubmit {
-                id: ItemId(0),
-                element_id: "name".to_string(),
-                values: HashMap::from([("name".to_string(), "Alice".to_string())]),
-            });
-            harness.pump_events();
+        harness.send_event(Event::DialogSelect {
+            id: ItemId(0),
+            button_id: "yes".to_string(),
+            values: HashMap::from([("name".to_string(), "Alice".to_string())]),
+        });
+        harness.send_event(Event::DialogSubmit {
+            id: ItemId(0),
+            element_id: "name".to_string(),
+            values: HashMap::from([("name".to_string(), "Alice".to_string())]),
+        });
+        harness.pump_events();
 
-            harness.run_entrypoint("check_callbacks.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("check_callbacks.lua").unwrap();
+    });
 }
 
 /// `spawn_dialog` validates the "at most one default button" invariant up front (rather than
 /// only at render time), so a mode author gets a clear error instead of ambiguous Enter-key
 /// routing.
-#[tokio::test(start_paused = true)]
-async fn dialog_rejects_more_than_one_default_button() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn dialog_rejects_more_than_one_default_button() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         local ok = pcall(function()
                             lewdware.popup.dialog({
                                 elements = {
@@ -1038,13 +984,12 @@ async fn dialog_rejects_more_than_one_default_button() {
                         end)
                         assert(not ok, "a second default button should be rejected")
                     "#,
-                )],
-                false,
-            );
+            )],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
 /// Capability toggles are the one consent-critical surface the release plan calls out as
@@ -1053,14 +998,13 @@ async fn dialog_rejects_more_than_one_default_button() {
 /// Lua from e.g. no browser being installed) and must leave no side effect, exactly as
 /// `LewdwareApp::open_link`/`show_notification`/`set_wallpaper` behave for real (see
 /// `Harness::with_capabilities`, which mirrors that gating in the fake handler).
-#[tokio::test(start_paused = true)]
-async fn hostile_mode_sees_every_denied_capability_as_false() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::with_capabilities(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn hostile_mode_sees_every_denied_capability_as_false() {
+    run_test(async {
+        let mut harness = Harness::with_capabilities(
+            &[(
+                "main.lua",
+                r#"
                         local image = lewdware.media.get_image("pic.avif")
                         assert(lewdware.wallpaper.set(image) == false,
                             "wallpaper.set should be denied")
@@ -1069,22 +1013,21 @@ async fn hostile_mode_sees_every_denied_capability_as_false() {
                         assert(lewdware.show_notification({ body = "should not fire" }) == false,
                             "show_notification should be denied")
                     "#,
-                )],
-                true,
-                Permissions {
-                    set_wallpaper: false,
-                    open_links: false,
-                    send_notifications: false,
-                },
-            );
+            )],
+            true,
+            Permissions {
+                set_wallpaper: false,
+                open_links: false,
+                send_notifications: false,
+            },
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
+        harness.run_entrypoint("main.lua").unwrap();
 
-            // No side effect leaked through -- in particular, the denied `open_link` never
-            // reached the point the fake handler records it.
-            assert_eq!(harness.recorded(), vec![]);
-        })
-        .await;
+        // No side effect leaked through -- in particular, the denied `open_link` never
+        // reached the point the fake handler records it.
+        assert_eq!(harness.recorded(), vec![]);
+    });
 }
 
 const CUE_VIDEO: &str = r#"
@@ -1116,102 +1059,97 @@ fn cue_event(cue_id: u64) -> Event {
 
 /// A cue reaches the engine with its time, and its callback runs every time the engine says it was
 /// reached -- a looping video reaches it once a pass.
-#[tokio::test(start_paused = true)]
-async fn video_window_on_time_fires_each_time_it_is_reached() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[
-                    ("video.lua", CUE_VIDEO),
-                    (
-                        "main.lua",
-                        r#"
+#[test]
+fn video_window_on_time_fires_each_time_it_is_reached() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[
+                ("video.lua", CUE_VIDEO),
+                (
+                    "main.lua",
+                    r#"
                             require("video")
                             local window = lewdware.popup.video(VIDEO)
 
                             FIRED = 0
                             assert(window:on_time(1500.5, function() FIRED = FIRED + 1 end) == true)
                         "#,
-                    ),
-                ],
-                false,
-            );
+                ),
+            ],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-            assert_eq!(
-                recorded_cues(&harness),
-                vec![Recorded::AddCue {
-                    id: ItemId(0),
-                    cue_id: 0,
-                    time: Duration::from_micros(1_500_500),
-                }]
-            );
+        harness.run_entrypoint("main.lua").unwrap();
+        assert_eq!(
+            recorded_cues(&harness),
+            vec![Recorded::AddCue {
+                id: ItemId(0),
+                cue_id: 0,
+                time: Duration::from_micros(1_500_500),
+            }]
+        );
 
-            harness.send_event(cue_event(0));
-            harness.send_event(cue_event(0));
-            harness.pump_events();
-            assert_eq!(harness.eval_number("FIRED"), 2.0);
-        })
-        .await;
+        harness.send_event(cue_event(0));
+        harness.send_event(cue_event(0));
+        harness.pump_events();
+        assert_eq!(harness.eval_number("FIRED"), 2.0);
+    });
 }
 
 /// Once `close()` returns, cues never run -- even one already queued -- and `on_time` is a no-op.
-#[tokio::test(start_paused = true)]
-async fn closing_a_video_window_drops_its_cues() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[
-                    ("video.lua", CUE_VIDEO),
-                    (
-                        "main.lua",
-                        r#"
+#[test]
+fn closing_a_video_window_drops_its_cues() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[
+                ("video.lua", CUE_VIDEO),
+                (
+                    "main.lua",
+                    r#"
                             require("video")
                             WINDOW = lewdware.popup.video(VIDEO)
 
                             FIRED = 0
                             WINDOW:on_time(100, function() FIRED = FIRED + 1 end)
                         "#,
-                    ),
-                    (
-                        "close.lua",
-                        r#"
+                ),
+                (
+                    "close.lua",
+                    r#"
                             assert(WINDOW:close() == true)
                             assert(
                                 WINDOW:on_time(100, function() FIRED = FIRED + 1 end) == false,
                                 "on_time on a closed window is a no-op"
                             )
                         "#,
-                    ),
-                ],
-                false,
-            );
+                ),
+            ],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
+        harness.run_entrypoint("main.lua").unwrap();
 
-            // Queued before the close, delivered after it.
-            harness.send_event(cue_event(0));
-            harness.run_entrypoint("close.lua").unwrap();
+        // Queued before the close, delivered after it.
+        harness.send_event(cue_event(0));
+        harness.run_entrypoint("close.lua").unwrap();
 
-            assert_eq!(harness.eval_number("FIRED"), 0.0);
-            assert_eq!(
-                recorded_cues(&harness).len(),
-                1,
-                "the no-op cue never reached the engine"
-            );
-        })
-        .await;
+        assert_eq!(harness.eval_number("FIRED"), 0.0);
+        assert_eq!(
+            recorded_cues(&harness).len(),
+            1,
+            "the no-op cue never reached the engine"
+        );
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn audio_handle_on_time_fires_until_the_handle_finishes() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[
-                    (
-                        "main.lua",
-                        r#"
+#[test]
+fn audio_handle_on_time_fires_until_the_handle_finishes() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[
+                (
+                    "main.lua",
+                    r#"
                             AUDIO = lewdware.play_audio(
                                 { id = 0, name = "test", type = "audio", duration = 1.0 }
                             )
@@ -1220,77 +1158,74 @@ async fn audio_handle_on_time_fires_until_the_handle_finishes() {
                             AUDIO:on_time(250, function() table.insert(FIRED, "first") end)
                             AUDIO:on_time(0, function() table.insert(FIRED, "second") end)
                         "#,
-                    ),
-                    (
-                        "after_finish.lua",
-                        r#"
+                ),
+                (
+                    "after_finish.lua",
+                    r#"
                             assert(
                                 AUDIO:on_time(10, function() end) == false,
                                 "on_time on a finished handle is a no-op"
                             )
                         "#,
-                    ),
-                ],
-                false,
-            );
+                ),
+            ],
+            false,
+        );
 
-            harness.run_entrypoint("main.lua").unwrap();
-            assert_eq!(
-                recorded_cues(&harness),
-                vec![
-                    Recorded::AddCue {
-                        id: ItemId(0),
-                        cue_id: 0,
-                        time: Duration::from_millis(250),
-                    },
-                    Recorded::AddCue {
-                        id: ItemId(0),
-                        cue_id: 1,
-                        time: Duration::ZERO,
-                    },
-                ]
-            );
+        harness.run_entrypoint("main.lua").unwrap();
+        assert_eq!(
+            recorded_cues(&harness),
+            vec![
+                Recorded::AddCue {
+                    id: ItemId(0),
+                    cue_id: 0,
+                    time: Duration::from_millis(250),
+                },
+                Recorded::AddCue {
+                    id: ItemId(0),
+                    cue_id: 1,
+                    time: Duration::ZERO,
+                },
+            ]
+        );
 
-            harness.send_event(cue_event(1));
-            harness.send_event(cue_event(0));
-            harness.pump_events();
-            assert_eq!(
-                harness.eval_string("table.concat(FIRED, ',')"),
-                "second,first"
-            );
+        harness.send_event(cue_event(1));
+        harness.send_event(cue_event(0));
+        harness.pump_events();
+        assert_eq!(
+            harness.eval_string("table.concat(FIRED, ',')"),
+            "second,first"
+        );
 
-            harness.send_event(Event::AudioFinish { id: ItemId(0) });
-            harness.send_event(cue_event(0));
-            harness.pump_events();
-            assert_eq!(
-                harness.eval_string("table.concat(FIRED, ',')"),
-                "second,first"
-            );
+        harness.send_event(Event::AudioFinish { id: ItemId(0) });
+        harness.send_event(cue_event(0));
+        harness.pump_events();
+        assert_eq!(
+            harness.eval_string("table.concat(FIRED, ',')"),
+            "second,first"
+        );
 
-            harness.run_entrypoint("after_finish.lua").unwrap();
-        })
-        .await;
+        harness.run_entrypoint("after_finish.lua").unwrap();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn on_time_rejects_a_negative_time() {
-    LocalSet::new()
-        .run_until(async {
-            let mut harness = Harness::new(
-                &[(
-                    "main.lua",
-                    r#"
+#[test]
+fn on_time_rejects_a_negative_time() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
                         local audio = lewdware.play_audio(
                             { id = 0, name = "test", type = "audio", duration = 1.0 }
                         )
                         audio:on_time(-1, function() end)
                     "#,
-                )],
-                false,
-            );
+            )],
+            false,
+        );
 
-            let err = harness.run_entrypoint("main.lua").unwrap_err();
-            assert!(err.to_string().contains("non-negative"), "{err}");
-        })
-        .await;
+        let err = harness.run_entrypoint("main.lua").unwrap_err();
+        assert!(err.to_string().contains("non-negative"), "{err}");
+    });
 }

@@ -20,10 +20,10 @@ pub fn build_command(
     dev: bool,
     dev_stream_id: Option<Uuid>,
     overrides: Option<&SessionOverrides>,
-) -> Result<tokio::process::Command> {
+) -> Result<async_process::Command> {
     let cmd = shared::binaries::find_engine_binary()
         .ok_or_else(|| anyhow!("could not find the lewdware-engine binary"))?;
-    let mut cmd = tokio::process::Command::from(cmd);
+    let mut cmd = async_process::Command::from(cmd);
 
     cmd.arg("--control-token").arg(seq.to_string());
     if dev {

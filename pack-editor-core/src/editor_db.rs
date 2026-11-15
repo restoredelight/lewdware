@@ -32,7 +32,10 @@ pub struct OutdatedWorkingCopy;
 
 impl std::fmt::Display for OutdatedWorkingCopy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "this draft was made by an older development build and can't be opened")
+        write!(
+            f,
+            "this draft was made by an older development build and can't be opened"
+        )
     }
 }
 

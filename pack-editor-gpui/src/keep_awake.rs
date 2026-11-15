@@ -17,14 +17,18 @@ pub struct KeepAwake {
 /// `reason` is shown to the user by some desktops (e.g. KDE's battery applet).
 #[cfg(target_os = "linux")]
 pub async fn acquire(reason: &str) -> KeepAwake {
-    use ashpd::desktop::inhibit::{InhibitFlags, InhibitProxy};
+    use ashpd::desktop::inhibit::{InhibitFlags, InhibitOptions, InhibitProxy};
 
     // The portal, rather than a logind "idle" lock: GNOME and KDE decide idle suspend themselves,
     // and KDE treats logind idle locks as "keep the screen on", which would block the lock screen.
     let request = async {
         InhibitProxy::new()
             .await?
-            .inhibit(None, InhibitFlags::Suspend.into(), reason)
+            .inhibit(
+                None,
+                InhibitFlags::SUSPEND,
+                InhibitOptions::default().set_reason(reason),
+            )
             .await
     }
     .await;

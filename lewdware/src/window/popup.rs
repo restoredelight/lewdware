@@ -231,7 +231,7 @@ impl Popup {
                 id: self.state.popup_id(),
                 cue_id,
             };
-            if self.state.lua_event_tx().send(event).is_err() {
+            if self.state.lua_event_tx().try_send(event).is_err() {
                 tracing::debug!("Couldn't send Cue event: Lua thread has shut down");
             }
         }

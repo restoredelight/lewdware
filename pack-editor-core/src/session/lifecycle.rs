@@ -9,12 +9,13 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
+use async_lock::{Mutex, MutexGuardArc, RwLock, RwLockWriteGuardArc};
 use converter::{ConvertedMedia, ZipSource};
 use shared::behaviour::MediaSlot;
 use shared::encode::HardwareEncoder;
 use shared::pack::Metadata;
-use tokio::sync::{watch, Mutex, OwnedRwLockWriteGuard, RwLock};
+use shared::sync::watch;
 
 use super::{Applied, Session, WriteKind};
 use crate::changes::Scope;
@@ -70,7 +71,7 @@ impl Session {
 /// to stop writing before the pack is closed, discarded or saved somewhere new.
 ///
 /// The pipelines (`encode::process_files`, `import::run_import`) write on pooled connections from
-/// tokio workers and report through [`Events`]; feed those to [`Session::import_event`] and
+/// worker threads and report through [`Events`]; feed those to [`Session::import_event`] and
 /// [`ImportProgress::apply`] on the UI thread.
 pub struct Imports {
     pack: PackState,
@@ -90,7 +91,7 @@ impl Imports {
     }
 
     /// Imports `paths` (files, already resolved with [`media_paths`]) as one batch and one undo
-    /// entry. Run the future on the tokio runtime; it ends with `ImportEvent::Done`.
+    /// entry. Run the future on an executor; it ends with `ImportEvent::Done`.
     pub fn files(
         &self,
         paths: Vec<PathBuf>,
@@ -154,15 +155,44 @@ impl Imports {
     }
 
     /// Waits for running batches to finish (without cancelling them) and holds new ones off
-    /// until the guard drops. For Save As, which moves the pack's working copy.
-    pub fn exclusive(&self) -> impl Future<Output = OwnedRwLockWriteGuard<()>> + Send + 'static {
-        self.lock.clone().write_owned()
+    /// until the guard drops.
+    pub fn exclusive(&self) -> impl Future<Output = RwLockWriteGuardArc<()>> + Send + 'static {
+        let lock = self.lock.clone();
+        async move { lock.write_arc().await }
+    }
+
+    /// Stops running imports writing to the pack until the guard drops, without stopping them:
+    /// a file being added finishes first, and encoding carries on meanwhile. For saving to a new
+    /// file (a draft's first save, Save As), which reopens the pack there: hold, save, then
+    /// [`HeldImports::retarget`] the imports at the new pack, and drop the guard once the editor
+    /// has moved onto it, so every file added after the save goes there and reaches its session.
+    pub fn hold(&self) -> impl Future<Output = HeldImports> + Send + 'static {
+        let pack = self.pack.clone();
+        async move {
+            HeldImports {
+                pack: pack.lock_arc().await,
+            }
+        }
     }
 
     /// A new batch shouldn't inherit an earlier batch's cancellation.
     fn fresh_cancel(&self) -> watch::Receiver<bool> {
         self.cancel.send_replace(false);
         self.cancel.subscribe()
+    }
+}
+
+/// The running imports, kept from writing to the pack (see [`Imports::hold`]).
+pub struct HeldImports {
+    pack: MutexGuardArc<Option<Arc<MediaPack>>>,
+}
+
+impl HeldImports {
+    /// Points the running imports, and any started later, at `pack` once this drops. A batch
+    /// carries on there with an undo entry of its own (`encode::BatchHistory`); one that must
+    /// stay in one pack (a file into a media slot) stops.
+    pub fn retarget(&mut self, pack: Arc<MediaPack>) {
+        *self.pack = Some(pack);
     }
 }
 
@@ -282,9 +312,7 @@ impl EdgewareMedia {
 /// before the draft exists, so an unreadable zip leaves nothing behind.
 pub async fn create_from_edgeware(source: &Path, data_dir: &Path) -> Result<EdgewareDraft> {
     let source = source.to_path_buf();
-    let (zip, output) = tokio::task::spawn_blocking(move || import::load(&source))
-        .await
-        .context("Converting the pack stopped unexpectedly")??;
+    let (zip, output) = blocking::unblock(move || import::load(&source)).await?;
     let converter::ConversionOutput {
         metadata,
         behaviour,

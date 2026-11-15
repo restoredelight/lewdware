@@ -179,15 +179,15 @@ impl MediaPack {
         }
         let started = Instant::now();
 
-        let index = spawn_blocking({
+        let index = blocking::unblock({
             let (pack, dir, header) = (pack.clone(), self.dir.clone(), header.clone());
             move || read_committed_index(&pack, &dir, &header)
         })
-        .await??;
+        .await?;
         let uncommitted = {
             let pool = self.db_pool.clone();
             let committed: HashSet<u64> = index.media.iter().map(|media| media.offset).collect();
-            spawn_blocking(move || uncommitted_ranges(&*pool.get()?, &committed)).await??
+            blocking::unblock(move || uncommitted_ranges(&*pool.get()?, &committed)).await?
         };
         let end = committed_end(&header);
         let footprint = Footprint {
@@ -206,11 +206,11 @@ impl MediaPack {
             return Ok(Compacted::NotNeeded);
         }
 
-        let file = spawn_blocking({
+        let file = blocking::unblock({
             let pack = pack.clone();
             move || rewrite_file(&pack, &pack)
         })
-        .await??;
+        .await?;
         let generation = Uuid::new_v4().to_string();
         // The committed media first, then the uncommitted, then the index, so the file still
         // ends with the committed index's trailer.
@@ -220,7 +220,7 @@ impl MediaPack {
             .map(|media| (media.offset, media.length))
             .chain(uncommitted.iter().copied())
             .collect();
-        let copied = spawn_blocking({
+        let copied = blocking::unblock({
             let pack = pack.clone();
             let rewrite_path = file.path().to_path_buf();
             let cancelled = cancelled.clone();
@@ -234,31 +234,31 @@ impl MediaPack {
                 )
             }
         })
-        .await??;
+        .await?;
         let Some((moved, index_offset)) = copied else {
             return Ok(Compacted::Cancelled);
         };
         failpoints::hit(&pack, Step::MediaWritten)?;
 
         // The committed index, with the media where it now is.
-        let (index_bytes, ranges) = spawn_blocking({
+        let (index_bytes, ranges) = blocking::unblock({
             let (path, generation, moved) = (index.path.clone(), generation.clone(), moved.clone());
             let media = index.media.clone();
             move || move_index_media(&path, &media, &moved, &generation)
         })
-        .await??;
+        .await?;
         // Before the rename can make it the pack: a crash after that has to find the working
         // copy a draft of the compacted pack, with where its media went.
         let pending = Commit {
             seq: header.seq + 1,
             generation: Some(generation.clone()),
         };
-        spawn_blocking({
+        blocking::unblock({
             let (pool, pending, moved) = (self.db_pool.clone(), pending.clone(), moved.clone());
             move || working_copy::record_pending_compaction(&mut *pool.get()?, &pending, &moved)
         })
-        .await??;
-        let mut out = File::from_std(fs::OpenOptions::new().write(true).open(file.path())?);
+        .await?;
+        let mut out = File::from(fs::OpenOptions::new().write(true).open(file.path())?);
         let new_header =
             commit_index(&mut out, &header, index_offset, &index_bytes, &pack, true).await?;
         drop(out);
@@ -270,7 +270,7 @@ impl MediaPack {
         // looks up an offset and opens the pack under the same lock, so it sees both old or both
         // new.
         let _archive_guard = self.archive_io.write().await;
-        let synced = spawn_blocking({
+        let synced = blocking::unblock({
             let pack = pack.clone();
             move || -> Result<io::Result<()>> {
                 replace_file(file, &pack)?;
@@ -284,12 +284,12 @@ impl MediaPack {
                 Ok(synced)
             }
         })
-        .await??;
+        .await?;
         *tail = new_header.index_end();
         *self.header.write().unwrap() = new_header;
         self.note_committed(Some(ranges), true);
         let pool = self.db_pool.clone();
-        let caught_up = spawn_blocking(move || -> Result<()> {
+        let caught_up = blocking::unblock(move || -> Result<()> {
             let mut connection = pool.get()?;
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             working_copy::apply_stashed_offsets(&tx)?;
@@ -297,9 +297,7 @@ impl MediaPack {
             tx.commit()?;
             Ok(())
         })
-        .await
-        .map_err(anyhow::Error::from)
-        .and_then(|result| result);
+        .await;
         if let Err(error) = caught_up {
             // The pack is fine, but the working copy's offsets are the old file's. Saving from
             // them would commit an index pointing at the wrong bytes, so nothing more is written

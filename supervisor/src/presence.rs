@@ -154,7 +154,7 @@ mod linux {
         fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
 
         /// Resolves a session id to its real object path.
-        fn get_session(&self, id: &str) -> zbus::Result<zbus::zvariant::OwnedObjectPath>;
+        fn get_session(&self, id: &str) -> zbus::Result<zbus::OwnedObjectPath>;
     }
 
     #[zbus::proxy(
@@ -177,14 +177,17 @@ mod linux {
         fn active(&self) -> zbus::Result<bool>;
     }
 
-    /// Returns false only if the current thread has no tokio runtime; every other failure (no
-    /// logind, no session, a bus that goes away later) is handled inside the task by returning to
-    /// "present", so a broken presence signal can never make the schedule silently stop firing.
+    /// Always true: it runs on smol's global executor, which exists on every thread. Every
+    /// failure (no logind, no session, a bus that goes away later) is handled inside the task by
+    /// returning to "present", so a broken presence signal can never make the schedule silently
+    /// stop firing.
     pub fn spawn(watcher: Arc<Watcher>) -> bool {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        // Unit tests that build a `ScheduleEngine` outside any runtime used to land on
+        // `AssumePresent` here; keep them off the system bus.
+        if cfg!(test) {
             return false;
-        };
-        handle.spawn(watch(watcher));
+        }
+        smol::spawn(watch(watcher)).detach();
         true
     }
 
@@ -211,7 +214,7 @@ mod linux {
         let session_id = SessionProxy::new(&connection).await?.id().await?;
         let path = manager.get_session(&session_id).await?;
         let session = SessionProxy::builder(&connection)
-            .path(path)?
+            .path(path)
             .build()
             .await?;
 
@@ -228,25 +231,58 @@ mod linux {
             away.switched_away = !active;
         });
 
-        loop {
-            tokio::select! {
-                Some(event) = sleep_events.next() => {
+        // A stream that ends is retired (its branch parks); the loop finishes once all have.
+        enum Wake<S, L, A> {
+            Sleep(Option<S>),
+            Lock(Option<L>),
+            Active(Option<A>),
+        }
+        let (mut sleep_done, mut lock_done, mut active_done) = (false, false, false);
+        while !(sleep_done && lock_done && active_done) {
+            use futures_lite::future::{or, pending};
+            let wake = or(
+                or(
+                    async {
+                        if sleep_done {
+                            pending().await
+                        }
+                        Wake::Sleep(sleep_events.next().await)
+                    },
+                    async {
+                        if lock_done {
+                            pending().await
+                        }
+                        Wake::Lock(lock_changes.next().await)
+                    },
+                ),
+                async {
+                    if active_done {
+                        pending().await
+                    }
+                    Wake::Active(active_changes.next().await)
+                },
+            )
+            .await;
+            match wake {
+                Wake::Sleep(Some(event)) => {
                     if let Ok(args) = event.args() {
                         let sleeping = args.start;
                         watcher.update(|away| away.sleeping = sleeping);
                     }
                 }
-                Some(change) = lock_changes.next() => {
+                Wake::Lock(Some(change)) => {
                     if let Ok(locked) = change.get().await {
                         watcher.update(|away| away.locked = locked);
                     }
                 }
-                Some(change) = active_changes.next() => {
+                Wake::Active(Some(change)) => {
                     if let Ok(active) = change.get().await {
                         watcher.update(|away| away.switched_away = !active);
                     }
                 }
-                else => break,
+                Wake::Sleep(None) => sleep_done = true,
+                Wake::Lock(None) => lock_done = true,
+                Wake::Active(None) => active_done = true,
             }
         }
 

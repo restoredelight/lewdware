@@ -6,31 +6,30 @@ use super::{harness::*, mode_support::*, *};
 /// re-implementation of its logic), confirming a disabled content group's tagged media never
 /// surfaces from `media.list()` -- the "no query path bypasses it" gate from the release
 /// plan's M3 content-groups bullet.
-#[tokio::test(start_paused = true)]
-async fn shared_media_query_layer_honors_disabled_content_groups() {
-    LocalSet::new()
-        .run_until(async {
-            const MEDIA: &[(&str, &[&str])] = &[
-                ("kinky1.avif", &["kinky"]),
-                ("kinky2.avif", &["kinky"]),
-                ("vanilla1.avif", &[]),
-            ];
+#[test]
+fn shared_media_query_layer_honors_disabled_content_groups() {
+    run_test(async {
+        const MEDIA: &[(&str, &[&str])] = &[
+            ("kinky1.avif", &["kinky"]),
+            ("kinky2.avif", &["kinky"]),
+            ("vanilla1.avif", &[]),
+        ];
 
-            let content = Content {
-                content_groups: vec![shared::behaviour::ContentGroup {
-                    id: "kinky".to_string(),
-                    label: "Kinky".to_string(),
-                    description: None,
-                    tags: vec!["kinky".to_string()],
-                    enabled_by_default: true,
-                }],
-                ..Default::default()
-            };
+        let content = Content {
+            content_groups: vec![shared::behaviour::ContentGroup {
+                id: "kinky".to_string(),
+                label: "Kinky".to_string(),
+                description: None,
+                tags: vec!["kinky".to_string()],
+                enabled_by_default: true,
+            }],
+            ..Default::default()
+        };
 
-            let sources: &[(&str, &str)] = &[
-                (
-                    "main.lua",
-                    r#"
+        let sources: &[(&str, &str)] = &[
+            (
+                "main.lua",
+                r#"
                         local media = require("lib.media")
                         local items = media.list({ type = { "image" } })
 
@@ -46,52 +45,47 @@ async fn shared_media_query_layer_honors_disabled_content_groups() {
                             assert(not seen["kinky2.avif"], "kinky2 should be excluded when disabled")
                         end
                     "#,
-                ),
-                (
-                    "lib/media.lua",
-                    LIB_MEDIA,
-                ),
-            ];
+            ),
+            ("lib/media.lua", LIB_MEDIA),
+        ];
 
-            let key = format!("{}kinky", shared::behaviour::CONTENT_GROUP_KEY_PREFIX);
+        let key = format!("{}kinky", shared::behaviour::CONTENT_GROUP_KEY_PREFIX);
 
-            // Group enabled: all three items present.
-            let mut enabled_config = HashMap::new();
-            enabled_config.insert(key.clone(), OptionValue::Boolean(true));
-            let mut harness = Harness::with_pack(
-                sources,
-                pack_fixture_with_data(MEDIA, None),
-                content.clone(),
-                enabled_config,
-                all_capabilities(),
-                Volume::default(),
-            );
-            harness.run_entrypoint("main.lua").unwrap();
+        // Group enabled: all three items present.
+        let mut enabled_config = HashMap::new();
+        enabled_config.insert(key.clone(), OptionValue::Boolean(true));
+        let mut harness = Harness::with_pack(
+            sources,
+            pack_fixture_with_data(MEDIA, None),
+            content.clone(),
+            enabled_config,
+            all_capabilities(),
+            Volume::default(),
+        );
+        harness.run_entrypoint("main.lua").unwrap();
 
-            // Group disabled: the kinky-tagged media never surfaces.
-            let mut disabled_config = HashMap::new();
-            disabled_config.insert(key, OptionValue::Boolean(false));
-            let mut harness = Harness::with_pack(
-                sources,
-                pack_fixture_with_data(MEDIA, None),
-                content,
-                disabled_config,
-                all_capabilities(),
-                Volume::default(),
-            );
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+        // Group disabled: the kinky-tagged media never surfaces.
+        let mut disabled_config = HashMap::new();
+        disabled_config.insert(key, OptionValue::Boolean(false));
+        let mut harness = Harness::with_pack(
+            sources,
+            pack_fixture_with_data(MEDIA, None),
+            content,
+            disabled_config,
+            all_capabilities(),
+            Volume::default(),
+        );
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn shared_media_query_layer_separates_background_and_popup_audio() {
-    LocalSet::new()
-        .run_until(async {
-            let sources: &[(&str, &str)] = &[
-                (
-                    "main.lua",
-                    r#"
+#[test]
+fn shared_media_query_layer_separates_background_and_popup_audio() {
+    run_test(async {
+        let sources: &[(&str, &str)] = &[
+            (
+                "main.lua",
+                r#"
 							local media = require("lib.media")
 							local background = media.random_background_audio()
 							assert(background and background.name == "music.ogg")
@@ -102,37 +96,35 @@ async fn shared_media_query_layer_separates_background_and_popup_audio() {
 							assert(effect and effect.name == "effect.ogg")
 							assert(media.random_popup_audio({ id = 0, tags = { "vanilla" } }) == nil)
 						"#,
-                ),
-                ("lib/media.lua", LIB_MEDIA),
-            ];
-            let media: &[(&str, &[&str])] = &[
-                ("music.ogg", &[]),
-                ("effect.ogg", &[shared::tags::POPUP_AUDIO_TAG, "kinky"]),
-            ];
-            let mut harness = Harness::with_pack(
-                sources,
-                pack_fixture_with_data(media, None),
-                Content::default(),
-                HashMap::new(),
-                all_capabilities(),
-                Volume::default(),
-            );
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+            ),
+            ("lib/media.lua", LIB_MEDIA),
+        ];
+        let media: &[(&str, &[&str])] = &[
+            ("music.ogg", &[]),
+            ("effect.ogg", &[shared::tags::POPUP_AUDIO_TAG, "kinky"]),
+        ];
+        let mut harness = Harness::with_pack(
+            sources,
+            pack_fixture_with_data(media, None),
+            Content::default(),
+            HashMap::new(),
+            all_capabilities(),
+            Volume::default(),
+        );
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }
 
 /// The popup-audio pool is asked for once and indexed, not re-listed and re-derived on every
 /// spawn -- nothing it is built from can change while a session runs, and this is the spawn
 /// path. The counting wrapper stands in for what the engine would otherwise be asked to do.
-#[tokio::test(start_paused = true)]
-async fn popup_audio_pool_is_listed_once_and_shared_by_every_spawn() {
-    LocalSet::new()
-        .run_until(async {
-            let sources: &[(&str, &str)] = &[
-                (
-                    "main.lua",
-                    r#"
+#[test]
+fn popup_audio_pool_is_listed_once_and_shared_by_every_spawn() {
+    run_test(async {
+        let sources: &[(&str, &str)] = &[
+            (
+                "main.lua",
+                r#"
 							local media = require("lib.media")
 							local queries = 0
 							local list = lewdware.media.list
@@ -153,23 +145,22 @@ async fn popup_audio_pool_is_listed_once_and_shared_by_every_spawn() {
 							-- nothing.
 							assert(queries == 1, "expected one pool query, got " .. queries)
 						"#,
-                ),
-                ("lib/media.lua", LIB_MEDIA),
-            ];
-            let media: &[(&str, &[&str])] = &[
-                ("music.ogg", &[]),
-                ("ambient.ogg", &[shared::tags::POPUP_AUDIO_TAG]),
-                ("effect.ogg", &[shared::tags::POPUP_AUDIO_TAG, "kinky"]),
-            ];
-            let mut harness = Harness::with_pack(
-                sources,
-                pack_fixture_with_data(media, None),
-                Content::default(),
-                HashMap::new(),
-                all_capabilities(),
-                Volume::default(),
-            );
-            harness.run_entrypoint("main.lua").unwrap();
-        })
-        .await;
+            ),
+            ("lib/media.lua", LIB_MEDIA),
+        ];
+        let media: &[(&str, &[&str])] = &[
+            ("music.ogg", &[]),
+            ("ambient.ogg", &[shared::tags::POPUP_AUDIO_TAG]),
+            ("effect.ogg", &[shared::tags::POPUP_AUDIO_TAG, "kinky"]),
+        ];
+        let mut harness = Harness::with_pack(
+            sources,
+            pack_fixture_with_data(media, None),
+            Content::default(),
+            HashMap::new(),
+            all_capabilities(),
+            Volume::default(),
+        );
+        harness.run_entrypoint("main.lua").unwrap();
+    });
 }

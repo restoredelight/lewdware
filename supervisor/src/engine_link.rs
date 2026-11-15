@@ -1,8 +1,7 @@
 use anyhow::Result;
+use futures_lite::io::{AsyncBufReadExt, BufReader};
 use shared::ipc::engine::{EngineToSupervisor, engine_link_socket_name};
-use shared::ipc::{Stream, bind_listener, prelude::*};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::mpsc;
+use shared::ipc::{Stream, bind_listener};
 
 use crate::control::ControlMessage;
 
@@ -10,7 +9,7 @@ use crate::control::ControlMessage;
 /// the supervisor is always the resident server), sends `Hello{token}` to identify which
 /// episode it belongs to, and is then handed off to that episode's `session.rs` task -- this
 /// module's job stops at the handshake.
-pub async fn run(control_tx: mpsc::Sender<ControlMessage>) -> Result<()> {
+pub async fn run(control_tx: async_channel::Sender<ControlMessage>) -> Result<()> {
     let name = engine_link_socket_name()?;
     let listener = bind_listener(name)?;
 
@@ -24,15 +23,19 @@ pub async fn run(control_tx: mpsc::Sender<ControlMessage>) -> Result<()> {
         };
 
         let control_tx = control_tx.clone();
-        tokio::spawn(async move {
+        smol::spawn(async move {
             if let Err(err) = handle_connection(conn, control_tx).await {
                 tracing::warn!("engine-link connection error: {err}");
             }
-        });
+        })
+        .detach();
     }
 }
 
-async fn handle_connection(conn: Stream, control_tx: mpsc::Sender<ControlMessage>) -> Result<()> {
+async fn handle_connection(
+    conn: Stream,
+    control_tx: async_channel::Sender<ControlMessage>,
+) -> Result<()> {
     let (recv, send) = conn.split();
     let mut reader = BufReader::new(recv);
 
@@ -46,9 +49,10 @@ async fn handle_connection(conn: Stream, control_tx: mpsc::Sender<ControlMessage
         _ => anyhow::bail!("expected Hello as the first message on the engine link"),
     };
 
-    let recv = reader.into_inner();
+    // The reader itself goes on, not `into_inner()`: anything the engine sent right after `Hello`
+    // (e.g. `Started`) may already sit in its buffer.
     control_tx
-        .send(ControlMessage::EngineConnected { seq, recv, send })
+        .send(ControlMessage::EngineConnected { seq, reader, send })
         .await?;
 
     Ok(())

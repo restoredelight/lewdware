@@ -17,7 +17,6 @@ use shared::theme::{AppearanceChoice, ThemeChoice};
 use shared::user_config::{
     self, AppConfig, AudioDeviceChoice, Key, Mode, Permissions, Volume, WallpaperRestore,
 };
-use tokio::sync::mpsc;
 
 use crate::backend::hardware;
 use crate::backend::modes;
@@ -254,10 +253,10 @@ impl Store {
     }
 
     async fn follow_supervisor(this: WeakEntity<Self>, cx: &mut AsyncApp) {
-        let (sender, mut updates) = mpsc::unbounded_channel();
+        let (sender, updates) = async_channel::unbounded();
         // Detached on purpose: it exits by itself once `updates` is dropped with this task.
         runtime::spawn(supervisor::follow(sender));
-        while let Some(info) = updates.recv().await {
+        while let Ok(info) = updates.recv().await {
             let engine = info
                 .as_ref()
                 .map(EngineStatus::from_info)

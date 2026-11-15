@@ -23,14 +23,11 @@ use anyhow::{anyhow, bail, Result};
 use rusqlite::{params, TransactionBehavior};
 use shared::pack::{Header, HEADER_SIZE, TRAILER_SIZE};
 
+use super::compact;
 use super::failpoints::{self, Step};
 use super::garbage::RangeSet;
-use super::compact;
-use tokio::{
-    fs::{File, OpenOptions},
-    io::{AsyncSeekExt, AsyncWriteExt},
-    task::spawn_blocking,
-};
+use async_fs::{File, OpenOptions};
+use futures_lite::io::{AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
 use super::working_copy::{self, Commit};
@@ -41,7 +38,7 @@ impl MediaPack {
     /// [`working_copy::record_pending`]). Must succeed before the commit's header is written.
     pub(super) async fn record_pending(&self, pending: Commit) -> Result<()> {
         let pool = self.db_pool.clone();
-        spawn_blocking(move || working_copy::record_pending(&*pool.get()?, &pending)).await?
+        blocking::unblock(move || working_copy::record_pending(&*pool.get()?, &pending)).await
     }
 
     /// Exports the index for this save into `runtime_path`, inside one read transaction on the
@@ -57,7 +54,7 @@ impl MediaPack {
         let runtime_path = runtime_path.to_path_buf();
         let generation = generation.to_string();
         let started = Instant::now();
-        let pinned = spawn_blocking(move || -> Result<Pinned> {
+        let pinned = blocking::unblock(move || -> Result<Pinned> {
             {
                 let _ = fs::remove_file(&runtime_path);
                 let mut runtime = rusqlite::Connection::open(&runtime_path)?;
@@ -92,7 +89,7 @@ impl MediaPack {
                 pending_history,
             })
         })
-        .await??;
+        .await?;
         log_save_phase("export_runtime_database", started);
         Ok(pinned)
     }
@@ -109,7 +106,7 @@ impl MediaPack {
         let started = Instant::now();
         let saved_state_id = (!pinned.pending_history).then(|| pinned.state_id.clone());
         let pool = self.db_pool.clone();
-        spawn_blocking(move || -> Result<()> {
+        blocking::unblock(move || -> Result<()> {
             let mut connection = pool.get()?;
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute(
@@ -121,7 +118,7 @@ impl MediaPack {
             tx.commit()?;
             Ok(())
         })
-        .await??;
+        .await?;
         log_save_phase("reconcile_live_database", started);
         self.mark_saved_at(pinned.revision);
         Ok(())
@@ -213,13 +210,13 @@ impl MediaPack {
         let pinned = self.export_pinned(&generation, &runtime_path).await?;
         failpoints::hit(&self.file, Step::MediaWritten)?;
 
-        let ranges = spawn_blocking({
+        let ranges = blocking::unblock({
             let runtime_path = runtime_path.clone();
             move || garbage::index_file_media_ranges(&runtime_path)
         })
-        .await??;
+        .await?;
         let tail_started = Instant::now();
-        let index = tokio::fs::read(&runtime_path).await?;
+        let index = async_fs::read(&runtime_path).await?;
         self.commit_at_tail(&index, &ranges).await?;
         log_save_phase("commit_index_and_header", tail_started);
 
@@ -241,11 +238,11 @@ impl MediaPack {
     /// previous index is still at the end of the file, untouched.
     async fn resync(&self, tail: &mut u64, reused: bool) -> Result<()> {
         let file = self.file.clone();
-        let opened = spawn_blocking(move || -> Result<_> {
+        let opened = blocking::unblock(move || -> Result<_> {
             let mut file = fs::OpenOptions::new().read(true).write(true).open(&file)?;
             Ok(shared::pack::open_for_writing(&mut file)?)
         })
-        .await??;
+        .await?;
         let landed = {
             let mut header = self.header.write().unwrap();
             let landed = *header != opened.header;
@@ -267,18 +264,18 @@ impl MediaPack {
             (*tail).max(committed_end(&opened.header))
         };
         let (file, cut_at) = (self.file.clone(), *tail);
-        spawn_blocking(move || -> io::Result<()> {
+        blocking::unblock(move || -> io::Result<()> {
             let file = fs::OpenOptions::new().write(true).open(&file)?;
             if file.metadata()?.len() > cut_at {
                 file.set_len(cut_at)?;
             }
             Ok(())
         })
-        .await??;
+        .await?;
         // The working copy is now a draft of whichever commit is on disk: the pending one if it
         // landed, the one before if not.
         let pool = self.db_pool.clone();
-        spawn_blocking(move || -> Result<()> {
+        blocking::unblock(move || -> Result<()> {
             let mut connection = pool.get()?;
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let record = working_copy::Record::read(&tx)?;
@@ -289,7 +286,7 @@ impl MediaPack {
             tx.commit()?;
             Ok(())
         })
-        .await??;
+        .await?;
         Ok(())
     }
 
@@ -336,7 +333,7 @@ impl MediaPack {
         // Media the draft imported and then let go of would otherwise leave with the pack.
         self.clear_garbage().await;
         let (from, to) = (self.file.clone(), path.to_path_buf());
-        spawn_blocking(move || move_file(&from, &to)).await??;
+        blocking::unblock(move || move_file(&from, &to)).await?;
         Ok(())
     }
 
@@ -358,30 +355,31 @@ impl MediaPack {
         self.export_pinned(&generation, &runtime_path).await?;
 
         let (from, to) = (self.file.clone(), path.to_path_buf());
-        let (file, index, index_offset) = spawn_blocking(move || -> Result<_> {
+        let (file, index, index_offset) = blocking::unblock(move || -> Result<_> {
             let media = compact::index_media(&runtime_path)?;
-            let ranges: Vec<(u64, u64)> =
-                media.iter().map(|file| (file.offset, file.length)).collect();
+            let ranges: Vec<(u64, u64)> = media
+                .iter()
+                .map(|file| (file.offset, file.length))
+                .collect();
             let file = rewrite_file(&to, &from)?;
             let (moved, index_offset) =
                 compact::copy_media(&from, file.path(), &ranges, &|| false, &on_progress)?
                     .ok_or_else(|| anyhow!("copying the media was cancelled"))?;
-            let (index, _) =
-                compact::move_index_media(&runtime_path, &media, &moved, &generation)?;
+            let (index, _) = compact::move_index_media(&runtime_path, &media, &moved, &generation)?;
             Ok((file, index, index_offset))
         })
-        .await??;
+        .await?;
         // A pack of its own: a new `id`, and its own `seq` from 1.
-        let mut out = File::from_std(fs::OpenOptions::new().write(true).open(file.path())?);
+        let mut out = File::from(fs::OpenOptions::new().write(true).open(file.path())?);
         commit_index(&mut out, &Header::new(), index_offset, &index, path, true).await?;
         drop(out);
         let to = path.to_path_buf();
-        spawn_blocking(move || -> Result<()> {
+        blocking::unblock(move || -> Result<()> {
             replace_file(file, &to)?;
             sync_parent_directory(&to)?;
             Ok(())
         })
-        .await??;
+        .await?;
         Ok(())
     }
 

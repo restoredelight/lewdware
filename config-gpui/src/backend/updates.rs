@@ -1,5 +1,7 @@
 //! Whether a newer release is out. Ported from `config/src-tauri/src/commands/updates.rs`.
 
+use std::time::Duration;
+
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -20,10 +22,18 @@ fn parse_version(v: &str) -> (u32, u32, u32) {
 /// The download page when the published version is newer than this one, otherwise `None`.
 pub async fn check() -> anyhow::Result<Option<String>> {
     let current = env!("CARGO_PKG_VERSION");
-    let manifest: UpdateManifest = reqwest::get("https://lewdware.net/download/latest.json")
-        .await?
-        .json()
-        .await?;
+    let manifest: UpdateManifest = blocking::unblock(|| -> anyhow::Result<UpdateManifest> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build()
+            .into();
+        Ok(agent
+            .get("https://lewdware.net/download/latest.json")
+            .call()?
+            .body_mut()
+            .read_json()?)
+    })
+    .await?;
     Ok((parse_version(&manifest.version) > parse_version(current))
         .then_some(manifest.download_page))
 }

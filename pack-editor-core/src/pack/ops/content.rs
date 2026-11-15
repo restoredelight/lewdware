@@ -498,16 +498,17 @@ pub async fn import_into_slot(
     path: &std::path::Path,
     slot: MediaSlot,
 ) -> Result<SlotImport> {
+    use async_lock::{Mutex, OnceCell, RwLock};
     use shared::encode::HardwareEncoder;
     use std::sync::{Arc, LazyLock};
-    use tokio::sync::{Mutex, OnceCell, RwLock};
 
-    static ENCODER: OnceCell<HardwareEncoder> = OnceCell::const_new();
+    static ENCODER: OnceCell<HardwareEncoder> = OnceCell::new();
     static UPLOAD_LOCK: LazyLock<Arc<RwLock<()>>> = LazyLock::new(|| Arc::new(RwLock::new(())));
 
     let encoder = ENCODER
         .get_or_init(|| async {
-            tokio::task::spawn_blocking(HardwareEncoder::detect_and_test)
+            // A panic while probing falls back to software, as it did when the join failed.
+            blocking::unblock(|| std::panic::catch_unwind(HardwareEncoder::detect_and_test))
                 .await
                 .unwrap_or(HardwareEncoder::SoftwareFallback)
         })

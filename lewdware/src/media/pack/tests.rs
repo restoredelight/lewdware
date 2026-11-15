@@ -23,7 +23,7 @@ fn deserializes_a_vacuumed_on_disk_file_copy_like_pack_editor_produces() {
         conn.execute("VACUUM", []).unwrap();
     }
 
-    // Raw file copy, exactly like `tokio::io::copy(&mut dbf, &mut file)` in pack-editor --
+    // Raw file copy, exactly like `futures_lite::io::copy(&mut dbf, &mut file)` in pack-editor --
     // deliberately not using `Connection::serialize()`.
     let db_bytes = std::fs::read(&db_path).unwrap();
 
@@ -40,7 +40,7 @@ fn deserializes_a_vacuumed_on_disk_file_copy_like_pack_editor_produces() {
 
 /// Writes `db` out as a pack file (through `build_pack`, as every fixture should) holding
 /// `media` at offset `HEADER_SIZE`.
-fn write_pack(db: &Connection, media: &[u8]) -> NamedTempFile {
+fn write_pack(db: &mut Connection, media: &[u8]) -> NamedTempFile {
     let index = db.serialize(MAIN_DB).unwrap();
     let mut file = NamedTempFile::new().unwrap();
     file.write_all(&build_pack(uuid::Uuid::new_v4(), media, &index))
@@ -73,7 +73,7 @@ fn pack_with_image_bytes(image: &[u8]) -> (NamedTempFile, MediaPack) {
     )
     .unwrap();
 
-    let file = write_pack(&db, image);
+    let file = write_pack(&mut db, image);
     let pack = MediaPack::open(file.path()).unwrap();
     (file, pack)
 }
@@ -86,24 +86,26 @@ fn pack_with_image_bytes(image: &[u8]) -> (NamedTempFile, MediaPack) {
 /// wallpaper is the case that bites: each backend stores a path and reads it back later, so
 /// dropping the temp file after setting it leaves the desktop pointing at nothing, with
 /// nothing failing and nothing logged (see `LewdwareApp::wallpaper_file`).
-#[tokio::test]
-async fn an_extracted_image_file_only_exists_while_its_handle_does() {
-    let bytes = b"pretend avif";
-    let (_file, pack) = pack_with_image_bytes(bytes);
+#[test]
+fn an_extracted_image_file_only_exists_while_its_handle_does() {
+    crate::exec::run_test(async {
+        let bytes = b"pretend avif";
+        let (_file, pack) = pack_with_image_bytes(bytes);
 
-    let path = {
-        let extracted = pack.get_image_file(1).await.unwrap();
-        let path = extracted.path().to_path_buf();
-        assert!(path.exists(), "the image should be readable while held");
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        path
-    };
+        let path = {
+            let extracted = pack.get_image_file(1).await.unwrap();
+            let path = extracted.path().to_path_buf();
+            assert!(path.exists(), "the image should be readable while held");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            path
+        };
 
-    assert!(
-        !path.exists(),
-        "dropping the handle must take the file with it -- callers that pass the path on \
+        assert!(
+            !path.exists(),
+            "dropping the handle must take the file with it -- callers that pass the path on \
          have to outlive that drop"
-    );
+        );
+    });
 }
 
 /// An editor save can rename a new file over the pack while a session is running. The open
@@ -112,19 +114,21 @@ async fn an_extracted_image_file_only_exists_while_its_handle_does() {
 ///
 /// The replacement goes through `NamedTempFile::persist`, the same rename the editor's save
 /// uses, so on Windows this also checks that renaming over a pack the engine holds open works.
-#[tokio::test]
-async fn reads_survive_the_pack_being_replaced_on_disk() {
-    let bytes = b"the original image bytes";
-    let (file, pack) = pack_with_image_bytes(bytes);
-    let path = file.path().to_path_buf();
-    let _kept = file.into_temp_path();
+#[test]
+fn reads_survive_the_pack_being_replaced_on_disk() {
+    crate::exec::run_test(async {
+        let bytes = b"the original image bytes";
+        let (file, pack) = pack_with_image_bytes(bytes);
+        let path = file.path().to_path_buf();
+        let _kept = file.into_temp_path();
 
-    let mut replacement = NamedTempFile::new_in(path.parent().unwrap()).unwrap();
-    replacement.write_all(&[0xAB; 4096]).unwrap();
-    replacement.persist(&path).unwrap();
+        let mut replacement = NamedTempFile::new_in(path.parent().unwrap()).unwrap();
+        replacement.write_all(&[0xAB; 4096]).unwrap();
+        replacement.persist(&path).unwrap();
 
-    let extracted = pack.get_image_file(1).await.unwrap();
-    assert_eq!(std::fs::read(extracted.path()).unwrap(), bytes);
+        let extracted = pack.get_image_file(1).await.unwrap();
+        assert_eq!(std::fs::read(extracted.path()).unwrap(), bytes);
+    });
 }
 
 /// Builds a pack file on disk with a real (migrated) SQLite index, to check that
@@ -165,7 +169,7 @@ fn open_reads_deserialized_index() {
     };
     metadata.insert(&db).unwrap();
 
-    let file = write_pack(&db, &[]);
+    let file = write_pack(&mut db, &[]);
     let pack = MediaPack::open(file.path()).unwrap();
 
     assert_eq!(pack.metadata().name, "test-pack");
@@ -298,7 +302,7 @@ fn a_real_pack_file_yields_its_behaviour_and_the_recommended_mode_hint() {
     };
     metadata.insert(&db).unwrap();
 
-    let file = write_pack(&db, &[]);
+    let file = write_pack(&mut db, &[]);
     let pack = MediaPack::open(file.path()).unwrap();
 
     assert_eq!(
@@ -344,7 +348,7 @@ fn get_video_data_opens_embedded_clip() {
     )
     .unwrap();
 
-    let file = write_pack(&db, TEST_CLIP);
+    let file = write_pack(&mut db, TEST_CLIP);
     let pack = MediaPack::open(file.path()).unwrap();
     let media = pack
         .list_media(MediaTypes::VIDEO, None)
@@ -365,26 +369,28 @@ fn get_video_data_opens_embedded_clip() {
 /// and a running session's index can still point at it. That has to fail where the engine
 /// resolves the media, so the one popup, video or sound is skipped (`pending_item_failed`
 /// logs it and drops the item) rather than surfacing anywhere that could end the session.
-#[tokio::test]
-async fn cleared_media_fails_at_resolve() {
-    ffmpeg::init().unwrap();
-    let zeros = vec![0u8; 64 * 1024];
+#[test]
+fn cleared_media_fails_at_resolve() {
+    crate::exec::run_test(async {
+        ffmpeg::init().unwrap();
+        let zeros = vec![0u8; 64 * 1024];
 
-    let (_file, pack) = pack_with_image_bytes(&zeros);
-    assert!(pack.get_image_data(1, 8, 8).await.is_err());
+        let (_file, pack) = pack_with_image_bytes(&zeros);
+        assert!(pack.get_image_data(1, 8, 8).await.is_err());
 
-    // Video and sound both open the source synchronously in their constructors.
-    let source = pack.media_source(pack.get_offset_length(1).unwrap().0, zeros.len() as u64);
-    assert!(source.open().is_err());
-    assert!(
-        crate::video::VideoDecoder::new(
-            source,
-            false,
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            1.0,
-            false,
-            None,
-        )
-        .is_err()
-    );
+        // Video and sound both open the source synchronously in their constructors.
+        let source = pack.media_source(pack.get_offset_length(1).unwrap().0, zeros.len() as u64);
+        assert!(source.open().is_err());
+        assert!(
+            crate::video::VideoDecoder::new(
+                source,
+                false,
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                1.0,
+                false,
+                None,
+            )
+            .is_err()
+        );
+    });
 }

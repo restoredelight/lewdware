@@ -353,7 +353,7 @@ impl LewdwareApp {
                     lua::Event::AudioFinish { id: item_id }
                 };
 
-                let _ = self.lua_event_tx.send(event);
+                let _ = self.lua_event_tx.try_send(event);
             }
         }
     }

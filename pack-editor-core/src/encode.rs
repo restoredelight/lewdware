@@ -2,24 +2,26 @@ use std::{
     future::Future,
     io,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, Weak},
     thread::available_parallelism,
 };
 
 use anyhow::{anyhow, Context};
+use async_lock::{RwLock, Semaphore};
+use futures::channel::oneshot;
 use futures::{stream, StreamExt};
 use infer::MatcherType;
 use serde::Serialize;
 use shared::encode::{encode_file_cancellable, hash_file, HardwareEncoder};
+use shared::sync::watch;
 use tempfile::TempDir;
-use tokio::sync::{oneshot, watch, RwLock, Semaphore};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
 use shared::behaviour::MediaSlot;
 
 use crate::events::ImportEvent;
-use crate::pack::{AddOutcome, MediaFile};
+use crate::pack::{AddOutcome, MediaFile, MediaPack};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct UploadErrorPayload {
@@ -113,11 +115,12 @@ where
         if let Some(work) = self.work.take() {
             let output = std::mem::take(&mut self.output);
             let staging = self.staging.take();
-            tokio::spawn(async move {
+            smol::spawn(async move {
                 let _ = work.await;
-                let _ = tokio::fs::remove_file(&output).await;
+                let _ = async_fs::remove_file(&output).await;
                 drop(staging);
-            });
+            })
+            .detach();
         }
     }
 }
@@ -179,6 +182,50 @@ pub fn is_media_path(path: &Path) -> anyhow::Result<bool> {
     Ok(false)
 }
 
+/// A batch's undo entry, in the pack the batch is writing to now. Saving to a new file hands
+/// running imports over to the saved copy (`Imports::hold`), whose working copy starts afresh, so
+/// the files after that go under an entry of their own there; the one in the old pack goes with
+/// it. Only touched with the pack lock held, which orders the begins and the appends.
+pub(crate) struct BatchHistory(std::sync::Mutex<Option<(Weak<MediaPack>, i64)>>);
+
+impl BatchHistory {
+    pub(crate) fn new() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+
+    fn current(&self, pack: &Arc<MediaPack>) -> Option<i64> {
+        let entry = self.0.lock().unwrap();
+        let (owner, id) = entry.as_ref()?;
+        // Upgraded rather than compared by address: a pack dropped since could share one.
+        owner
+            .upgrade()
+            .is_some_and(|owner| Arc::ptr_eq(&owner, pack))
+            .then_some(*id)
+    }
+
+    /// The entry's id in `pack`, begun there if the batch has none in it yet.
+    pub(crate) async fn id_in(&self, pack: &Arc<MediaPack>) -> anyhow::Result<i64> {
+        if let Some(id) = self.current(pack) {
+            return Ok(id);
+        }
+        let id = pack.begin_media_import().await?;
+        *self.0.lock().unwrap() = Some((Arc::downgrade(pack), id));
+        Ok(id)
+    }
+
+    /// Finishes the entry if it's in `pack` (labelled `label`, or by its files).
+    pub(crate) async fn finish_in(
+        &self,
+        pack: &Arc<MediaPack>,
+        label: Option<String>,
+    ) -> anyhow::Result<()> {
+        if let Some(id) = self.current(pack) {
+            pack.finish_media_import(id, label).await?;
+        }
+        Ok(())
+    }
+}
+
 pub async fn process_files(
     pack_state: crate::PackState,
     paths: Vec<PathBuf>,
@@ -194,16 +241,16 @@ pub async fn process_files(
     let total = paths.len();
     events(ImportEvent::Start { total });
 
-    let (dir, pack_id) = {
-        let lock = pack_state.lock().await;
-        match lock.as_ref() {
-            Some(pack) => (pack.dir().to_path_buf(), pack.id()),
-            None => {
-                events(ImportEvent::Done);
-                return;
-            }
+    // Held to the end: the staging folder is in its folder, which a draft's first save deletes
+    // when the draft is dropped, while the batch carries on into the saved pack.
+    let origin = match pack_state.lock().await.as_ref() {
+        Some(pack) => pack.clone(),
+        None => {
+            events(ImportEvent::Done);
+            return;
         }
     };
+    let dir = origin.dir().to_path_buf();
     let staging = match tempfile::Builder::new()
         .prefix("pack-editor-upload-")
         .tempdir_in(&dir)
@@ -218,26 +265,22 @@ pub async fn process_files(
             return;
         }
     };
-    let history_id = {
+    let history = Arc::new(BatchHistory::new());
+    {
         let lock = pack_state.lock().await;
-        match lock.as_ref().filter(|pack| pack.id() == pack_id) {
-            Some(pack) => match pack.begin_media_import().await {
-                Ok(id) => id,
-                Err(error) => {
-                    events(ImportEvent::Error(UploadErrorPayload::new(
-                        &dir,
-                        format!("Could not begin import: {error}"),
-                    )));
-                    events(ImportEvent::Done);
-                    return;
-                }
-            },
-            None => {
-                events(ImportEvent::Done);
-                return;
-            }
+        let Some(pack) = lock.as_ref() else {
+            events(ImportEvent::Done);
+            return;
+        };
+        if let Err(error) = history.id_in(pack).await {
+            events(ImportEvent::Error(UploadErrorPayload::new(
+                &dir,
+                format!("Could not begin import: {error}"),
+            )));
+            events(ImportEvent::Done);
+            return;
         }
-    };
+    }
 
     let limit = available_parallelism().map(|x| x.get()).ok();
 
@@ -247,15 +290,15 @@ pub async fn process_files(
         let encoder = encoder.clone();
         let upload_lock = upload_lock.clone();
         let staging = staging.clone();
+        let history = history.clone();
         async move {
             match process_one_file(
                 &pack_state,
-                pack_id,
                 &path,
                 &staging,
                 encoder,
                 &upload_lock,
-                history_id,
+                &history,
             )
             .await
             {
@@ -281,18 +324,21 @@ pub async fn process_files(
     // Dropping the stream is the cancellation: queued paths are never visited, in-flight
     // files stop at their next await, and encodes already running on the rayon pool finish
     // detached with their output discarded (see DiscardOnDrop).
-    tokio::select! {
-        _ = &mut process_all => {}
-        _ = wait_cancelled(&mut cancel) => {}
-    }
+    futures_lite::future::or(
+        async {
+            (&mut process_all).await;
+        },
+        wait_cancelled(&mut cancel),
+    )
+    .await;
     // Dropped now, not at the end of the function: an in-flight file can be holding the pack
     // lock, which finishing the history entry below waits for.
     drop(process_all);
 
     {
         let lock = pack_state.lock().await;
-        if let Some(pack) = lock.as_ref().filter(|pack| pack.id() == pack_id) {
-            if let Err(error) = pack.finish_media_import(history_id, None).await {
+        if let Some(pack) = lock.as_ref() {
+            if let Err(error) = history.finish_in(pack, None).await {
                 events(ImportEvent::Error(UploadErrorPayload::new(
                     &dir,
                     format!("Could not finalize import history: {error}"),
@@ -302,6 +348,8 @@ pub async fn process_files(
     }
 
     events(ImportEvent::Done);
+    drop(staging);
+    drop(origin);
 }
 
 /// Brings in one file and puts it in `slot`, as a single action.
@@ -325,34 +373,33 @@ pub async fn process_file_into_slot(
     label: String,
 ) -> anyhow::Result<(AddOutcome, Option<u64>)> {
     let _batch_guard = upload_lock.read().await;
-    let (dir, pack_id) = {
-        let lock = pack_state.lock().await;
-        let pack = lock.as_ref().context("No pack is open")?;
-        (pack.dir().to_path_buf(), pack.id())
-    };
+    // One undo entry in one pack: the slot write goes into the import's own entry, so if the
+    // pack it began in is no longer the one in `pack_state`, this stops rather than following.
+    let origin = pack_state.lock().await.clone().context("No pack is open")?;
     let staging = Arc::new(
         tempfile::Builder::new()
             .prefix("pack-editor-slot-")
-            .tempdir_in(&dir)
+            .tempdir_in(origin.dir())
             .context("Could not create upload staging directory")?,
     );
+    let history = BatchHistory::new();
     let history_id = {
         let lock = pack_state.lock().await;
         let pack = lock
             .as_ref()
-            .filter(|pack| pack.id() == pack_id)
+            .filter(|pack| Arc::ptr_eq(pack, &origin))
             .context("No pack is open")?;
-        pack.begin_media_import().await?
+        history.id_in(pack).await?
     };
 
     let outcome = process_one_file_outcome(
         pack_state,
-        pack_id,
+        Some(&origin),
         path,
         &staging,
         encoder,
         upload_lock,
-        history_id,
+        &history,
     )
     .await
     .map_err(|err| anyhow!("{err}"));
@@ -363,7 +410,7 @@ pub async fn process_file_into_slot(
     let filled = match &outcome {
         Ok(outcome) => {
             let lock = pack_state.lock().await;
-            match lock.as_ref().filter(|pack| pack.id() == pack_id) {
+            match lock.as_ref().filter(|pack| Arc::ptr_eq(pack, &origin)) {
                 Some(pack) => {
                     let addition = crate::pack::MediaAddition::from(outcome);
                     pack.fill_media_slot_during_import(
@@ -383,8 +430,8 @@ pub async fn process_file_into_slot(
 
     {
         let lock = pack_state.lock().await;
-        if let Some(pack) = lock.as_ref().filter(|pack| pack.id() == pack_id) {
-            pack.finish_media_import(history_id, Some(label)).await?;
+        if let Some(pack) = lock.as_ref().filter(|pack| Arc::ptr_eq(pack, &origin)) {
+            history.finish_in(pack, Some(label)).await?;
         }
     }
 
@@ -401,21 +448,20 @@ pub async fn process_file_into_slot(
 #[allow(clippy::too_many_arguments)]
 async fn process_one_file(
     pack_state: &crate::PackState,
-    pack_id: Uuid,
     path: &Path,
     staging: &Arc<TempDir>,
     encoder: HardwareEncoder,
     upload_lock: &RwLock<()>,
-    history_id: i64,
+    history: &BatchHistory,
 ) -> Result<Option<MediaFile>, ProcessErrorKind> {
     match process_one_file_outcome(
         pack_state,
-        pack_id,
+        None,
         path,
         staging,
         encoder,
         upload_lock,
-        history_id,
+        history,
     )
     .await?
     {
@@ -427,19 +473,20 @@ async fn process_one_file(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// `only_into`: the pack the file must go into, or `None` for whichever `pack_state` holds when
+/// it's ready (a batch, which follows a save to a new file).
 async fn process_one_file_outcome(
     pack_state: &crate::PackState,
-    pack_id: Uuid,
+    only_into: Option<&Arc<MediaPack>>,
     path: &Path,
     staging: &Arc<TempDir>,
     encoder: HardwareEncoder,
     _upload_lock: &RwLock<()>,
-    history_id: i64,
+    history: &BatchHistory,
 ) -> Result<AddOutcome, ProcessErrorKind> {
     let path_owned = path.to_path_buf();
-    let hash = tokio::task::spawn_blocking(move || hash_file(&path_owned))
+    let hash = blocking::unblock(move || hash_file(&path_owned))
         .await
-        .map_err(|e| ProcessErrorKind::Other(e.into()))?
         .map_err(ProcessErrorKind::HashError)?;
 
     // Duplicates are always rejected (add_file enforces this with a DB-level
@@ -458,10 +505,7 @@ async fn process_one_file_outcome(
         }
     }
 
-    let _permit = encode_semaphore()
-        .acquire()
-        .await
-        .map_err(|e| ProcessErrorKind::Other(anyhow!("{e}")))?;
+    let _permit = encode_semaphore().acquire().await;
 
     let id = Uuid::new_v4();
     let output_path = staging.path().join(id.to_string());
@@ -472,7 +516,7 @@ async fn process_one_file_outcome(
     // Cancelling drops `rx` (DiscardOnDrop), which stops the encode's worker.
     rayon::spawn(move || {
         let result =
-            encode_file_cancellable(&path_owned, &encode_output, encoder, &|| tx.is_closed());
+            encode_file_cancellable(&path_owned, &encode_output, encoder, &|| tx.is_canceled());
         let _ = tx.send(result);
     });
 
@@ -487,11 +531,12 @@ async fn process_one_file_outcome(
         None => return Err(ProcessErrorKind::Unrecognized),
     };
 
-    let mut lock = pack_state.lock().await;
+    let lock = pack_state.lock().await;
     let pack = lock
-        .as_mut()
-        .filter(|pack| pack.id() == pack_id)
+        .as_ref()
+        .filter(|pack| only_into.is_none_or(|only| Arc::ptr_eq(pack, only)))
         .ok_or_else(|| ProcessErrorKind::Other(anyhow!("The pack was closed while encoding")))?;
+    let history_id = history.id_in(pack).await.map_err(ProcessErrorKind::Other)?;
 
     let media = pack
         .add_file_to_import(encoded, path, hash, Some(history_id))

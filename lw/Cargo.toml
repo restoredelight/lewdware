@@ -12,11 +12,11 @@ notify = "8.2.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 shared = { path = "../shared", features = ["ipc"] }
-tokio = { version = "1.48.0", features = ["rt", "time"] }
+smol = "2"
 uuid = { version = "1.18.1", features = ["v4", "serde"] }
 walkdir = "2.5.0"
 which = "8.0.0"
-zstd = "0.13.3"
+zstd = "0.14.4"
 ureq = { version = "3.3.0", features = ["json"] }
 
 [dev-dependencies]
