@@ -144,7 +144,6 @@ pub fn remove_stage_action(id: String, label: String) -> BehaviourAction<()> {
             Ok(Prepared {
                 value: (),
                 retiring: editor::stage_scenery(tx, &reading)?,
-                tag_actions: Vec::new(),
             })
         },
         move |tx: &Transaction<'_>, ()| editor::remove_stage(tx, &id),
@@ -583,7 +582,10 @@ pub fn reset_stage_membership(connection: &Connection, media: &[u64], stage: &st
         return Ok(());
     }
     let stage_label = editor::read_one_stage_label(connection, stage)?.unwrap_or_default();
-    let label = format!("Reset {} in {stage_label}", files_subject(connection, media)?);
+    let label = format!(
+        "Reset {} in {stage_label}",
+        files_subject(connection, media)?
+    );
     let (stage, media) = (stage.to_string(), media.to_vec());
     set(connection, &label, move |tx| {
         editor::reset_stage_membership(tx, &stage, &media)
@@ -600,7 +602,10 @@ fn files_subject(connection: &Connection, media: &[u64]) -> Result<String> {
                 |row| row.get(0),
             )
             .optional()?;
-        return Ok(format!("\u{201c}{}\u{201d}", file.as_deref().unwrap_or("file")));
+        return Ok(format!(
+            "\u{201c}{}\u{201d}",
+            file.as_deref().unwrap_or("file")
+        ));
     }
     Ok(format!("{} files", media.len()))
 }

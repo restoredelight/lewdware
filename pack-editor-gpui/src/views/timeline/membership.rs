@@ -1,5 +1,7 @@
 //! "Appears in": which timeline stages one file is in, and putting it in or taking it out of each.
-//! Ported from `StageMembership.svelte`. Meant for the library's inspector:
+//! One checkbox row per stage; a row whose answer is the author's rather than the tags' says "by
+//! hand" and offers to hand it back to them. Nothing here touches tags, so nothing needs a
+//! confirmation. Meant for the library's inspector:
 //!
 //! ```ignore
 //! let membership = views::timeline::stage_membership(editor.clone(), file_id, cx);
@@ -72,6 +74,16 @@ impl StageMembership {
         });
         cx.notify();
     }
+
+    fn reset(&mut self, stage: String, cx: &mut Context<Self>) {
+        let media = self.media;
+        self.editor.update(cx, |editor, cx| {
+            editor.apply(cx, |session| {
+                session.reset_stage_membership(&[media], &stage)
+            })
+        });
+        cx.notify();
+    }
 }
 
 impl Render for StageMembership {
@@ -86,49 +98,55 @@ impl Render for StageMembership {
         let members = rows.iter().filter(|row| row.member).count();
         let total = rows.len();
 
-        let chips = rows.into_iter().enumerate().map(|(index, row)| {
+        let rows = rows.into_iter().enumerate().map(|(index, row)| {
             let (stage, member) = (row.id, row.member);
-            // Until the stage page's Content tab lands: a by-hand answer says so in its label.
-            let shown = if row.overridden {
-                format!("{} (by hand)", row.label)
-            } else {
-                row.label
-            };
+            let reset_stage = stage.clone();
             div()
                 .id(("membership-stage", index))
-                .h(px(26.))
-                .px_2()
+                .h(px(28.))
+                .px_1()
                 .flex()
                 .items_center()
+                .gap_2()
                 .rounded(theme::RADIUS_SM)
-                .border_1()
-                .text_size(px(12.))
                 .cursor_pointer()
-                .map(|this| {
-                    // Selected: raised surface with a carmine edge, never a fill.
-                    if member {
-                        this.bg(c(theme::SURFACE_RAISED))
-                            .border_color(c(theme::BORDER_STRONG))
-                            .border_b_2()
-                            .text_color(c(theme::TEXT))
-                    } else {
-                        this.bg(c(theme::BG))
-                            .border_color(c(theme::BORDER))
+                .hover(|style| style.bg(c(theme::SURFACE_RAISED)))
+                .child(ui::checkbox(member))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(c(if member { theme::TEXT } else { theme::MUTED }))
+                        .child(row.label),
+                )
+                .when(row.overridden, |this| {
+                    this.child(ui::readout("by hand").flex_none()).child(
+                        div()
+                            .id(("membership-reset", index))
+                            .flex_none()
+                            .text_size(px(11.5))
                             .text_color(c(theme::MUTED))
+                            .underline()
+                            .cursor_pointer()
                             .hover(|style| style.text_color(c(theme::TEXT)))
-                    }
+                            .child("Reset")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.reset(reset_stage.clone(), cx)
+                            })),
+                    )
                 })
-                .when(member, |this| this.border_color(c(theme::ACCENT_HOVER)))
-                .child(shown)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.change(stage.clone(), !member, cx)
-                }))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.change(stage.clone(), !member, cx)),
+                )
         });
 
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
             .min_w_0()
             .child(
                 div()
@@ -139,7 +157,7 @@ impl Render for StageMembership {
                     .child(ui::hint(self.label.clone()).text_size(px(11.)))
                     .child(ui::readout(format!("{members} of {total}"))),
             )
-            .child(div().flex().flex_wrap().gap(px(6.)).children(chips))
+            .child(div().flex().flex_col().children(rows))
             .into_any_element()
     }
 }

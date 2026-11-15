@@ -1,21 +1,32 @@
 //! One stage's own fields: what it shows, what it fires, and how long it lasts. Ported from
 //! `StageEditor.svelte` and `EventScheduleEditor.svelte`.
 //!
+//! Two tabs: Settings (everything but the content) and Content (the tag rule over the stage's
+//! files, `content::StageContent`).
+//!
 //! Every control writes one field of this stage, addressed by its id. Values that depend on the
 //! stage's current state (an event schedule's other fields, the end condition's count) are read
 //! from the pack when the edit commits, not from what this render saw.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, AnyElement, Context, Focusable, FontWeight, SharedString, Window};
+use gpui_kit::{div, px, AnyElement, Context, Entity, Focusable, FontWeight, SharedString, Window};
 use pack_editor_core::pack::ops::timeline::{self as ops, StageAudioMode};
 use shared::behaviour::editor as queries;
 use shared::behaviour::{EndStrategy, EventKind, EventSchedule, Interval, MediaSlot, Stage};
 
+use super::content::{Counts, StageContent};
 use super::fields::{labelled, number_text, parse_number, Spec};
 use super::widgets::{field_grid, listen_bool, note, section, toggle_row, SlotSpec};
-use super::{editor_panel, Snapshot, TimelineView};
+use super::{editor_panel, Snapshot, StageTab, TimelineView};
 use crate::theme::{self, c};
 use crate::ui::{self, Button, Select, SelectOption, Size, Toggle, Variant};
+
+/// Whether a stage shows the whole pack or the files its tags pick.
+#[derive(Clone, Copy, PartialEq)]
+enum Include {
+    All,
+    Tagged,
+}
 
 /// The event kinds a stage schedules, their names and the interval each starts at.
 const EVENTS: [(EventKind, &str, f64); 5] = [
@@ -78,16 +89,256 @@ impl TimelineView {
             .checked_sub(1)
             .and_then(|before| snapshot.stages.get(before))
             .cloned();
-        let children = vec![
-            self.stage_heading(&stage, index, snapshot.stages.len(), window, cx),
-            self.content_card(snapshot, index, &stage, previous.as_ref(), window, cx),
-            self.entry_card(&stage, window, cx),
-            self.events_card(&stage, previous.as_ref(), window, cx),
-            self.movement_card(&stage, previous.as_ref(), window, cx),
-            self.mitosis_card(&stage, previous.as_ref(), window, cx),
-            self.duration_card(snapshot, index, &stage, window, cx),
-        ];
-        editor_panel(&stage.id, children)
+        let heading = self.stage_heading(&stage, index, snapshot.stages.len(), window, cx);
+        let tabs = self.stage_tabs(&stage.id, cx);
+        match self.stage_tab {
+            StageTab::Settings => {
+                let children = vec![
+                    heading,
+                    tabs,
+                    self.scenery_card(snapshot, index, &stage, window, cx),
+                    self.entry_card(&stage, window, cx),
+                    self.events_card(&stage, previous.as_ref(), window, cx),
+                    self.movement_card(&stage, previous.as_ref(), window, cx),
+                    self.mitosis_card(&stage, previous.as_ref(), window, cx),
+                    self.duration_card(snapshot, index, &stage, window, cx),
+                ];
+                editor_panel(&stage.id, children)
+            }
+            StageTab::Content => {
+                let content = self.stage_content(&stage.id, window, cx);
+                let counts = content.read(cx).counts();
+                let rule = self.rule_card(&stage, previous.as_ref(), counts, &content, window, cx);
+                div()
+                    .id(SharedString::from(format!("timeline-content-{}", stage.id)))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px_6()
+                    .pt_6()
+                    .pb_4()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .child(heading)
+                    .child(tabs)
+                    .child(rule)
+                    .child(
+                        ui::card()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(content),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// The Content tab's view, kept across renders and pointed at `stage`.
+    fn stage_content(
+        &mut self,
+        stage: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<StageContent> {
+        if let Some(content) = &self.content {
+            content.update(cx, |content, cx| content.set_stage(stage, window, cx));
+            return content.clone();
+        }
+        let editor = self.editor.clone();
+        let stage = stage.to_string();
+        let content = cx.new(|cx| StageContent::new(editor, stage, window, cx));
+        self.content = Some(content.clone());
+        content
+    }
+
+    /// Settings | Content: which half of the stage is shown. Navigation rather than a choice, so
+    /// the accent stays in an edge, as on the toggle strips.
+    fn stage_tabs(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let tab = |tab: StageTab, label: &'static str| {
+            let active = self.stage_tab == tab;
+            div()
+                .id(SharedString::from(format!("{id}-tab-{label}")))
+                .h(px(32.))
+                .px(px(2.))
+                .flex()
+                .items_center()
+                .border_b_2()
+                .border_color(if active {
+                    c(theme::ACCENT_HOVER)
+                } else {
+                    gpui_kit::transparent_black()
+                })
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(if active { theme::TEXT } else { theme::MUTED }))
+                .when(!active, |this| {
+                    this.cursor_pointer()
+                        .hover(|style| style.text_color(c(theme::TEXT)))
+                })
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.commit_focused(window, cx);
+                    this.stage_tab = tab;
+                    cx.notify();
+                }))
+        };
+        div()
+            .flex()
+            .gap_5()
+            .border_b_1()
+            .border_color(c(theme::BORDER))
+            .child(tab(StageTab::Settings, "Settings"))
+            .child(tab(StageTab::Content, "Content"))
+            .into_any_element()
+    }
+
+    /// The stage's rule: what its tags take in and keep out, and what that comes to.
+    fn rule_card(
+        &mut self,
+        stage: &Stage,
+        previous: Option<&Stage>,
+        counts: Counts,
+        content: &Entity<StageContent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = stage.id.clone();
+        let all_tags = self.author_tags(cx);
+        let row = |label: &'static str, body: AnyElement| {
+            div()
+                .flex()
+                .items_start()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(64.))
+                        .h(theme::CONTROL_COMPACT)
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label),
+                )
+                .child(div().flex_1().min_w_0().child(body))
+        };
+
+        let include_id = id.clone();
+        let view = cx.entity();
+        let include_select = Select::new(
+            SharedString::from(format!("{id}-include-mode")),
+            if stage.content.tags.is_some() {
+                Include::Tagged
+            } else {
+                Include::All
+            },
+            vec![
+                SelectOption::new(Include::All, "All content"),
+                SelectOption::new(Include::Tagged, "Files with tags").description(Some(
+                    match previous.and_then(|previous| previous.content.tags.as_ref()) {
+                        Some(tags) if !tags.is_empty() => "Starts from the previous stage's tags",
+                        _ => "Pick tags, or add files by hand",
+                    },
+                )),
+            ],
+        )
+        .on_change(move |picked, _, cx| {
+            let id = include_id.clone();
+            view.update(cx, |this, cx| {
+                let on = picked == Include::Tagged;
+                this.apply(cx, |session| session.set_stage_restricts_content(&id, on));
+            })
+        });
+        let mut include = div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap_3()
+            .child(div().flex_none().flex().child(include_select));
+        if let Some(tags) = &stage.content.tags {
+            let tag_id = id.clone();
+            include = include.child(div().flex_1().min_w(px(200.)).pt(px(3.)).child(
+                self.tag_list(
+                    format!("{id}-include"),
+                    tags,
+                    &all_tags,
+                    move |this, tag, present, cx| {
+                        this.apply(cx, |session| {
+                            session.set_stage_tag(&tag_id, &tag, false, present)
+                        });
+                    },
+                    window,
+                    cx,
+                ),
+            ));
+        }
+        let mut include = div().flex().flex_col().gap_1().child(include);
+        if stage.content.tags.as_ref().is_some_and(Vec::is_empty) {
+            include = include.child(note("Pick tags, or add files by hand below."));
+        }
+
+        let exclude_id = id.clone();
+        let exclude = div().pt(px(3.)).child(self.tag_list(
+            format!("{id}-exclude"),
+            &stage.content.exclude,
+            &all_tags,
+            move |this, tag, present, cx| {
+                this.apply(cx, |session| {
+                    session.set_stage_tag(&exclude_id, &tag, true, present)
+                });
+            },
+            window,
+            cx,
+        ));
+
+        let noun = if counts.total == 1 { "file" } else { "files" };
+        let mut readout = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(ui::readout(format!(
+                "{} of {} {noun}",
+                counts.members, counts.total
+            )));
+        let link = |key: &'static str, text: String| {
+            let content = content.clone();
+            ui::readout(text)
+                .id(SharedString::from(format!("{id}-{key}")))
+                .underline()
+                .cursor_pointer()
+                .hover(|style| style.text_color(c(theme::TEXT)))
+                .on_click(move |_, window, cx| {
+                    content.update(cx, |content, cx| content.show_changed(window, cx))
+                })
+        };
+        if counts.added > 0 {
+            readout = readout.child(ui::readout("·")).child(link(
+                "show-added",
+                format!("{} added by hand", counts.added),
+            ));
+        }
+        if counts.removed > 0 {
+            readout = readout
+                .child(ui::readout("·"))
+                .child(link("show-removed", format!("{} removed", counts.removed)));
+        }
+
+        ui::card()
+            .p_4()
+            .gap_3()
+            .child(row("Include", include.into_any_element()))
+            .child(row("Exclude", exclude.into_any_element()))
+            .child(
+                div()
+                    .pt(px(10.))
+                    .border_t_1()
+                    .border_color(c(theme::BORDER))
+                    .child(readout),
+            )
+            .into_any_element()
     }
 
     fn stage_heading(
@@ -180,71 +431,17 @@ impl TimelineView {
             .unwrap_or_default()
     }
 
-    fn content_card(
+    /// Wallpaper and background audio. Which files the stage shows is the Content tab's.
+    fn scenery_card(
         &mut self,
         snapshot: &Snapshot,
         index: usize,
         stage: &Stage,
-        previous: Option<&Stage>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = stage.id.clone();
-        let all_tags = self.author_tags(cx);
-        let restricts = stage.content.tags.is_some();
-        let restrict_id = id.clone();
-        let mut card = section("Content", "", None).child(toggle_row(
-            "Active tags",
-            previous.map(|previous| {
-                match &previous.content.tags {
-                    Some(tags) => format!("Previous stage: {} selected", tags.len()),
-                    None => "Previous stage: all content".to_string(),
-                }
-                .into()
-            }),
-            Toggle::new(SharedString::from(format!("{id}-restricts")), restricts).on_change(
-                listen_bool(cx, move |this, on: &bool, _, cx| {
-                    let on = *on;
-                    this.apply(cx, |session| {
-                        session.set_stage_restricts_content(&restrict_id, on)
-                    });
-                }),
-            ),
-            true,
-        ));
-        if let Some(tags) = &stage.content.tags {
-            let tag_id = id.clone();
-            card = card.child(self.tag_list(
-                format!("{id}-include"),
-                tags,
-                &all_tags,
-                move |this, tag, present, cx| {
-                    this.apply(cx, |session| {
-                        session.set_stage_tag(&tag_id, &tag, false, present)
-                    });
-                },
-                window,
-                cx,
-            ));
-        } else {
-            card = card.child(note("All content"));
-        }
-
-        let exclude_id = id.clone();
-        card = card
-            .child(toggle_row("Excluded tags", None, div(), true))
-            .child(self.tag_list(
-                format!("{id}-exclude"),
-                &stage.content.exclude,
-                &all_tags,
-                move |this, tag, present, cx| {
-                    this.apply(cx, |session| {
-                        session.set_stage_tag(&exclude_id, &tag, true, present)
-                    });
-                },
-                window,
-                cx,
-            ));
+        let mut card = section("Wallpaper and audio", "", None);
         // What this stage's wallpaper is if it sets none: the nearest earlier stage's, or the
         // pack's. Empty isn't "none", it's "whatever is already up", so name it.
         let session = self.editor.read(cx).session();
@@ -260,26 +457,20 @@ impl TimelineView {
             })
             .and_then(|id| session.media().get(id))
             .map(|file| file.file_name.clone());
-        card = card.child(
-            div()
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(c(theme::BORDER))
-                .child(self.media_slot(
-                    SlotSpec {
-                        slot: MediaSlot::StageWallpaper { stage: id.clone() },
-                        title: "Wallpaper",
-                        description: None,
-                        empty_note: match inherited {
-                            Some(name) => format!("Keeps \"{name}\".").into(),
-                            None => "Keeps the current wallpaper".into(),
-                        },
-                    },
-                    stage.content.wallpaper,
-                    window,
-                    cx,
-                )),
-        );
+        card = card.child(self.media_slot(
+            SlotSpec {
+                slot: MediaSlot::StageWallpaper { stage: id.clone() },
+                title: "Wallpaper",
+                description: None,
+                empty_note: match inherited {
+                    Some(name) => format!("Keeps \"{name}\".").into(),
+                    None => "Keeps the current wallpaper".into(),
+                },
+            },
+            stage.content.wallpaper,
+            window,
+            cx,
+        ));
 
         // Background audio: keep, random from the stage's tags, or one track.
         let specific = stage.content.audio.is_some()
@@ -293,33 +484,41 @@ impl TimelineView {
         };
         let audio_id = id.clone();
         let view = cx.entity();
-        let mut audio = div().flex().flex_col().gap_3().child(labelled(
-            "Change the background audio",
-            None,
-            Select::new(
-                SharedString::from(format!("{id}-audio-mode")),
-                choice,
-                vec![
-                    SelectOption::new(AudioChoice::Keep, "When the current track ends"),
-                    SelectOption::new(AudioChoice::Random, "Switch to a random track"),
-                    SelectOption::new(AudioChoice::Specific, "Switch to a specific track"),
-                ],
-            )
-            .on_change(move |picked, _, cx| {
-                let id = audio_id.clone();
-                view.update(cx, |this, cx| {
-                    this.audio_picker_stage = (picked == AudioChoice::Specific).then(|| id.clone());
-                    // Whichever way, a track this stage named is let go of.
-                    let mode = if picked == AudioChoice::Random {
-                        StageAudioMode::Random
-                    } else {
-                        StageAudioMode::Keep
-                    };
-                    this.apply(cx, |session| session.set_stage_audio_mode(&id, mode));
-                    cx.notify();
-                })
-            }),
-        ));
+        let mut audio = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .pt(px(10.))
+            .border_t_1()
+            .border_color(c(theme::BORDER))
+            .child(labelled(
+                "Change the background audio",
+                None,
+                Select::new(
+                    SharedString::from(format!("{id}-audio-mode")),
+                    choice,
+                    vec![
+                        SelectOption::new(AudioChoice::Keep, "When the current track ends"),
+                        SelectOption::new(AudioChoice::Random, "Switch to a random track"),
+                        SelectOption::new(AudioChoice::Specific, "Switch to a specific track"),
+                    ],
+                )
+                .on_change(move |picked, _, cx| {
+                    let id = audio_id.clone();
+                    view.update(cx, |this, cx| {
+                        this.audio_picker_stage =
+                            (picked == AudioChoice::Specific).then(|| id.clone());
+                        // Whichever way, a track this stage named is let go of.
+                        let mode = if picked == AudioChoice::Random {
+                            StageAudioMode::Random
+                        } else {
+                            StageAudioMode::Keep
+                        };
+                        this.apply(cx, |session| session.set_stage_audio_mode(&id, mode));
+                        cx.notify();
+                    })
+                }),
+            ));
         if specific {
             audio = audio.child(self.media_slot(
                 SlotSpec {

@@ -508,7 +508,10 @@ fn membership_joins_leaves_and_resets_without_touching_tags() {
         session.set_stage_restricts_content(second, true).unwrap();
         session.set_stage_membership(&files, second, true).unwrap();
         assert_eq!(stage(&session, second).content.added, files);
-        assert_eq!(undo_label(&session).as_deref(), Some("Add 2 files to Stage 2"));
+        assert_eq!(
+            undo_label(&session).as_deref(),
+            Some("Add 2 files to Stage 2")
+        );
         session.reset_stage_membership(&files, second).unwrap();
         assert!(stage(&session, second).content.added.is_empty());
         session.undo().unwrap();
@@ -521,7 +524,9 @@ fn removing_a_file_takes_its_overrides_and_undo_brings_them_back() {
     smol::block_on(async {
         let (_dir, mut session, files) = session_with_files(1).await;
         let ids = timeline_with(&mut session, 1);
-        session.set_stage_membership(&files, &ids[0], false).unwrap();
+        session
+            .set_stage_membership(&files, &ids[0], false)
+            .unwrap();
 
         session.remove_files(&files).unwrap();
         assert!(stage(&session, &ids[0]).content.removed.is_empty());

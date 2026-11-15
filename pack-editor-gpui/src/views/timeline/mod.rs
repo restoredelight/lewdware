@@ -6,7 +6,8 @@
 //! | Module | What |
 //! | --- | --- |
 //! | this one | the view: header, the stage list and its structural edits (add, duplicate, move, remove) |
-//! | `stage` | one stage's own fields |
+//! | `stage` | one stage's own fields: its Settings and Content tabs |
+//! | `content` | a stage's Content tab: its files as a grid, and changing them by hand |
 //! | `transition` | one transition |
 //! | `widgets` | cards, toggle rows, tag lists, media slots |
 //! | `fields` | text and number fields that commit on Enter or blur |
@@ -15,6 +16,7 @@
 //! Everything is read from the session in `render` and redrawn when a change in the timeline's
 //! scopes arrives, from wherever it came. Every write is one `Editor::apply`, one undo entry.
 
+mod content;
 mod fields;
 mod membership;
 mod stage;
@@ -84,6 +86,14 @@ impl Snapshot {
     }
 }
 
+/// The half of a stage's page that's shown.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum StageTab {
+    #[default]
+    Settings,
+    Content,
+}
+
 /// A stage the author asked to remove, waiting on the confirmation.
 struct Removing {
     id: String,
@@ -131,6 +141,12 @@ pub struct TimelineView {
     removing: Option<Removing>,
     /// "Switch to a specific track" was chosen for this stage, and no track is picked yet.
     audio_picker_stage: Option<String>,
+    stage_tab: StageTab,
+    /// The Content tab's view, made the first time it's shown.
+    content: Option<Entity<content::StageContent>>,
+    /// How many files each stage has, by id, for the stage list. Dropped when the timeline, the
+    /// media or the tags change.
+    file_counts: Option<HashMap<String, usize>>,
     _changes: Subscription,
     _commit: Subscription,
     _slot_events: Vec<Subscription>,
@@ -141,8 +157,14 @@ impl TimelineView {
         let _commit = cx.subscribe(&editor, |this, _, _: &CommitPending, cx| {
             this.commit_changed(cx)
         });
-        let _changes = cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| match event {
+        let _changes = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {
             EditorEvent::Changed(changes) => {
+                if changes
+                    .scopes
+                    .intersects(Scope::Timeline | Scope::Tags | Scope::Media)
+                {
+                    this.file_counts = None;
+                }
                 // Tags and media for the tag lists and the slots' file names.
                 if changes
                     .scopes
@@ -161,6 +183,9 @@ impl TimelineView {
             slots: HashMap::new(),
             removing: None,
             audio_picker_stage: None,
+            stage_tab: StageTab::default(),
+            content: None,
+            file_counts: None,
             _changes,
             _commit,
             _slot_events: Vec::new(),
@@ -356,11 +381,43 @@ impl TimelineView {
             .into_any_element()
     }
 
-    fn stage_list(&self, snapshot: &Snapshot, active: &str, cx: &mut Context<Self>) -> AnyElement {
+    /// How many files each stage has, from the cache or worked out now.
+    fn file_counts(
+        &mut self,
+        snapshot: &Snapshot,
+        cx: &mut Context<Self>,
+    ) -> HashMap<String, usize> {
+        if let Some(counts) = &self.file_counts {
+            return counts.clone();
+        }
+        let media = self.editor.read(cx).session().media();
+        let counts: HashMap<String, usize> = snapshot
+            .stages
+            .iter()
+            .map(|stage| {
+                let count = media
+                    .iter()
+                    .filter(|file| stage.content.selects(file.id, &file.tags))
+                    .count();
+                (stage.id.clone(), count)
+            })
+            .collect();
+        self.file_counts = Some(counts.clone());
+        counts
+    }
+
+    fn stage_list(
+        &mut self,
+        snapshot: &Snapshot,
+        active: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let count = snapshot.stages.len();
+        let files = self.file_counts(snapshot, cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, stage) in snapshot.stages.iter().enumerate() {
-            rows.push(self.stage_row(index, count, stage, active == stage.id, cx));
+            let stage_files = files.get(&stage.id).copied().unwrap_or(0);
+            rows.push(self.stage_row(index, count, stage, stage_files, active == stage.id, cx));
             if let Some(transition) = snapshot.transition_after(index) {
                 rows.push(self.transition_row(index, transition, active == transition.id, cx));
             }
@@ -421,9 +478,11 @@ impl TimelineView {
         index: usize,
         count: usize,
         stage: &Stage,
+        files: usize,
         active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let files = format!("{files} {}", if files == 1 { "file" } else { "files" });
         let duration = match (&stage.end, index + 1 == count) {
             (Some(end), false) => match end.duration_seconds {
                 Some(seconds) => format_seconds(seconds),
@@ -445,7 +504,7 @@ impl TimelineView {
             .id(SharedString::from(format!("stage-row-{}", stage.id)))
             .relative()
             .flex_none()
-            .h(px(44.))
+            .h(px(48.))
             .pl_2()
             .pr_3()
             .flex()
@@ -477,10 +536,18 @@ impl TimelineView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .when(active, |this| this.font_weight(FontWeight::SEMIBOLD))
-                    .child(label),
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(13.))
+                            .when(active, |this| this.font_weight(FontWeight::SEMIBOLD))
+                            .child(label),
+                    )
+                    // An empty stage shows as one, without opening it.
+                    .child(ui::readout(files).truncate()),
             )
             .child(ui::readout(duration).flex_none())
             .on_click(

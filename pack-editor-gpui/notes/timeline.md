@@ -7,20 +7,24 @@ StageTabs, StageEditor, TransitionEditor and EventScheduleEditor, apart from wha
 
 - **Header:** enable/disable toggle; a "Timeline is off" empty state with a "Turn on timeline" button;
   a "Mode name" field (placeholder "Sequence"; blank clears the override).
-- **Stage list:** each stage with its duration readout, and the transition between each pair
-  ("immediate", "30 s", "5 min"). The selection is a raised surface with a carmine edge.
+- **Stage list:** each stage with its file count ("142 files") and duration readout, and the
+  transition between each pair ("immediate", "30 s", "5 min"). The selection is a raised surface.
   - Add stage: goes after the selected stage, or after a selected transition's first stage, and
     copies that stage's settings.
   - Reorder: drag a row onto another (gpui drag and drop), or use Move up / Move down in the stage
     header.
   - Duplicate.
-  - Remove: shows the Tauri confirmation dialog, which says what it clears. When the stage's own tag
-    is still on files, other stages or content, it also offers "Remove stage and "tag"".
-- **Stage editor:**
-  - Content: rename (the stage's own tags are renamed in the same undo entry); the active tags
-    toggle (it seeds the stage's tag onto every file); included and excluded tag lists, with
-    suggestions from the pack's tags; a wallpaper slot that names the inherited wallpaper;
-    background audio (keep / random / a specific track slot).
+  - Remove: shows the Tauri confirmation dialog, which says what slots it clears.
+- **Stage editor:** a rename field and two tabs, Settings and Content (`design/stage-content.md`).
+  - Settings → Wallpaper and audio: a wallpaper slot that names the inherited wallpaper; background
+    audio (keep / random / a specific track slot).
+  - Content (`content.rs`): the rule (Include: "All content" or "Files with tags", which starts from
+    the previous stage's tags; Exclude), a readout "12 of 30 files · 2 added by hand · 1 removed"
+    whose links show the by-hand files, and the stage's files in the library's grid
+    (`library/grid.rs`). Show: In stage / Not in stage / Changed by hand / All; in the last two,
+    files outside the stage are dimmed. By-hand files get a "+" or "−" corner mark. Add to stage,
+    Remove from stage and Reset to tags act on the selection; Space toggles it; double-click or
+    Enter opens the viewer. Per-file membership is stored as overrides, never as tags.
   - On entry: splash, sound, notification, popup burst.
   - Events: each kind on or off, with a fixed or random interval, initial delay and maximum active,
     plus "Previous stage: every 30s".
@@ -66,8 +70,7 @@ StageTabs, StageEditor, TransitionEditor and EventScheduleEditor, apart from wha
   - Choosing a different end event keeps the count.
   - `set_stage_slot` and `clear_stage_slot` refuse anything that isn't a stage's slot.
 - **Tests:** `pack/tests/timeline.rs` has 16 tests through `Session`. They cover each edit, its undo
-  label, undo and redo, seeding and renaming the stage tag, membership with and without
-  confirmation, slots, transitions, and the removal impact.
+  label, undo and redo, membership overrides, slots and transitions.
 
 ## Verification
 
@@ -81,7 +84,8 @@ StageTabs, StageEditor, TransitionEditor and EventScheduleEditor, apart from wha
   - Turning it on: Stage 1 appears.
   - Adding a stage.
   - Renaming by typing and pressing Enter.
-  - Turning active tags on: `stage-peak` shows as the stage's own tag. Ctrl+Z undoes it.
+  - The Content tab (2026-11-15): Include → Files with tags, adding `blue`, adding files by hand
+    with the button and with Space, the All view's dimming and "+" marks, and "Appears in".
   - The Choose from pack picker, and filling the wallpaper from it.
   - The transition editor.
   - The removal dialog, and Escape.
@@ -90,16 +94,17 @@ StageTabs, StageEditor, TransitionEditor and EventScheduleEditor, apart from wha
   - The stage duration card, with "Then change to Stage 2" and "Immediately".
 - **Not exercised in the UI:**
   - Dragging to reorder (I didn't try xdotool drags).
-  - The membership confirmation dialog (the core tests cover it).
 
 ## Not done
 
 _Written at the merge (2026-11-09). Items done since have been removed; the README's "Known caveats" is the current list._
 
 - **The entry notification is a single-line field.** Tauri used a two-row textarea.
-- **Restricting a stage's content runs on the UI thread.** It tags every file in the pack
-  synchronously, about 100 ms at 10,000 files. `design/editor-model.md` says bulk actions belong on
-  the background executor, but `Editor` has no way to do that yet.
+- **The Content tab and the stage-list counts work membership out on the UI thread,** one pass
+  over the pack per refresh (and per stage, for the counts, cached until the timeline, tags or media
+  change). Fine at a few thousand files; not measured at 10,000.
+- **The corner mark's tooltip doesn't say which tag matched** ("Removed by hand; matches intense"
+  in the design).
 - **No "reveal stage wallpaper" deep link** (Tauri's `experienceTargetStageId`).
 
 ## The membership component
@@ -118,8 +123,9 @@ membership.update(cx, |m, cx| m.set_media(new_id, cx));
 
 - It renders nothing when the pack has no stages.
 - It subscribes to the editor itself, on the Timeline, Tags and Media scopes.
-- It shows "N of M" and one chip per stage. Clicking a chip toggles membership as one undo entry.
-- A join that would remove author tags shows the "Add anyway" dialog first.
+- It shows "N of M" and one checkbox row per stage. Clicking a row toggles membership as one undo
+  entry. A by-hand row says "by hand" and has a Reset link that hands the file back to the tags.
+  Nothing it does touches tags, so there's no confirmation.
 - It's mounted in the library inspector and the viewer.
 
 ## Changes outside owned files

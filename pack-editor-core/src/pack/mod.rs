@@ -114,40 +114,15 @@ pub struct BehaviourOutcome {
     /// Media the edit retired that turned out to be scenery nothing else referenced, so it left
     /// the pack with the edit. The front end drops these from its media grid.
     pub deleted_ids: Vec<u64>,
-    /// Tags the edit's [`TagAction`]s took out of the pack. Reported rather than assumed: a
-    /// retirement is conditional on nothing claiming the tag, and that is decided here.
-    pub removed_tags: Vec<String>,
-    /// `[from, to]` for each rename that actually happened, for the same reason: a rename onto a
-    /// name the pack already has is skipped rather than turned into a merge.
-    pub renamed_tags: Vec<(String, String)>,
-    /// Tags the edit put on or took off individual files, as `[media id, tag, added]`.
-    ///
-    /// The front end keeps the media grid as a client-side list, so it needs the delta to stay in
-    /// step. Reported rather than applied optimistically because which tags a membership toggle
-    /// comes to is worked out here — an author tag that has to be rescued into a fresh one is not
-    /// something the caller could have known — and because an edit that fails must leave the grid
-    /// showing what is really stored.
-    pub media_tags: Vec<(u64, String, bool)>,
 }
 
 /// What preparing an action worked out, before any of it is written.
 ///
-/// One value from one read of the pre-edit pack, so the three halves cannot disagree: the tags the
-/// action edits, the media it lets go of, and whatever the row write needs to know are all facts
-/// about the same moment. A stage's scenery and the name of the tag it owns are the same question
-/// asked twice, and asking them separately is how the two come to describe different packs.
+/// One value from one read of the pre-edit pack, so its halves cannot disagree: the media the
+/// action lets go of and whatever the row write needs to know are facts about the same moment.
 pub struct Prepared<P> {
     /// Whatever the row write needs from the preparation, and `()` where it needs nothing.
-    ///
-    /// This is what a plan travels in. Restricting a stage names its new tag once — the tag phase
-    /// creates it and the row phase selects by it — and naming it twice would not give the same
-    /// answer, because the first pass has already taken the name.
     pub value: P,
-    /// Tag edits belonging to the same action, run in the same transaction.
-    ///
-    /// So that renaming a stage and renaming the tag it owns cannot come apart under undo. See
-    /// [`TagAction`] for why they are ordered by phase rather than by position.
-    pub tag_actions: Vec<TagAction>,
     /// Media this action *deliberately* lets go of — a stage's wallpaper when the stage itself is
     /// going. Each is dropped if it was only ever that slot's scenery.
     ///
@@ -161,7 +136,6 @@ impl<P: Default> Default for Prepared<P> {
     fn default() -> Self {
         Self {
             value: P::default(),
-            tag_actions: Vec::new(),
             retiring: Vec::new(),
         }
     }
@@ -169,9 +143,8 @@ impl<P: Default> Default for Prepared<P> {
 
 /// One author action, as [`behaviour_edit_on`] takes it.
 ///
-/// Two closures rather than one, because an action happens in two phases and they cannot be
-/// interleaved: tag work runs before the document write and retirement after it (see
-/// [`behaviour_edit_on`]). Splitting them this way is what lets a decision be made *once*
+/// Two closures rather than one, because what an action lets go of has to be read before the
+/// document write and retired after it (see [`behaviour_edit_on`]). Splitting them this way is what lets a decision be made *once*
 /// and used by both — `prepare` returns it in [`Prepared::value`] and `apply` receives it — with
 /// ordinary ownership rather than a cell the two closures share and a runtime check that the first
 /// one ran.
@@ -211,8 +184,7 @@ impl BehaviourAction<()> {
 impl<P: Send + 'static> BehaviourAction<P> {
     /// An action that works out what it is doing first, and then does it.
     ///
-    /// For the edits whose tag work and row work answer to one decision, and for any that let go of
-    /// media: `prepare` reads the pack as it stands, and what it returns is what the rest of the
+    /// For the edits that let go of media: `prepare` reads the pack as it stands, and what it returns is what the rest of the
     /// action runs on.
     pub fn planned<R, A>(label: impl Into<String>, prepare: R, apply: A) -> Self
     where
@@ -225,55 +197,6 @@ impl<P: Send + 'static> BehaviourAction<P> {
             apply: Box::new(apply),
         }
     }
-}
-
-/// A tag edit that belongs to the same author action as a behaviour patch.
-///
-/// The tag half of `retiring`, and there for the same reason: renaming a stage renames the tag it
-/// owns, and dropping a stage retires it, so the two halves have to be one transaction or undo
-/// would leave a stage renamed and its tag not (or the reverse). See
-/// `behaviour-design/default-mode-v2.md`, "Stage tags".
-///
-/// Ordering is by *phase*, not by position in the list, because the two groups ask their questions
-/// of different documents: [`TagAction::Apply`], [`TagAction::Remove`] and [`TagAction::Rename`]
-/// run before the patch is written, so media membership and the stage association change in one
-/// transaction (and a rename afterwards would be undone on the spot, since writing a tag list
-/// re-creates any name it does not find). Retirement and deletion run after it, because "does
-/// anything still claim this tag?" is a question about the document the edit produced.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum TagAction {
-    /// Puts `tag` on media, creating the tag if the pack does not have it.
-    ///
-    /// `media` of `None` means every file in the pack -- the seeding rule, which keeps a stage
-    /// showing what it showed a moment before its tags were switched on. A list rather than ids for
-    /// that case would mean shipping every id in the pack across the IPC boundary to describe one
-    /// checkbox.
-    Apply {
-        tag: String,
-        media: Option<Vec<u64>>,
-    },
-    /// Removes `tag` from the named media.
-    ///
-    /// This is part of a behaviour edit (rather than the ordinary tag command) when leaving one
-    /// stage first has to give neighbouring stages replacement tags. Keeping the additions, the
-    /// stage patch and the removal in one transaction makes the whole toggle one undo entry.
-    Remove { tag: String, media: Vec<u64> },
-    /// Renames `from` to `to`, and does nothing at all if the pack already has a tag called `to`.
-    ///
-    /// Skipped rather than refused: this rides along with a stage rename, and failing the whole
-    /// edit would mean the author's stage cannot be renamed because a *tag* name collides. The
-    /// stage keeps the tag it had, under the name it had, which is the honest outcome.
-    Rename { from: String, to: String },
-    /// Deletes `tag` if nothing claims it: no media carries it, and no stage or content entry
-    /// or content group names it in the patched document. Otherwise leaves it entirely alone.
-    ///
-    /// The condition is re-checked here rather than trusted from the front end, because the front
-    /// end asked it of the document *before* the edit.
-    RetireIfUnclaimed { tag: String },
-    /// Deletes `tag` outright, associations and all -- the author having been told what it is on
-    /// and having asked for it anyway.
-    Delete { tag: String },
 }
 
 #[derive(Serialize, Clone, Debug)]

@@ -4,13 +4,11 @@
 //! `mediaSelection.svelte.ts`.
 //!
 //! Both layouts are a `uniform_list` of fixed-height rows, so only what's on screen is built,
-//! whatever the size of the pack. The grid's rows are `columns` tiles wide, measured from the
-//! space it had last frame. Thumbnails come from `thumbs`.
+//! whatever the size of the pack. The grid is `grid`'s, shared with a stage's Content tab.
 //!
 //! Selection and filters are this tab's own (`TabState`), restored when the shell makes the view
 //! again. The list itself is recomputed only when the media or the filters change, not per frame.
 
-use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -19,9 +17,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::Focusable as _;
 use gpui_kit::{
-    canvas, div, img, px, relative, AnyView, App, ClickEvent, Context, Entity, FocusHandle,
-    FontWeight, ImageSource, KeyDownEvent, ObjectFit, Pixels, ScrollStrategy, SharedString,
-    Subscription, UniformListScrollHandle, Window,
+    canvas, div, px, relative, AnyView, App, ClickEvent, Context, Entity, FocusHandle, FontWeight,
+    KeyDownEvent, ScrollStrategy, SharedString, Subscription, Window,
 };
 use pack_editor_core::changes::Scope;
 use pack_editor_core::pack::MediaFile;
@@ -31,19 +28,14 @@ use pack_editor_core::session::library::{
 };
 use shared::encode::FileInfo;
 
+use super::grid::{MediaGrid, TileMark};
 use super::inspector::{self, Inspector, InspectorEvent};
-use super::thumbs::Thumbnails;
 use super::viewer::{Viewer, ViewerEvent};
 use super::{format_duration, format_size, TabState};
 use crate::editor::{Editor, EditorEvent};
 use crate::theme::{self, c};
 use crate::ui::{self, Button, DialogAction, Select, SelectOption, Size, Variant};
 
-const TILE_W: f32 = 148.;
-const THUMB_H: f32 = 132.;
-const ROW_H: f32 = 196.;
-const GRID_PAD: f32 = 12.;
-const GRID_GAP: f32 = 12.;
 const AUDIO_ROW_H: f32 = 52.;
 
 pub(crate) fn create(
@@ -71,13 +63,9 @@ pub(crate) struct MediaBrowser {
     list: Rc<Vec<u64>>,
     /// How many files the tab has before its filters.
     total: usize,
-    /// Tiles per row, as measured from last frame's width.
-    columns: Rc<Cell<usize>>,
-    measured: Rc<Cell<bool>>,
-    scroll: UniformListScrollHandle,
+    grid: MediaGrid,
     focus: FocusHandle,
     search: Entity<InputState>,
-    thumbs: Rc<RefCell<Thumbnails>>,
     inspector: Entity<Inspector>,
     viewer: Option<Entity<Viewer>>,
     removing: Option<Removal>,
@@ -158,7 +146,7 @@ impl MediaBrowser {
         // The shell drops this view when another is shown: keep what the author set up here, and
         // take the thumbnails out of the atlas.
         subscriptions.push(cx.on_release_in(window, |this, window, cx| {
-            this.thumbs.borrow_mut().clear(window);
+            this.grid.release(window);
             let state = TabState {
                 filter: this.filter.clone(),
                 selection: this.selection.clone(),
@@ -174,12 +162,9 @@ impl MediaBrowser {
             selection: state.selection,
             list: Rc::new(Vec::new()),
             total: 0,
-            columns: Rc::new(Cell::new(1)),
-            measured: Rc::new(Cell::new(false)),
-            scroll: UniformListScrollHandle::new(),
+            grid: MediaGrid::new(),
             focus: cx.focus_handle(),
             search,
-            thumbs: Rc::default(),
             inspector,
             viewer: None,
             removing: None,
@@ -241,13 +226,14 @@ impl MediaBrowser {
     fn columns(&self) -> usize {
         match self.tab {
             MediaTab::Audio => 1,
-            _ => self.columns.get().max(1),
+            _ => self.grid.columns(),
         }
     }
 
     fn scroll_to(&self, id: u64) {
         if let Some(index) = self.list.iter().position(|&other| other == id) {
-            self.scroll
+            self.grid
+                .scroll_handle()
                 .scroll_to_item(index / self.columns(), ScrollStrategy::Nearest);
         }
     }
@@ -297,7 +283,8 @@ impl MediaBrowser {
             if let Some(to) = grid_step(step, from, self.list.len(), self.columns()) {
                 self.selection
                     .move_to(&self.list, to, keystroke.modifiers.shift, secondary);
-                self.scroll
+                self.grid
+                    .scroll_handle()
                     .scroll_to_item(to / self.columns(), ScrollStrategy::Nearest);
                 self.sync_inspector(window, cx);
             }
@@ -752,99 +739,19 @@ impl MediaBrowser {
             })
     }
 
-    /// The thumbnail grid: rows of `columns` tiles, only the visible rows built.
+    /// The thumbnail grid: rows of tiles, only the visible rows built.
     fn grid(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let columns = self.columns();
-        let list = self.list.clone();
-        let rows = list.len().div_ceil(columns);
-        let editor = self.editor.clone();
-        let thumbs = self.thumbs.clone();
-        let browser = cx.weak_entity();
-        let selection = Rc::new(self.selection.clone());
-        let focused = self.focus.is_focused(window);
-        thumbs.borrow_mut().begin_frame();
-
-        let items = uniform_list_rows(rows, move |range, _, cx| {
-            let editor = editor.read(cx);
-            let media = editor.session().media();
-            let mut thumbs = thumbs.borrow_mut();
-            range
-                .map(|row| {
-                    let start = row * columns;
-                    let end = (start + columns).min(list.len());
-                    // Full width, so `justify_between` spreads the tiles across the row as the
-                    // Svelte grid did, with any leftover width going between them.
-                    div()
-                        .w_full()
-                        .h(px(ROW_H))
-                        .px(px(GRID_PAD))
-                        .pt(px(GRID_GAP))
-                        .flex()
-                        .justify_between()
-                        .children((start..start + columns).map(|index| {
-                            if index >= end {
-                                return div().w(px(TILE_W)).into_any_element();
-                            }
-                            let Some(file) = media.get(list[index]) else {
-                                return div().w(px(TILE_W)).into_any_element();
-                            };
-                            let thumbnail = match file.file_info {
-                                FileInfo::Audio { .. } => None,
-                                _ => thumbs.want(file.id),
-                            };
-                            let missing = thumbs.is_missing(file.id);
-                            tile(
-                                file,
-                                thumbnail,
-                                missing,
-                                &selection,
-                                focused,
-                                browser.clone(),
-                            )
-                            .into_any_element()
-                        }))
-                })
-                .collect()
-        })
-        .track_scroll(&self.scroll);
-
-        let width_columns = self.columns.clone();
-        let measured = self.measured.clone();
-        let pack = self.editor.read(cx).pack().clone();
-        let thumbs = self.thumbs.clone();
-        let owner = cx.weak_entity();
-        let clear = cx.entity();
-        div()
-            .id("media-grid")
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .bg(c(theme::BG))
-            .on_click(move |_, window, cx| {
-                clear.update(cx, |this, cx| this.clear_selection(window, cx))
-            })
-            .child(items.size_full())
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let usable = f32::from(bounds.size.width) - GRID_PAD * 2. + GRID_GAP;
-                        let fit = ((usable / (TILE_W + GRID_GAP)).floor() as usize).max(1);
-                        let first = !measured.replace(true);
-                        if fit != width_columns.get() || first {
-                            width_columns.set(fit);
-                            if let Some(owner) = owner.upgrade() {
-                                owner.update(cx, |_, cx| cx.notify());
-                            }
-                        }
-                        Thumbnails::end_frame(&thumbs, &pack, owner.clone(), window, cx);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .vertical_scrollbar(&self.scroll)
+        self.grid.render(
+            "media-rows",
+            self.list.clone(),
+            &self.selection,
+            self.focus.is_focused(window),
+            &self.editor,
+            |_| TileMark::default(),
+            |this: &mut Self, id, event, window, cx| this.click(id, event, window, cx),
+            |this: &mut Self, window, cx| this.clear_selection(window, cx),
+            cx,
+        )
     }
 
     /// The Audio tab's list: one row per file with its role control.
@@ -854,7 +761,7 @@ impl MediaBrowser {
         let browser = cx.weak_entity();
         let selection = Rc::new(self.selection.clone());
         let focused = self.focus.is_focused(window);
-        let measured = self.measured.clone();
+        let measured = self.grid.measured_flag();
         let owner = cx.weak_entity();
         let items = uniform_list_rows(list.len(), move |range, _, cx| {
             let editor_entity = editor.clone();
@@ -874,7 +781,7 @@ impl MediaBrowser {
                 })
                 .collect()
         })
-        .track_scroll(&self.scroll);
+        .track_scroll(self.grid.scroll_handle());
         let clear = cx.entity();
         div()
             .id("audio-list")
@@ -901,7 +808,7 @@ impl MediaBrowser {
                 .absolute()
                 .size_full(),
             )
-            .vertical_scrollbar(&self.scroll)
+            .vertical_scrollbar(self.grid.scroll_handle())
     }
 }
 
@@ -918,104 +825,6 @@ fn list_words(items: &[String]) -> String {
         [one] => one.clone(),
         [init @ .., last] => format!("{} and {last}", init.join(", ")),
     }
-}
-
-/// One file in the grid: its thumbnail (or what stands in for one) and its name.
-fn tile(
-    file: &MediaFile,
-    thumbnail: Option<std::sync::Arc<gpui_kit::RenderImage>>,
-    missing: bool,
-    selection: &Selection,
-    focused: bool,
-    browser: gpui_kit::WeakEntity<MediaBrowser>,
-) -> impl IntoElement {
-    let id = file.id;
-    let selected = selection.contains(id);
-    let active = focused && selection.active == Some(id);
-    let picture = match (&file.file_info, thumbnail) {
-        (_, Some(image)) => img(ImageSource::Render(image))
-            .max_w_full()
-            .max_h_full()
-            .object_fit(ObjectFit::Contain)
-            .into_any_element(),
-        (FileInfo::Audio { duration }, None) => div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .text_color(c(theme::MUTED))
-                    .child(crate::icons::icon(gpui_kit::assets::IconName::Music).size(px(36.))),
-            )
-            .child(ui::readout(format_duration(*duration)))
-            .into_any_element(),
-        (_, None) if missing => ui::readout("No preview").into_any_element(),
-        // Still decoding: an empty frame, so nothing jumps when it lands.
-        (_, None) => div().into_any_element(),
-    };
-    let video = matches!(file.file_info, FileInfo::Video { .. });
-    div()
-        .id(("tile", id as usize))
-        .w(px(TILE_W))
-        .h(px(ROW_H - GRID_GAP))
-        .p(px(4.))
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .rounded(theme::RADIUS_MD)
-        .border_2()
-        .border_color(if active {
-            c(theme::FOCUS)
-        } else if selected {
-            c(theme::ACCENT_HOVER)
-        } else {
-            gpui_kit::transparent_black()
-        })
-        .when(selected, |this| this.bg(c(theme::SURFACE_RAISED)))
-        .when(!selected, |this| {
-            this.hover(|style| style.bg(c(theme::SURFACE)))
-        })
-        .cursor_pointer()
-        .child(
-            div()
-                .relative()
-                .h(px(THUMB_H))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .overflow_hidden()
-                .child(picture)
-                .when(video, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .left(px(4.))
-                            .bottom(px(4.))
-                            .px(px(4.))
-                            .py(px(2.))
-                            .rounded(theme::RADIUS_SM)
-                            .bg(gpui_kit::rgba(0x000000a8))
-                            .text_size(px(10.))
-                            .text_color(c(theme::TEXT))
-                            .child(gpui_kit::assets::IconName::Play),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .px_1()
-                .text_size(px(11.))
-                .line_height(px(14.))
-                .text_center()
-                .line_clamp(2)
-                .child(file.file_name.clone()),
-        )
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            let _ = browser.update(cx, |this, cx| this.click(id, event, window, cx));
-        })
 }
 
 /// One row in the Audio list: name, length and size, and its role as a two-state control that
@@ -1139,7 +948,7 @@ fn audio_row(
 
 impl Render for MediaBrowser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.measured.get() {
+        if self.grid.measured() {
             if let Some(id) = self.reveal.take() {
                 self.scroll_to(id);
             }
@@ -1153,7 +962,6 @@ impl Render for MediaBrowser {
         };
         let dialog = self.removal_dialog(window, cx);
         let entity = cx.entity();
-        let _: Pixels = px(0.);
         div()
             .size_full()
             .flex()

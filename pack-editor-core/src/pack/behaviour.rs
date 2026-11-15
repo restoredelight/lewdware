@@ -1,9 +1,6 @@
 //! Reading and writing the pack's behaviour document, and the media slots it addresses.
 
-use super::labels::{
-    apply_tag, read_behaviour, run_tag_actions_after_write, run_tag_actions_before_write,
-    TagActionOutcome,
-};
+use super::labels::{apply_tag, read_behaviour};
 use super::media::delete_unreferenced_scenery;
 use super::*;
 
@@ -123,12 +120,10 @@ impl MediaPack {
 ///   when nothing did. `label` is the author's word for what they did ("Edit caption"), because
 ///   that is what they will look for in the undo list.
 /// - **The action is prepared first**, inside the same transaction, and what it works out is
-///   what the rest of it runs on. [`Prepared::tag_actions`] run before the document write and
-///   [`Prepared::retiring`] after it, so a rename and the tag it renames cannot come apart under
-///   undo, and "is this still referenced?" is asked of the document the edit produced.
+///   what the rest of it runs on. [`Prepared::retiring`] runs after the document write, so "is
+///   this still referenced?" is asked of the document the edit produced.
 /// - **The two phases share one decision, by value.** `prepare` returns it and `apply` receives
-///   it. Restricting a stage names its new tag once; naming it again in the second phase would
-///   give a different answer, because the first has already taken the name.
+///   it, so the rows are written from what was read before anything changed.
 ///
 /// `apply` writes; it does not first check whether writing is necessary. An `oninput` that
 /// lands on the value already stored still runs its UPDATE, and still spends no undo entry and
@@ -145,21 +140,10 @@ pub fn behaviour_edit_on<P: Send + 'static>(
     } = action;
     history::record_with_media_refs(connection, &label, 0, move |tx| {
         // Asked of the pack as it stands *now*, before anything is written: what this
-        // stage's scenery is, and what its tag is called, are questions only the
-        // pre-edit document can answer. One read, so the answers agree with each other.
-        let Prepared {
-            value,
-            tag_actions,
-            retiring,
-        } = prepare(tx)?;
+        // stage's scenery is is a question only the pre-edit document can answer.
+        let Prepared { value, retiring } = prepare(tx)?;
 
-        // Before the edit, so the write lands against the tag names the action uses
-        // rather than re-creating the ones a rename just left behind.
-        let mut tags = TagActionOutcome::default();
-        run_tag_actions_before_write(tx, &tag_actions, &mut tags)?;
-
-        // Handed what `prepare` worked out, so a decision the tag phase already acted
-        // on is the same one the rows are written from.
+        // Handed what `prepare` worked out, so the rows are written from the same decision.
         apply(tx, value)?;
 
         // Asked *after* the edit, so "still referenced" means what it means once the
@@ -171,19 +155,11 @@ pub fn behaviour_edit_on<P: Send + 'static>(
                 deleted_ids.push(id);
             }
         }
-        run_tag_actions_after_write(tx, &tag_actions, &mut tags)?;
 
         // The retired file's bytes have to outlive the entry that dropped it, or undo
         // would restore a slot pointing at media the collector has taken away.
-        let mut refs = deleted_ids.clone();
-        refs.extend(tags.media_refs);
-        let outcome = BehaviourOutcome {
-            deleted_ids,
-            removed_tags: tags.removed,
-            renamed_tags: tags.renamed,
-            media_tags: tags.media_tags,
-        };
-        Ok((outcome, refs))
+        let refs = deleted_ids.clone();
+        Ok((BehaviourOutcome { deleted_ids }, refs))
     })
 }
 

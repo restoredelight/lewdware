@@ -697,7 +697,10 @@ fn a_stage_membership_change_is_one_undoable_edit_that_leaves_tags_alone() {
         let stages = read_pack_behaviour(&pack).await.timeline.unwrap().stages;
         assert_eq!(stages[0].content.removed, [media]);
         assert!(stages[0].content.exclude.is_empty());
-        assert!(stages[1].content.removed.is_empty(), "the other stage is untouched");
+        assert!(
+            stages[1].content.removed.is_empty(),
+            "the other stage is untouched"
+        );
 
         pack.session().undo().unwrap();
         let stages = read_pack_behaviour(&pack).await.timeline.unwrap().stages;
@@ -1383,4 +1386,3 @@ fn get_pack_data_returns_none_when_absent_and_the_written_blob_otherwise() {
         );
     })
 }
-

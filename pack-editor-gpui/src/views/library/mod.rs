@@ -5,6 +5,7 @@
 //! | Module | What |
 //! | --- | --- |
 //! | `browser` | One media tab: toolbar, the grid (Popups, All media) or list (Audio), dialogs |
+//! | `grid` | The thumbnail grid, shared with a stage's Content tab |
 //! | `thumbs` | Thumbnails for the grid: decoded off the main thread, bounded, released off-screen |
 //! | `inspector` | The selected file(s): preview, name, source, tags, artists, details, remove |
 //! | `viewer` | A full-size view of one file over the window, stepped with the arrow keys |
@@ -14,9 +15,10 @@
 //! `pack_editor_core::session::library`.
 
 mod browser;
+pub(crate) mod grid;
 mod inspector;
 pub mod tags;
-mod thumbs;
+pub(crate) mod thumbs;
 pub(crate) mod viewer;
 
 use std::collections::HashMap;
