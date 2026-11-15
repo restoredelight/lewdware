@@ -7,7 +7,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::slider::{Slider, SliderValue};
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, AnyElement, Context, Div, Focusable, FontWeight, SharedString, Window};
-use pack_editor_core::session::popup::{describe_region, is_capped, popup_size, REFERENCE_SCREEN};
+use pack_editor_core::session::popup::{describe_region, is_capped, popup_size};
 use shared::behaviour::MonitorPreference;
 use shared::encode::FileInfo;
 
@@ -46,8 +46,17 @@ impl Viewer {
         let level = self.shared(|a| a.video_volume);
 
         self.input(Field::Weight).update(cx, |input, cx| {
-            input.set_placeholder(if weight.mixed { "Mixed" } else { "Equal" }, window, cx)
+            input.set_placeholder(if weight.mixed { "Mixed" } else { "1" }, window, cx)
         });
+        // Mixed sits the thumb at 1x, and the box says "Mixed".
+        if self.dragged_weight.is_none() {
+            let shown = if weight.mixed {
+                1.
+            } else {
+                weight.value.unwrap_or(1.)
+            };
+            super::FREQUENCY.show(&self.frequency, shown, window, cx);
+        }
 
         // The size as pixels, which an author can picture, rather than as a multiplier. Only for
         // one file whose dimensions are known: across a selection it would be a guess.
@@ -55,8 +64,8 @@ impl Viewer {
         let size_reading: SharedString = match (count, dims) {
             _ if scale.mixed => "Mixed size".into(),
             (1, Some(dims)) => {
-                let (w, h) = popup_size(dims, scale.value, REFERENCE_SCREEN);
-                let capped = is_capped(dims, scale.value, REFERENCE_SCREEN);
+                let (w, h) = popup_size(dims, scale.value, self.screen);
+                let capped = is_capped(dims, scale.value, self.screen);
                 format!("{w} x {h}{}", if capped { " (max size)" } else { "" }).into()
             }
             _ => match scale.value {
@@ -79,9 +88,18 @@ impl Viewer {
                 .child("Popup settings"),
         );
 
-        let frequency = section()
-            .child(rail_label("Spawn frequency (x)"))
-            .child(self.number_field(Field::Weight, None, window, cx));
+        let frequency = section().child(rail_label("Spawn frequency")).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().flex_1().min_w_0().child(Slider::new(&self.frequency)))
+                .child(
+                    self.number_field(Field::Weight, Some("x"), window, cx)
+                        .w(px(84.))
+                        .flex_none(),
+                ),
+        );
 
         let placement = section()
             .child(rail_label("Size and position"))
@@ -213,9 +231,8 @@ impl Viewer {
 
         let membership = (count == 1).then(|| self.membership.clone()).flatten();
 
-        div()
-            .id("popup-rail")
-            .occlude()
+        let rail = div().id("popup-rail").occlude();
+        self.leaves_fields(rail, cx)
             .flex_none()
             .w(px(RAIL_W))
             .h_full()
@@ -239,8 +256,9 @@ impl Viewer {
             .into_any_element()
     }
 
-    /// A numeric field. `suffix` is a unit drawn inside its right edge (the region's `%`);
-    /// without one, a value can be cleared with the button there, back to the mode's choice.
+    /// A numeric field. `suffix` is a unit drawn inside its right edge (`%`, `x`); without one, a
+    /// value can be cleared with the button there, back to the mode's choice. (The frequency's
+    /// `x` box needs none: its slider snaps back to 1x, which is the same.)
     pub(super) fn number_field(
         &self,
         field: Field,
@@ -254,6 +272,10 @@ impl Viewer {
         let clear = cx.entity();
         let clear_input = input.clone();
         div()
+            // A click in it isn't a click off it (see `leaves_fields`).
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation()
+            })
             .h(theme::CONTROL_COMPACT)
             .w_full()
             .flex()

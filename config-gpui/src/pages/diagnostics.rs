@@ -1,14 +1,15 @@
 //! Recent activity, and what's needed to investigate a problem. Ported from
 //! `config/src/lib/Diagnostics.svelte`.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::Local;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, AnyElement, ClipboardItem, Context, Entity, ScrollEvent, ScrollHandle, Subscription,
-    Task, Window,
+    div, list, px, AnyElement, ClipboardItem, Context, Entity, FollowMode, ListAlignment,
+    ListState, Subscription, Task, Window,
 };
 use shared::logging::{LogLevel, LogRecord};
 
@@ -43,10 +44,14 @@ pub struct DiagnosticsPage {
     search: Entity<InputState>,
     /// Set while the search field has focus, for its border.
     focused_input: Option<gpui_kit::EntityId>,
-    /// Keep the newest entry in view. Scrolling up turns it off; scrolling back to the bottom
-    /// turns it on again.
-    follow: bool,
-    scroll: ScrollHandle,
+    /// The newest matching entries (at most `SHOWN`), rebuilt when the logs or the filters
+    /// change rather than on every render: scrolling re-renders the page.
+    shown: Rc<Vec<LogRecord>>,
+    /// How many entries match, of which `shown` is the tail.
+    matching: usize,
+    /// Only the rows on screen are laid out. In tail mode it keeps the newest entry in view:
+    /// scrolling up pauses that, scrolling back to the bottom resumes it.
+    list: ListState,
     _refresh: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -54,8 +59,9 @@ pub struct DiagnosticsPage {
 impl DiagnosticsPage {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search logs"));
-        let mut subscriptions = vec![cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+        let mut subscriptions = vec![cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.rebuild_shown(true, cx);
                 cx.notify();
             }
         })];
@@ -67,7 +73,7 @@ impl DiagnosticsPage {
         ));
         let refresh = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(REFRESH).await;
-            let Ok(follow) = this.update(cx, |this, _| this.follow) else {
+            let Ok(follow) = this.update(cx, |this, _| this.following()) else {
                 return;
             };
             if follow {
@@ -84,8 +90,13 @@ impl DiagnosticsPage {
             level: LevelFilter::All,
             search,
             focused_input: None,
-            follow: true,
-            scroll: ScrollHandle::new(),
+            shown: Rc::default(),
+            matching: 0,
+            list: {
+                let list = ListState::new(0, ListAlignment::Top, px(200.));
+                list.set_follow_mode(FollowMode::Tail);
+                list
+            },
             _refresh: refresh,
             _subscriptions: subscriptions,
         };
@@ -109,9 +120,7 @@ impl DiagnosticsPage {
                     Ok(diagnostics) => {
                         this.diagnostics = Some(diagnostics);
                         this.load_error = None;
-                        if this.follow {
-                            this.scroll.scroll_to_bottom();
-                        }
+                        this.rebuild_shown(false, cx);
                     }
                     Err(error) if !silent => this.load_error = Some(error.to_string()),
                     Err(_) => {}
@@ -120,6 +129,34 @@ impl DiagnosticsPage {
             });
         })
         .detach();
+    }
+
+    fn following(&self) -> bool {
+        self.list.is_following_tail()
+    }
+
+    /// Recomputes `shown` and hands the list its new rows. `filters_changed` starts the list
+    /// over at the newest entry; a refresh keeps the place of a reader who scrolled up.
+    fn rebuild_shown(&mut self, filters_changed: bool, cx: &Context<Self>) {
+        let visible = self.visible(cx);
+        let matching = visible.len();
+        let shown: Vec<LogRecord> = visible[matching.saturating_sub(SHOWN)..]
+            .iter()
+            .map(|r| (*r).clone())
+            .collect();
+        self.matching = matching;
+        if !filters_changed && shown == *self.shown {
+            return;
+        }
+        let following = self.following();
+        let top = self.list.logical_scroll_top();
+        self.shown = Rc::new(shown);
+        self.list.reset(self.shown.len());
+        if filters_changed || following {
+            self.list.set_follow_mode(FollowMode::Tail);
+        } else {
+            self.list.scroll_to(top);
+        }
     }
 
     fn visible<'a>(&'a self, cx: &Context<Self>) -> Vec<&'a LogRecord> {
@@ -257,17 +294,6 @@ impl DiagnosticsPage {
         lines.join("\n")
     }
 
-    /// Scrolling up stops following; reaching the bottom again resumes it.
-    fn on_scroll(&mut self, _: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let offset = self.scroll.offset().y;
-        let max = self.scroll.max_offset().y;
-        let at_bottom = -offset >= max - px(8.);
-        if at_bottom != self.follow {
-            self.follow = at_bottom;
-            cx.notify();
-        }
-    }
-
     fn system_info(&self) -> AnyElement {
         let value = |text: Option<&str>| text.unwrap_or("Loading...").to_string();
         let system = self.diagnostics.as_ref().map(|d| &d.system);
@@ -313,6 +339,7 @@ impl DiagnosticsPage {
             _ => c(theme::MUTED),
         };
         div()
+            .w_full()
             .flex()
             .gap_2()
             .px_3()
@@ -359,14 +386,8 @@ impl DiagnosticsPage {
     }
 
     fn logs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let visible = self.visible(cx);
-        let total = visible.len();
-        let shown = &visible[total.saturating_sub(SHOWN)..];
-        let copy_text = visible
-            .iter()
-            .map(|r| format_record(r))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let total = self.matching;
+        let shown = self.shown.clone();
 
         let mut sources: Vec<String> = self
             .diagnostics
@@ -395,6 +416,7 @@ impl DiagnosticsPage {
                     move |source, _, cx| {
                         this.update(cx, |this, cx| {
                             this.source = source;
+                            this.rebuild_shown(true, cx);
                             cx.notify();
                         })
                     }
@@ -417,6 +439,7 @@ impl DiagnosticsPage {
                         move |level, _, cx| {
                             this.update(cx, |this, cx| {
                                 this.level = level;
+                                this.rebuild_shown(true, cx);
                                 cx.notify();
                             })
                         }
@@ -448,7 +471,15 @@ impl DiagnosticsPage {
                     .size(Size::Compact)
                     .disabled(total == 0)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.copy(copy_text.clone(), "Visible logs copied", cx)
+                        // Built on click: joining every matching entry on each render made
+                        // scrolling the log stutter.
+                        let text = this
+                            .visible(cx)
+                            .iter()
+                            .map(|r| format_record(r))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        this.copy(text, "Visible logs copied", cx)
                     })),
             );
 
@@ -465,9 +496,13 @@ impl DiagnosticsPage {
                 .justify_center()
                 .into_any_element()
         } else {
-            div()
-                .children(shown.iter().map(|r| Self::log_row(r)))
-                .into_any_element()
+            let rows = shown.clone();
+            list(self.list.clone(), move |index, _, _| match rows.get(index) {
+                Some(record) => Self::log_row(record).into_any_element(),
+                None => div().into_any_element(),
+            })
+            .size_full()
+            .into_any_element()
         };
 
         ui::card()
@@ -479,10 +514,9 @@ impl DiagnosticsPage {
                     .id("log-viewport")
                     .flex_1()
                     .min_h(px(112.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    .flex()
+                    .flex_col()
                     .bg(c(theme::BG))
-                    .on_scroll(cx.listener(Self::on_scroll))
                     .child(body),
             )
             .child(
@@ -595,13 +629,14 @@ impl Render for DiagnosticsPage {
                                     .flex()
                                     .items_center()
                                     .gap_3()
-                                    .child(Toggle::new("follow", self.follow).on_change({
+                                    .child(Toggle::new("follow", self.following()).on_change({
                                         let this = cx.entity();
                                         move |checked, _, cx| {
                                             this.update(cx, |this, cx| {
-                                                this.follow = checked;
                                                 if checked {
-                                                    this.scroll.scroll_to_bottom();
+                                                    this.list.set_follow_mode(FollowMode::Tail);
+                                                } else {
+                                                    this.list.pause_following_tail();
                                                 }
                                                 cx.notify();
                                             })

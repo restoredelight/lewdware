@@ -18,8 +18,8 @@ use gpui_kit::{
 };
 use pack_editor_core::pack::MediaFile;
 use pack_editor_core::session::popup::{
-    describe_region, from_edges, is_capped, is_full, place_in_region, point_region, popup_size,
-    region_point, scale_for_width, snap, AREAS, POINTS, REFERENCE_SCREEN,
+    from_edges, is_capped, is_full, is_point, place_in_region, point_region, popup_size,
+    region_point, scale_for_width, snap, AREAS, POINTS, PREVIEW_SCREENS,
 };
 use shared::behaviour::SpawnRegion;
 
@@ -33,8 +33,9 @@ const MINI_HEADER_H: f32 = 18.;
 /// How far a press must travel before it counts as a drag: a plain click must not pin a file to
 /// a 3px box.
 const DRAG_THRESHOLD: f32 = 3.;
-/// The room the panel under the frame takes.
+/// The room the panel under the frame takes, and the screen switcher over it.
 const PANEL_H: f32 = 250.;
+const SWITCHER_H: f32 = 34.;
 
 /// Which edges a drag moves. `Move` slides the region; `New` draws a fresh one.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -85,7 +86,7 @@ pub(super) struct State {
     draft: Option<SpawnRegion>,
     resizing: bool,
     /// The scale mid-resize (`Some(None)` is "back to automatic"), written once on release.
-    draft_scale: Option<Option<f64>>,
+    pub(super) draft_scale: Option<Option<f64>>,
     /// The frame's bounds as last painted, and the popup's left edge and the frame's scale in
     /// it, for turning pointer positions into regions and sizes.
     frame: Rc<Cell<Bounds<Pixels>>>,
@@ -231,11 +232,12 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let screen = REFERENCE_SCREEN;
+        let screen = self.screen;
+        let aspect = (screen.0 / screen.1) as f32;
         let frame_w = room
             .0
             .min(1100.)
-            .min((room.1 - PANEL_H) * 16. / 9.)
+            .min((room.1 - PANEL_H - SWITCHER_H) * aspect)
             .max(260.);
         let frame_h = frame_w * (screen.1 / screen.0) as f32;
         let ratio = frame_w / screen.0 as f32;
@@ -254,6 +256,7 @@ impl Viewer {
         let area = region.sanitized();
         let full = is_full(Some(region));
         let point = region_point(Some(region));
+        let pinned = is_point(Some(region));
         let popup_left = place_in_region(
             area.x * frame_w as f64,
             area.width * frame_w as f64,
@@ -335,8 +338,23 @@ impl Viewer {
                 spread_radius: px(0.),
                 inset: false,
             }])
-            .cursor(CursorStyle::Arrow)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // Dragging the popup moves the pin or area it spawns in. With no area there's nothing
+            // to move, and a press on it doesn't start drawing one either.
+            .cursor(if full {
+                CursorStyle::Arrow
+            } else {
+                CursorStyle::OpenHand
+            })
+            .on_mouse_down(MouseButton::Left, {
+                let mover = entity.clone();
+                move |event, _, cx| {
+                    cx.stop_propagation();
+                    if !full {
+                        let position = event.position;
+                        mover.update(cx, |this, cx| this.start_drag(Grip::Move, position, cx));
+                    }
+                }
+            })
             .child(
                 div()
                     .flex_none()
@@ -348,13 +366,6 @@ impl Viewer {
                     .border_b_1()
                     .border_color(rgba(0x00000026))
                     .bg(rgba(0xe4e4e4ff))
-                    .child(
-                        div()
-                            .size(px(5.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(c(theme::ACCENT)),
-                    )
                     .child(
                         div()
                             .flex_1()
@@ -402,8 +413,10 @@ impl Viewer {
 
         // The region, always drawn: at full screen it outlines the frame (dashed, and transparent
         // to the pointer so a new one can be drawn), at a point it's a ring.
-        let region_el = if point.is_some() {
+        let region_el = if pinned {
+            let mover = entity.clone();
             div()
+                .id("placement-pin")
                 .absolute()
                 .left(px(area.x as f32 * frame_w - 7.))
                 .top(px(area.y as f32 * frame_h - 7.))
@@ -411,6 +424,12 @@ impl Viewer {
                 .rounded_full()
                 .border_2()
                 .border_color(c(theme::ACCENT_HOVER))
+                .cursor(CursorStyle::OpenHand)
+                .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                    cx.stop_propagation();
+                    let position = event.position;
+                    mover.update(cx, |this, cx| this.start_drag(Grip::Move, position, cx));
+                })
                 .into_any_element()
         } else if full {
             div()
@@ -554,9 +573,9 @@ impl Viewer {
                 preset(ids[index], label, *target, !full && *target == area)
             }));
 
-        let labelled = |label: &'static str, field: Div| {
+        let labelled = |label: &'static str, width: f32, field: Div| {
             div()
-                .w(px(112.))
+                .w(px(width))
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -568,10 +587,30 @@ impl Viewer {
                 )
                 .child(field)
         };
-        let mut fields = div().flex().gap_2().child(labelled(
-            "Size (x)",
-            self.number_field(Field::Scale, None, window, cx),
-        ));
+        // The thumb follows the stored size, and the popup's corner while it's dragged.
+        if !self.dragging_size {
+            super::SIZE.show(&self.size, scale.unwrap_or(1.), window, cx);
+        }
+        let size = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(gpui_kit::component::slider::Slider::new(&self.size)),
+            )
+            .child(
+                self.number_field(Field::Scale, Some("x"), window, cx)
+                    .w(px(84.))
+                    .flex_none(),
+            );
+        let mut fields = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(labelled("Size", 240., size));
         if !full {
             for (label, field) in [
                 ("Left", Field::Left),
@@ -581,6 +620,7 @@ impl Viewer {
             ] {
                 fields = fields.child(labelled(
                     label,
+                    96.,
                     self.number_field(field, Some("%"), window, cx),
                 ));
             }
@@ -598,18 +638,9 @@ impl Viewer {
                     .items_baseline()
                     .gap(px(6.))
                     .child(ui::readout(format!("{width} x {height}")).text_color(c(theme::TEXT)))
-                    .child(ui::readout(format!(
-                        "on a {} x {} screen{}",
-                        screen.0,
-                        screen.1,
-                        if capped { ", at the size limit" } else { "" }
-                    ))),
+                    .when(capped, |this| this.child(ui::readout("at the size limit"))),
             )
             .child(div().flex_1())
-            .child(ui::readout(format!(
-                "Spawns {}",
-                describe_region(Some(region))
-            )))
             .when(count > 1, |this| {
                 this.child(ui::readout(format!("Applies to all {count}")))
             })
@@ -687,13 +718,46 @@ impl Viewer {
             .child(fields)
             .child(bar);
 
-        div()
-            .id("placement")
-            .occlude()
+        // The screen it's previewed on: the same popup on another screen, at its real size there.
+        let switcher = div()
+            .h(px(SWITCHER_H - 10.))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .child(
+                div()
+                    .mr_1()
+                    .text_size(px(11.))
+                    .text_color(c(theme::MUTED))
+                    .child("Screen"),
+            )
+            .children(PREVIEW_SCREENS.iter().enumerate().map(|(index, &option)| {
+                let pick = entity.clone();
+                Button::new(
+                    SharedString::from(format!("screen-{index}")),
+                    format!("{} x {}", option.0, option.1),
+                )
+                .variant(if option == screen {
+                    Variant::Secondary
+                } else {
+                    Variant::Quiet
+                })
+                .size(Size::Compact)
+                .on_click(move |_, _, cx| {
+                    pick.update(cx, |this, cx| {
+                        this.screen = option;
+                        cx.notify();
+                    })
+                })
+            }));
+
+        let placement = div().id("placement").occlude();
+        self.leaves_fields(placement, cx)
             .flex_none()
             .flex()
             .flex_col()
             .gap(px(10.))
+            .child(switcher)
             .child(frame)
             .child(panel)
             .into_any_element()

@@ -248,16 +248,18 @@ inputs and sliders come from gpui-component, themed by `theme::install`.
 
 **Choosing one of several options:**
 
-- `Select` is the default: an **inline menu**, the current value as text with a
-  chevron, no box (a raised fill on hover), opening a popover. Use it everywhere a
-  choice can stay folded away, short fixed lists and data-driven ones alike, so every
-  choice in both apps looks the same. `.placeholder(...)` names a current value that
-  matches no option ("Custom area").
+- `Select` is the default: the current value and a chevron in a **bordered box the
+  size of a compact button** (32px; raised fill on hover and while open), opening a
+  popover menu whose current option is a raised row. Use it everywhere a choice can
+  stay folded away, short fixed lists and data-driven ones alike, so every choice in
+  both apps looks the same. `.placeholder(...)` names a current value that matches no
+  option ("Custom area"). (From mid-November 2026 to the 15th it was bare text with no
+  box; beside the boxed buttons and fields of a toolbar that read as a stray label.)
 - **Radio buttons** when every option should be visible at once: `radio_group`, or a
   list of rows led by `radio_mark` (the mode picker, the theme cards).
 - `segmented_toggles` only for several independent on/off choices shown as a strip
   (the days of a week).
-- No boxed dropdowns, no single-choice segmented controls.
+- No single-choice segmented controls.
 
 **Times of day** use `TimeField`: hour and minute segments that ↑/↓ or the wheel step
 (minutes in fives), that digits type into, and that can't hold an invalid time. Every
@@ -289,8 +291,8 @@ showing anything, because a successful outcome is already visible in the UI.
       no side edge.
 - [ ] Readout text (status/count/size/timestamp) is `ui::readout` (Inter, tabular
       figures); shortcuts are keycaps; mono only for paths and logs.
-- [ ] Choices use `Select`, or radio buttons when every option should show — no boxed
-      dropdowns, no single-choice segmented controls.
+- [ ] Choices use `Select`, or radio buttons when every option should show — no
+      single-choice segmented controls.
 - [ ] Hover/selection on a raised surface is lighter (`SURFACE_HIGHLIGHT`), never darker.
 - [ ] No all-caps, no letterspacing, no glow, no pills, no soft drop shadows on
       ordinary surfaces.

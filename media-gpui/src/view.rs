@@ -558,6 +558,7 @@ impl Render for MediaView {
                 smaller: self.smaller.clone(),
                 transparent,
                 images: self.images.clone(),
+                target_size: self.worker.as_ref().map(|w| w.target_size.clone()),
             }
             .into_any_element()
         } else {

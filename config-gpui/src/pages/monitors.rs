@@ -365,9 +365,18 @@ impl MonitorsPage {
         let mut region = self.region_of(&monitor, cx);
         if let Ok(parsed) = value.parse::<f64>() {
             let fraction = parsed / 100.;
+            // Moving the left or top edge keeps the size where it fits and gives up what
+            // doesn't, so the region shrinks from that edge instead of the clamp sliding it
+            // straight back (on a whole-screen region that undid every change).
             match edge {
-                Edge::X => region.x = fraction,
-                Edge::Y => region.y = fraction,
+                Edge::X => {
+                    region.x = fraction;
+                    region.width = region.width.min(1. - fraction);
+                }
+                Edge::Y => {
+                    region.y = fraction;
+                    region.height = region.height.min(1. - fraction);
+                }
                 Edge::Width => region.width = fraction,
                 Edge::Height => region.height = fraction,
             }
@@ -623,6 +632,13 @@ impl MonitorsPage {
         let region = self.region_of(monitor, cx);
         let tiny = region.width < 0.15 || region.height < 0.15;
         let dragging = self.drag.is_some();
+        // While dragging, the cursor is the drag's everywhere: the pointer can outrun the box
+        // or leave the screen, and the cursor shouldn't change under it when it does.
+        let drag_cursor = self.drag.as_ref().map(|drag| match drag.grip {
+            Grip::Move => CursorStyle::ClosedHand,
+            Grip::New => CursorStyle::Crosshair,
+            grip => grip.cursor(),
+        });
 
         let start = |grip: Grip, monitor: &MonitorInfo| {
             let monitor = monitor.clone();
@@ -662,9 +678,10 @@ impl MonitorsPage {
         let tracker = canvas(
             move |bounds, _, _| bounds_cell.set(Some(bounds)),
             move |_, _, window, _| {
-                if !dragging {
+                let Some(drag_cursor) = drag_cursor else {
                     return;
-                }
+                };
+                window.set_window_cursor_style(drag_cursor);
                 let on_move = this.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Bubble {

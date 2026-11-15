@@ -140,6 +140,8 @@ struct ImportWindowState {
     /// Dragged to here (its top left corner, in the shell); `None` is the bottom right.
     position: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     drag: imports::MoveImportWindow,
+    /// Its size as last drawn.
+    measured: std::rc::Rc<std::cell::Cell<gpui_kit::Size<gpui_kit::Pixels>>>,
     minimized: bool,
     errors_open: bool,
     stopping: bool,
@@ -221,17 +223,6 @@ impl Shell {
             "enter" => crate::app::leave_field(window, cx),
             _ => {}
         }
-    }
-
-    /// Points the shell at another editor: Save As opens the copy it wrote, and discarding
-    /// changes reopens the pack.
-    pub fn set_editor(&mut self, editor: Entity<Editor>, cx: &mut Context<Self>) {
-        self._changes = Self::subscribe(&editor, cx);
-        self.editor = editor;
-        // Views made for the old editor would keep editing it.
-        self.views.clear();
-        self.import_window = ImportWindowState::default();
-        cx.notify();
     }
 
     /// Switches to `view`, once the current one has committed the field being typed in.
@@ -464,17 +455,20 @@ impl Shell {
                         .disabled(!history.can_redo || busy),
                     ),
             )
-            // A saved pack saves itself; only a draft needs telling where to go.
+            // A saved pack saves itself; only a draft needs telling where to go. (A draft is kept
+            // too, but in the editor's data folder, not as a pack file anything else can open.)
+            // Named for that, so it doesn't read as a manual save beside autosave.
             .when(untitled, |this| {
-                let button = Button::new("save", if busy { "Saving" } else { "Save" })
-                    .variant(Variant::Primary)
-                    .size(Size::Compact)
-                    .full_width()
-                    .loading(busy)
-                    // Dispatched so after_commit flushes the field being typed in first.
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Save), cx));
+                let button =
+                    Button::new("save", if busy { "Saving..." } else { "Save to file..." })
+                        .variant(Variant::Primary)
+                        .size(Size::Compact)
+                        .full_width()
+                        .loading(busy)
+                        // Dispatched so after_commit flushes the field being typed in first.
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(Save), cx));
                 // Wide enough for either label, so the toolbar doesn't shift between them.
-                this.child(div().flex_none().w(px(72.)).child(button))
+                this.child(div().flex_none().w(px(112.)).child(button))
             })
             .child(more)
     }
@@ -521,7 +515,11 @@ impl Shell {
         )
     }
 
-    fn import_window(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn import_window(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let editor = self.editor.read(cx);
         let progress = editor.import_progress.clone();
         let preparing = editor.importing() && !progress.running();
@@ -531,14 +529,21 @@ impl Shell {
         if !ImportWindow::visible(&progress, preparing) {
             return None;
         }
+        // Kept on screen as it grows (the errors opening) and the editor shrinks, not only while
+        // it's dragged. The shell fills the window.
+        let measured = self.import_window.measured.clone();
+        let position = self.import_window.position.map(|corner| {
+            imports::clamp_import_position(corner, measured.get(), window.viewport_size())
+        });
         let entity = cx.entity();
         let (minimize, errors, stop, dismiss) =
             (entity.clone(), entity.clone(), entity.clone(), entity);
         Some(
             ImportWindow {
                 progress,
-                position: self.import_window.position,
+                position,
                 drag: self.import_window.drag.clone(),
+                measured,
                 preparing,
                 minimized: self.import_window.minimized,
                 errors_open: self.import_window.errors_open,
@@ -617,7 +622,7 @@ impl Render for Shell {
             .entry(self.view)
             .or_insert_with(|| views::create(self.view, editor, window, cx))
             .clone();
-        let import_window = self.import_window(cx);
+        let import_window = self.import_window(window, cx);
         let warnings = self.warnings_dialog(window, cx);
         let can_drop = self.editor.read(cx).saving.is_none();
         let drop_target = self.editor.clone();
@@ -666,14 +671,11 @@ impl Render for Shell {
                         - grab
                         - bounds.origin
                         - gpui_kit::point(px(1.), px(1.));
-                    // Keep the titlebar reachable.
-                    let x = corner
-                        .x
-                        .clamp(px(0.), (bounds.size.width - px(120.)).max(px(0.)));
-                    let y = corner
-                        .y
-                        .clamp(px(0.), (bounds.size.height - px(32.)).max(px(0.)));
-                    this.import_window.position = Some(gpui_kit::point(x, y));
+                    this.import_window.position = Some(imports::clamp_import_position(
+                        corner,
+                        this.import_window.measured.get(),
+                        bounds.size,
+                    ));
                     cx.notify();
                 },
             ))

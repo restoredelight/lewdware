@@ -35,7 +35,6 @@ use shared::encode::FileInfo;
 
 use crate::editor::{CommitPending, Editor, EditorEvent};
 use crate::icons::icon;
-use crate::theme::{self, c};
 use crate::views::timeline::{stage_membership, StageMembership};
 
 pub(crate) enum ViewerEvent {
@@ -84,6 +83,65 @@ impl Field {
     ];
 }
 
+/// A slider for a multiplier. Its position runs from -1 to 1 and the multiplier is `base` to the
+/// power of it, so 1x sits in the middle and halving and doubling are the same distance.
+#[derive(Clone, Copy)]
+struct RatioSlider {
+    base: f64,
+}
+
+/// Spawn frequency: 0.1x to 10x.
+const FREQUENCY: RatioSlider = RatioSlider { base: 10. };
+/// Popup size: 0.25x to 4x. Further out, the screen's cap or a popup too small to see decides.
+const SIZE: RatioSlider = RatioSlider { base: 4. };
+
+impl RatioSlider {
+    fn state() -> SliderState {
+        SliderState::new()
+            .min(-1.)
+            .max(1.)
+            .step(0.01)
+            .default_value(0.)
+    }
+
+    /// The multiplier at a position, rounded to what an author would type: two places under 1x,
+    /// one over. The middle snaps to 1x.
+    fn value_at(self, position: f32) -> f64 {
+        if position.abs() < 0.03 {
+            return 1.;
+        }
+        let value = self.base.powf(position as f64);
+        if value < 1. {
+            (value * 100.).round() / 100.
+        } else {
+            (value * 10.).round() / 10.
+        }
+    }
+
+    /// Where the thumb sits for a multiplier. Past the ends (0 is "never") it pins to them.
+    fn position_of(self, value: f64) -> f32 {
+        (value.max(f64::MIN_POSITIVE).log(self.base) as f32).clamp(-1., 1.)
+    }
+
+    /// Moves `slider`'s thumb to `value`, unless it's there already.
+    fn show(
+        self,
+        slider: &Entity<SliderState>,
+        value: f64,
+        window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) {
+        let shown = self.position_of(value);
+        let at = match slider.read(cx).value() {
+            SliderValue::Single(value) => value,
+            _ => f32::NAN,
+        };
+        if (at - shown).abs() > f32::EPSILON {
+            slider.update(cx, |slider, cx| slider.set_value(shown, window, cx));
+        }
+    }
+}
+
 /// A value across the files an edit applies to: the one they share, or that they disagree.
 #[derive(Clone, Copy)]
 struct Shared<T> {
@@ -111,10 +169,19 @@ pub(crate) struct Viewer {
     volume: Entity<SliderState>,
     /// The clip level under the slider's thumb, until the release writes it.
     dragged_volume: Option<f32>,
+    frequency: Entity<SliderState>,
+    /// The weight under the frequency slider's thumb, until the release writes it.
+    dragged_weight: Option<f64>,
+    size: Entity<SliderState>,
+    /// The size slider's thumb is held; its scale is `placement.draft_scale` until the release.
+    dragging_size: bool,
     membership: Option<Entity<StageMembership>>,
     /// In the size-and-position frame rather than looking at the media.
     placing: bool,
     placement: placement::State,
+    /// The screen the size and position are previewed on (`PREVIEW_SCREENS`). Kept from one file
+    /// and visit to the next.
+    screen: (f64, f64),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -136,7 +203,7 @@ impl Viewer {
                 let input = InputState::new(window, cx);
                 match field {
                     Field::Caption => input.placeholder("Caption, from the pool if blank"),
-                    Field::Scale => input.placeholder("Auto"),
+                    Field::Scale => input.placeholder("1"),
                     _ => input,
                 }
             });
@@ -178,6 +245,53 @@ impl Viewer {
                 cx.notify();
             },
         ));
+        let frequency = cx.new(|_| RatioSlider::state());
+        subscriptions.push(cx.subscribe_in(
+            &frequency,
+            window,
+            |this, _, event: &SliderEvent, window, cx| {
+                let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+                let SliderValue::Single(position) = *value else {
+                    return;
+                };
+                let weight = FREQUENCY.value_at(position);
+                this.dragged_weight = Some(weight);
+                // The box follows the thumb.
+                let text = format_number(weight);
+                this.input(Field::Weight)
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+                if matches!(event, SliderEvent::Release(_)) {
+                    this.dragged_weight = None;
+                    this.write_field(Field::Weight, &format_number(weight), cx);
+                }
+                cx.notify();
+            },
+        ));
+        let size = cx.new(|_| RatioSlider::state());
+        subscriptions.push(cx.subscribe_in(
+            &size,
+            window,
+            |this, _, event: &SliderEvent, window, cx| {
+                let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+                let SliderValue::Single(position) = *value else {
+                    return;
+                };
+                let scale = SIZE.value_at(position);
+                let text = format_number(scale);
+                this.input(Field::Scale)
+                    .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+                if matches!(event, SliderEvent::Release(_)) {
+                    this.dragging_size = false;
+                    this.placement.draft_scale = None;
+                    this.write_field(Field::Scale, &text, cx);
+                } else {
+                    // The frame shows the popup at it as the thumb moves.
+                    this.dragging_size = true;
+                    this.placement.draft_scale = Some((scale != 1.).then_some(scale));
+                }
+                cx.notify();
+            },
+        ));
         subscriptions.push(cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
             let EditorEvent::Changed(changes) = event;
             if changes.scopes.contains(Scope::Attributes) {
@@ -204,9 +318,14 @@ impl Viewer {
             shown: HashMap::new(),
             volume,
             dragged_volume: None,
+            frequency,
+            dragged_weight: None,
+            size,
+            dragging_size: false,
             membership: None,
             placing: false,
             placement: placement::State::default(),
+            screen: pack_editor_core::session::popup::REFERENCE_SCREEN,
             _subscriptions: subscriptions,
         };
         viewer.refresh_attributes(cx);
@@ -401,6 +520,30 @@ impl Viewer {
         cx.notify();
     }
 
+    /// For the panels that occlude the viewer (the rail, the frame, the popup): the viewer's own
+    /// commit-on-click never sees a click on them, so they commit too, and a click on them that
+    /// isn't on a text field (which stop it) leaves the field being typed in, so it shows what was
+    /// stored and the controls beside it follow.
+    fn leaves_fields<E: InteractiveElement>(&self, element: E, cx: &Context<Self>) -> E {
+        let (commit, leave) = (cx.entity(), cx.entity());
+        element
+            .capture_any_mouse_down(move |_, _, cx| {
+                commit.update(cx, |this, cx| this.commit_fields(cx))
+            })
+            .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
+                leave.update(cx, |this, cx| {
+                    let typing = this
+                        .inputs
+                        .values()
+                        .any(|input| input.read(cx).focus_handle(cx).is_focused(window));
+                    if typing {
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                })
+            })
+    }
+
     fn set_placing(&mut self, placing: bool, cx: &mut Context<Self>) {
         self.commit_fields(cx);
         self.placing = placing;
@@ -446,7 +589,9 @@ impl Viewer {
             let stored = self.stored_text(field);
             let input = self.input(field).clone();
             let focused = input.read(cx).focus_handle(cx).is_focused(window);
-            if !focused && input.read(cx).value().as_ref() != stored {
+            let dragging = (field == Field::Weight && self.dragged_weight.is_some())
+                || (field == Field::Scale && self.dragging_size);
+            if !focused && !dragging && input.read(cx).value().as_ref() != stored {
                 input.update(cx, |input, cx| input.set_value(stored.clone(), window, cx));
             }
             self.shown.insert(field, stored);
@@ -475,10 +620,14 @@ impl Viewer {
             .ok();
         match field {
             Field::Weight => {
+                // 1x is every file's frequency already: stored as no opinion.
+                let number = number.filter(|weight| *weight != 1.);
                 let label = self.label("Set popup frequency", cx);
                 self.apply(cx, |s| s.set_popup_weight(&targets, number, &label));
             }
             Field::Scale => {
+                // 1x is the size it would be anyway.
+                let number = number.filter(|scale| *scale != 1.);
                 let label = self.label("Set popup size", cx);
                 self.apply(cx, |s| s.set_popup_scale(&targets, number, &label));
             }
@@ -577,7 +726,7 @@ impl Viewer {
         file: &MediaFile,
         room: (f32, f32),
         window: &Window,
-        cx: &gpui_kit::App,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let (width, height) = Self::fitted(file, (room.0, room.1 - POPUP_HEADER_H));
         let caption = self.input(Field::Caption).clone();
@@ -587,6 +736,10 @@ impl Viewer {
         // clicked, so it reads as somewhere to type.
         let field = div()
             .id("caption-field")
+            // A click in it isn't a click off it (see `leaves_fields`).
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation()
+            })
             .flex_1()
             .min_w_0()
             .h(px(20.))
@@ -610,12 +763,10 @@ impl Viewer {
                 gpui_kit::component::tooltip::Tooltip::new("Edit caption").build(window, cx)
             })
             .on_click(move |_, window, cx| window.focus(&focus, cx))
-            .child(
-                Input::new(&caption)
-                    .appearance(false)
-                    .text_size(px(12.))
-                    .flex_1(),
-            )
+            .child(div().flex_1().min_w_0().child(crate::ui::with_caret(
+                rgba(0x1c1c1cff).into(),
+                Input::new(&caption).appearance(false).text_size(px(12.)),
+            )))
             .when(!typing, |this| {
                 this.child(
                     icon(IconName::Pencil)
@@ -624,9 +775,8 @@ impl Viewer {
                         .text_color(rgba(0x1c1c1c8c)),
                 )
             });
-        div()
-            .id("popup-frame")
-            .occlude()
+        let frame = div().id("popup-frame").occlude();
+        self.leaves_fields(frame, cx)
             .flex_none()
             .w(width.max(px(260.)))
             .flex()
@@ -655,13 +805,6 @@ impl Viewer {
                     .border_color(rgba(0x00000026))
                     .bg(rgba(0xe4e4e4ff))
                     .text_color(rgba(0x1c1c1cff))
-                    .child(
-                        div()
-                            .size(px(7.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(c(theme::ACCENT)),
-                    )
                     .child(field),
             )
             .child(

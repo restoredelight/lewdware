@@ -32,6 +32,32 @@ impl Render for MoveImportWindow {
     }
 }
 
+/// How far the echo frame reaches out past a popup frame's top left, and its shadow past its
+/// bottom right.
+const ECHO: f32 = 10.;
+const SHADOW: f32 = 6.;
+/// The gap the import window keeps from the editor's edges, counting its echo and shadow.
+const EDGE_GAP: f32 = 16.;
+
+/// Where the import window's top left goes, given where it was dragged to: the whole window, echo
+/// frame and shadow included, stays `EDGE_GAP` inside `area`. `size` is the window's own (as last
+/// drawn).
+pub fn clamp_import_position(
+    corner: Point<Pixels>,
+    size: gpui_kit::Size<Pixels>,
+    area: gpui_kit::Size<Pixels>,
+) -> Point<Pixels> {
+    let axis = |at: Pixels, size: Pixels, area: Pixels| {
+        let min = px(EDGE_GAP + ECHO);
+        let max = (area - px(EDGE_GAP + SHADOW) - size).max(min);
+        at.clamp(min, max)
+    };
+    gpui_kit::point(
+        axis(corner.x, size.width, area.width),
+        axis(corner.y, size.height, area.height),
+    )
+}
+
 /// A spawned window: titlebar (dot, mono title, then `controls`), a body, the echo frame behind.
 /// With `drag`, the titlebar drags it.
 pub fn popup_frame(
@@ -110,10 +136,10 @@ pub fn popup_frame(
         .child(
             div()
                 .absolute()
-                .top(px(-10.))
-                .left(px(-10.))
-                .right(px(10.))
-                .bottom(px(10.))
+                .top(px(-ECHO))
+                .left(px(-ECHO))
+                .right(px(ECHO))
+                .bottom(px(ECHO))
                 .rounded(theme::RADIUS_MD)
                 .border_1()
                 .border_color(c(theme::BORDER))
@@ -182,6 +208,8 @@ pub struct ImportWindow {
     /// Where its top left corner was dragged to, in the shell; `None` is the bottom right corner.
     pub position: Option<Point<Pixels>>,
     pub drag: MoveImportWindow,
+    /// Filled in with the window's size each time it's drawn, for keeping it on screen.
+    pub measured: Rc<Cell<gpui_kit::Size<Pixels>>>,
     /// Resolving paths or waiting on the encoder: running, but nothing counted yet.
     pub preparing: bool,
     pub minimized: bool,
@@ -205,6 +233,7 @@ impl ImportWindow {
             progress,
             position,
             drag,
+            measured,
             preparing,
             minimized,
             errors_open,
@@ -363,9 +392,24 @@ impl ImportWindow {
             .absolute()
             .map(|this| match position {
                 Some(position) => this.left(position.x).top(position.y),
-                None => this.right(px(16.)).bottom(px(16.)),
+                None => this
+                    .right(px(EDGE_GAP + SHADOW))
+                    .bottom(px(EDGE_GAP + SHADOW)),
             })
             .when(!minimized, |this| this.w(px(320.)))
+            .child(
+                gpui_kit::canvas(
+                    move |bounds, window, _| {
+                        // A new size (minimising, the errors opening) can put it past an edge.
+                        if measured.replace(bounds.size) != bounds.size {
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(popup_frame("Import", controls, body, Some(drag)).children(minimized_bar))
     }
 }

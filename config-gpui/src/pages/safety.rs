@@ -413,67 +413,62 @@ impl SafetyPage {
                                 ))
                             }),
                     )
+                    // The keycaps stand on their own: a box around them framed each keycap
+                    // twice.
                     .when_some(desktop_trigger.clone(), |this, trigger| {
                         this.child(
-                            div().flex().items_center().gap_2().child(
                             div()
                                 .id("stop-desktop-trigger")
-                                .min_w(px(160.))
-                                .px_4()
-                                .py_2()
                                 .flex()
-                                .justify_center()
-                                .rounded(theme::RADIUS_MD)
-                                .border_2()
-                                .border_color(c(theme::BORDER))
-                                .bg(c(theme::BG))
-                                .child(ui::keycaps(&trigger.to_string())),
-                            )
-                            .when(can_configure, |this| {
-                                this.child(
-                                    Button::new("configure-stop-shortcut", "Change...")
-                                        .size(Size::Compact)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.configure_stop_shortcut(cx)
-                                        })),
-                                )
-                            }),
+                                .items_center()
+                                .gap_3()
+                                .child(ui::keycaps(&trigger.to_string()))
+                                .when(can_configure, |this| {
+                                    this.child(
+                                        Button::new("configure-stop-shortcut", "Change...")
+                                            .size(Size::Compact)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.configure_stop_shortcut(cx)
+                                            })),
+                                    )
+                                }),
                         )
                     })
                     .when(desktop_trigger.is_none(), |this| {
                         this.child(
-                        div()
-                            .id("stop-recorder")
-                            .track_focus(&self.recorder)
-                            .on_key_down(cx.listener(Self::on_key_down))
-                            .min_w(px(160.))
-                            .px_4()
-                            .py_2()
-                            .flex()
-                            .justify_center()
-                            .rounded(theme::RADIUS_MD)
-                            .border_2()
-                            .cursor_pointer()
-                            .text_size(px(13.))
-                            .map(|this| {
-                                if recording {
-                                    this.border_color(c(theme::ACCENT))
-                                        .bg(c(theme::SURFACE_RAISED))
-                                        .text_color(c(theme::MUTED))
-                                        .italic()
+                            div()
+                                .id("stop-recorder")
+                                .track_focus(&self.recorder)
+                                .on_key_down(cx.listener(Self::on_key_down))
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(if recording {
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(c(theme::FOCUS))
                                         .child("Press a key...")
                                 } else {
-                                    this.border_color(c(theme::BORDER))
-                                        .bg(c(theme::BG))
-                                        .hover(|style| style.border_color(c(theme::BORDER_STRONG)))
-                                        .child(ui::keycaps(&current))
-                                }
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.recording = true;
-                                window.focus(&recorder, cx);
-                                cx.notify();
-                            })),
+                                    ui::keycaps(&current)
+                                })
+                                .child(
+                                    Button::new(
+                                        "record-stop-shortcut",
+                                        if recording { "Cancel" } else { "Change..." },
+                                    )
+                                    .size(Size::Compact)
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            if this.recording {
+                                                this.recording = false;
+                                            } else {
+                                                this.recording = true;
+                                                window.focus(&recorder, cx);
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
                         )
                     }),
             )

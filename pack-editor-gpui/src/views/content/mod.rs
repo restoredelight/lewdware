@@ -229,7 +229,10 @@ impl ContentView {
             removing: None,
             dialog_focus: cx.focus_handle(),
             focus: cx.focus_handle(),
-            list: ListState::new(0, ListAlignment::Top, px(400.)),
+            // Every card measured, not only the ones drawn so far: a card not yet drawn counts as
+            // no height at all, which made the scrollbar wrong until the list had been scrolled
+            // through. Only cards without a height are drawn to measure them.
+            list: ListState::new(0, ListAlignment::Top, px(400.)).measure_all(),
             cards: Vec::new(),
             slots,
             toggle_menu_open: false,
@@ -271,7 +274,8 @@ impl ContentView {
     }
 
     /// Splices the cards that changed into the list, keeping the scroll position where it was,
-    /// and has every card measured again (an edit can change any card's height).
+    /// and has every card measured again (an edit can change any card's height). Each keeps its
+    /// last height for the scrollbar until it's drawn again.
     fn sync_list(&mut self) {
         let new = self.card_keys();
         let old = std::mem::take(&mut self.cards);
@@ -282,7 +286,12 @@ impl ContentView {
             .zip(new[prefix..].iter().rev())
             .take_while(|(a, b)| a == b)
             .count();
-        if old != new {
+        if old != new && prefix == 0 && suffix == 0 {
+            // A different list (the first load, or every card replaced): measured afresh, so the scrollbar
+            // is right from its first frame. A splice's new cards would have no height until
+            // drawn.
+            self.list.reset(new.len());
+        } else if old != new {
             self.list
                 .splice(prefix..old.len() - suffix, new.len() - prefix - suffix);
         }

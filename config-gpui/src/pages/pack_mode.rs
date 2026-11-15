@@ -614,6 +614,9 @@ impl PackModePage {
             let toggle_value = value.clone();
             div()
                 .flex_none()
+                // As tall as the tallest control (a field box) even with none showing, so
+                // switching an optional on doesn't make its row grow.
+                .min_h(theme::CONTROL_COMPACT)
                 .flex()
                 .items_center()
                 .gap_3()
@@ -1005,7 +1008,8 @@ impl PackModePage {
                     .when(selected, |this| this.bg(c(theme::SURFACE_RAISED)))
                     .when(!selected, |this| {
                         this.cursor_pointer()
-                            .hover(|style| style.bg(c(theme::SURFACE)))
+                            // The card is SURFACE already; one step up, as the selected row.
+                            .hover(|style| style.bg(c(theme::SURFACE_RAISED)))
                             .on_click(move |_, _, cx| {
                                 entity.update(cx, |store, cx| store.set_mode(mode.clone(), cx))
                             })

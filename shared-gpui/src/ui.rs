@@ -361,27 +361,82 @@ pub fn keycap(key: impl Into<SharedString>) -> gpui_kit::Div {
         .child(key.into())
 }
 
-/// A shortcut written `Ctrl+Shift+Q` (or `Ctrl + Q`), as a row of keycaps.
+/// A shortcut written `Ctrl+Shift+Q` (or `Ctrl + Q`), as a row of keycaps. A desktop can bind
+/// several (`Shift+E, Shift+Escape`, or `... or ...`): each is its own group, with "or" between.
 pub fn keycaps(shortcut: &str) -> gpui_kit::Div {
-    let keys: Vec<String> = if shortcut.trim() == "+" {
-        vec!["+".into()]
-    } else {
-        // A trailing "++" is the plus key itself.
-        let (body, plus) = match shortcut.strip_suffix("++") {
-            Some(body) => (body, true),
-            None => (shortcut, false),
-        };
-        body.split('+')
-            .map(|key| key.trim().to_string())
-            .filter(|key| !key.is_empty())
-            .chain(plus.then(|| "+".to_string()))
-            .collect()
+    let mut row = div().flex().flex_wrap().items_center().gap(px(3.));
+    for (index, combo) in shortcut_alternatives(shortcut).into_iter().enumerate() {
+        if index > 0 {
+            row = row.child(
+                div()
+                    .px(px(3.))
+                    .text_size(px(11.))
+                    .text_color(c(theme::MUTED))
+                    .child("or"),
+            );
+        }
+        row = row.children(combo_keys(combo).into_iter().map(keycap));
+    }
+    row
+}
+
+/// `Shift+E, Shift+Escape` or `Shift+E or Shift+Escape` as its combos. A comma straight after a
+/// `+` is the comma key (`Ctrl+,`), not a separator.
+fn shortcut_alternatives(shortcut: &str) -> Vec<&str> {
+    let mut combos = Vec::new();
+    for part in shortcut.split(" or ") {
+        let mut start = 0;
+        for (index, _) in part.match_indices(", ") {
+            if part[..index].ends_with('+') {
+                continue;
+            }
+            combos.push(&part[start..index]);
+            start = index + 2;
+        }
+        combos.push(&part[start..]);
+    }
+    combos
+        .into_iter()
+        .map(str::trim)
+        .filter(|combo| !combo.is_empty())
+        .collect()
+}
+
+fn combo_keys(combo: &str) -> Vec<String> {
+    if combo.trim() == "+" {
+        return vec!["+".into()];
+    }
+    // A trailing "++" is the plus key itself.
+    let (body, plus) = match combo.strip_suffix("++") {
+        Some(body) => (body, true),
+        None => (combo, false),
     };
-    div()
-        .flex()
-        .items_center()
-        .gap(px(3.))
-        .children(keys.into_iter().map(keycap))
+    body.split('+')
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
+        .chain(plus.then(|| "+".to_string()))
+        .collect()
+}
+
+#[cfg(test)]
+mod keycap_tests {
+    use super::*;
+
+    #[test]
+    fn splits_alternatives_and_keys() {
+        assert_eq!(
+            shortcut_alternatives("Shift+E, Shift+Esc"),
+            ["Shift+E", "Shift+Esc"]
+        );
+        assert_eq!(
+            shortcut_alternatives("Ctrl+, or Alt+Q"),
+            ["Ctrl+,", "Alt+Q"]
+        );
+        assert_eq!(shortcut_alternatives("Ctrl+, , Alt+Q"), ["Ctrl+,", "Alt+Q"]);
+        assert_eq!(shortcut_alternatives("Shift+Q"), ["Shift+Q"]);
+        assert_eq!(combo_keys("Ctrl++"), ["Ctrl", "+"]);
+        assert_eq!(combo_keys("Ctrl + Q"), ["Ctrl", "Q"]);
+    }
 }
 
 /// `.ui-section-title`: sans, 14px / 700, sentence case.
@@ -742,6 +797,17 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
             |_, cx| cx.focus_handle(),
         );
         let focus = focus.read(cx).clone();
+        // Where the select was last drawn, so the menu can open leftwards from its right edge
+        // when there's no room to the right. (gpui's own fit flips it to end at the select's
+        // left edge, a menu-width away from it.)
+        let bounds_state = window.use_keyed_state(
+            SharedString::from(format!("{:?}-bounds", self.id)),
+            cx,
+            |_, _| None::<gpui_kit::Bounds<Pixels>>,
+        );
+        let align_right = bounds_state.read(cx).is_some_and(|bounds| {
+            bounds.left() + MENU_MAX_WIDTH > window.viewport_size().width - px(8.)
+        });
         let current = self
             .options
             .iter()
@@ -749,51 +815,42 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
             .map(|option| option.label.clone())
             .unwrap_or_else(|| self.placeholder.clone());
 
-        // The value as text with a chevron: no box, so a form isn't a wall of identical fields.
-        // The hover fill is a backdrop reaching 6px past the text on each side, so the text lines
-        // up with whatever is above or beside it. (A negative margin would do the same, but it
-        // takes those 12px out of the width the trigger is laid out in, and truncates it.)
+        // The value and a chevron in a bordered box, the size of a compact button, so it sits
+        // level with the buttons and fields around it. (It was bare text for a while; beside
+        // boxed controls that read as a stray label.)
         let toggle_state = open_state.clone();
-        let trigger_group = SharedString::from(format!("select-{:?}", self.id));
         let trigger = div()
             .id("trigger")
-            .group(trigger_group.clone())
-            .relative()
-            .h(px(28.))
+            .h(theme::CONTROL_COMPACT)
+            .px(px(10.))
             .flex()
             .items_center()
             .gap(px(6.))
             .max_w_full()
+            .rounded(theme::RADIUS_MD)
+            .border_1()
+            .border_color(c(theme::BORDER_STRONG))
+            .bg(c(if open {
+                theme::SURFACE_RAISED
+            } else {
+                theme::SURFACE
+            }))
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(c(theme::TEXT))
+            .when(!self.disabled, |this| {
+                this.hover(|style| style.bg(c(theme::SURFACE_RAISED)))
+            })
+            .child(div().min_w_0().truncate().child(current))
             .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(-6.))
-                    .right(px(-6.))
-                    .rounded(theme::RADIUS_SM)
-                    .when(open, |this| this.bg(c(theme::SURFACE_RAISED)))
-                    .when(!self.disabled, |this| {
-                        this.group_hover(trigger_group, |style| style.bg(c(theme::SURFACE_RAISED)))
-                    }),
-            )
-            .child(div().relative().min_w_0().truncate().child(current))
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .text_color(c(theme::MUTED))
-                    .child(
-                        icon(if open {
-                            IconName::ChevronUp
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .size(px(14.)),
-                    ),
+                div().flex_none().text_color(c(theme::MUTED)).child(
+                    icon(if open {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .size(px(14.)),
+                ),
             )
             .when(self.disabled, |this| this.opacity(0.45))
             .when(!self.disabled, |this| {
@@ -815,7 +872,7 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
             let list = div()
                 .id("menu-list")
                 .min_w(px(200.))
-                .max_w(px(360.))
+                .max_w(MENU_MAX_WIDTH)
                 .max_h(px(280.))
                 .p_1()
                 .overflow_y_scrollbar()
@@ -866,7 +923,11 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
                 }));
             // Scrolled by an inner box, framed by an outer one: the scrollbar wrapper keeps the
             // caller's size but not its other styles.
-            let menu = floating(px(28.), false, popover_surface().id("menu").child(list));
+            let menu = floating(
+                theme::CONTROL_COMPACT,
+                align_right,
+                popover_surface().id("menu").child(list),
+            );
             let backdrop = dismiss_layer("select-backdrop", window, move |_, cx| {
                 close_state.update(cx, |open, cx| {
                     *open = false;
@@ -897,9 +958,22 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
             .min_w_0()
             .max_w_full()
             .child(trigger)
+            .child(
+                gpui_kit::canvas(
+                    move |bounds, _, cx| {
+                        bounds_state.update(cx, |stored, _| *stored = Some(bounds));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .children(menu.into_iter().flatten())
     }
 }
+
+/// The widest a [`Select`]'s menu gets.
+const MENU_MAX_WIDTH: Pixels = px(360.);
 
 /// A row of joined buttons, each its own on/off switch (the days of a week): any number can be
 /// on, and a click flips one. An "on" segment is raised with a carmine underline. For picking
@@ -1019,6 +1093,60 @@ pub fn track_focused_input<T: 'static, E: gpui_kit::Focusable>(
             cx.notify();
         }),
     ]
+}
+
+/// Takes focus out of a text field when a press lands outside it, as a web page does: the field
+/// commits (fields listen for blur) and its border goes out. Focus goes to `root`, the handle the
+/// window's key bindings are on, rather than nowhere, so shortcuts keep working. Attach it to the
+/// window's root element. It runs before anything under the press, so a press on another field
+/// still focuses that one. Presses on popovers and dialogs (which occlude the root) don't
+/// reach it, so picking a suggestion under a field leaves the field focused.
+pub fn leave_field_on_outside_press<E: InteractiveElement>(
+    element: E,
+    root: gpui_kit::FocusHandle,
+) -> E {
+    element.capture_any_mouse_down(move |event, window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        let Some(input) = window.focused_input(cx) else {
+            return;
+        };
+        let bounds = if let Some(state) = input.as_input() {
+            state.read(cx).input_bounds()
+        } else if let Some(state) = input.as_textarea() {
+            state.read(cx).input_bounds()
+        } else {
+            return;
+        };
+        if !bounds.contains(&event.position) {
+            window.focus(&root, cx);
+        }
+    })
+}
+
+/// Makes a double-click in a one-line text field select all of it, rather than the word (or the
+/// lone `.`) under the pointer: the fields here hold names and numbers, which are replaced whole
+/// far more often than edited a word at a time. Multi-line fields keep word selection. Attach it
+/// to the window's root element.
+pub fn select_all_on_double_click<E: InteractiveElement>(element: E) -> E {
+    element.capture_any_mouse_down(|event, window, cx| {
+        if event.button != gpui_kit::MouseButton::Left || event.click_count != 2 {
+            return;
+        }
+        let position = event.position;
+        // After the field has handled the press (selecting the word), so this has the last say.
+        window.defer(cx, move |window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            let Some(input) = window.focused_input(cx) else {
+                return;
+            };
+            let Some(state) = input.as_input().cloned() else {
+                return;
+            };
+            if state.read(cx).input_bounds().contains(&position) {
+                state.update(cx, |state, cx| state.select_all(window, cx));
+            }
+        });
+    })
 }
 
 /// The border of a box drawn around a text input: lit while the input has focus.
@@ -1267,9 +1395,16 @@ pub fn dialog_window(
             spread_radius: px(0.),
             inset: false,
         }])
-        // Clicks inside the panel must not reach the backdrop.
-        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation()
+        // Clicks inside the panel must not reach the backdrop. One that took focus out of a
+        // field (to the window's root) gives it back to the dialog, so Escape still closes it.
+        .on_mouse_down(gpui_kit::MouseButton::Left, {
+            let focus = focus.clone();
+            move |_, window, cx| {
+                cx.stop_propagation();
+                if !focus.contains_focused(window, cx) {
+                    window.focus(&focus, cx);
+                }
+            }
         })
         .child(
             div()
@@ -1452,4 +1587,74 @@ pub fn resizable_sidebar(
                 .insert(id, width.clamp(min, max));
             window.refresh();
         })
+}
+
+/// `child` with its text fields' caret drawn in `color`, for a field on a light ground: the theme's
+/// caret is bone, which vanishes on white. gpui-component has no per-field caret, but an `Input`
+/// copies the theme's into its state when it lays out and paints from that copy, so the theme's
+/// is swapped for just this child's layout.
+pub fn with_caret(color: gpui_kit::Hsla, child: impl IntoElement) -> impl IntoElement {
+    WithCaret {
+        color,
+        child: child.into_any_element(),
+    }
+}
+
+struct WithCaret {
+    color: gpui_kit::Hsla,
+    child: gpui_kit::AnyElement,
+}
+
+impl IntoElement for WithCaret {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui_kit::Element for WithCaret {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui_kit::LayoutId, ()) {
+        use gpui_kit::component::Theme;
+        let caret = std::mem::replace(&mut Theme::global_mut(cx).caret, self.color);
+        let layout = self.child.request_layout(window, cx);
+        Theme::global_mut(cx).caret = caret;
+        (layout, ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        _: gpui_kit::Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.prepaint(window, cx);
+    }
+    fn paint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        _: gpui_kit::Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
 }

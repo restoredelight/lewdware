@@ -2,7 +2,14 @@ use gpui_kit::{
     App, Bounds, Corners, DevicePixels, Element, ElementId, GlobalElementId, InspectorElementId,
     IntoElement, LayoutId, ObjectFit, Pixels, RenderImage, Size, Style, Window, relative,
 };
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 /// Only images that actually reached paint enter this ledger. A discarded render cannot
 /// strand retired atlas tiles. The owning view clears it on source changes and release.
@@ -68,6 +75,8 @@ pub(crate) struct ImageElement {
     pub smaller: Vec<Arc<RenderImage>>,
     pub transparent: bool,
     pub images: Rc<RefCell<Images>>,
+    /// Where to report the drawn size, in device pixels, for a video decoder to scale to.
+    pub target_size: Option<Arc<AtomicU64>>,
 }
 
 impl IntoElement for ImageElement {
@@ -134,6 +143,10 @@ impl Element for ImageElement {
             (f32::from(bounds.size.width) * scale).ceil() as i32,
             (f32::from(bounds.size.height) * scale).ceil() as i32,
         );
+        if let Some(target) = &self.target_size {
+            let size = ((want_w.max(1) as u64) << 32) | want_h.max(1) as u64;
+            target.store(size, Ordering::Relaxed);
+        }
         let image = self
             .smaller
             .iter()

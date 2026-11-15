@@ -24,7 +24,7 @@ use gpui_kit::{
 use pack_editor_core::pack::{CompactWhen, Compacted, MediaPack};
 use pack_editor_core::recents::{self, RecentPack};
 use pack_editor_core::session::lifecycle::{
-    create_from_edgeware, ConversionWarning, EdgewareMedia,
+    create_from_edgeware, ConversionWarning, EdgewareMedia, HeldImports,
 };
 use pack_editor_core::session::Session;
 use uuid::Uuid;
@@ -370,14 +370,14 @@ impl Root {
         editor
     }
 
-    /// Swaps in a fresh editor for the pack the shell is showing (Save As), keeping the view it
-    /// was on.
+    /// Moves the open editor onto the copy of its pack just saved to a new file (a draft's
+    /// first save, Save As). The views stay, scrolled and selected as they were: swapping in a
+    /// new editor rebuilt them all, back at the top.
     fn replace_editor(&mut self, session: Session, cx: &mut Context<Self>) {
-        let editor = self.new_editor(session, cx);
-        if let Screen::Editor { shell, .. } = &self.screen {
-            let shell = shell.clone();
-            shell.update(cx, |shell, cx| shell.set_editor(editor.clone(), cx));
-            self.screen = Screen::Editor { editor, shell };
+        // Nothing scheduled for the old file carries over.
+        self.autosave = Autosave::default();
+        if let Some(editor) = self.editor().cloned() {
+            editor.update(cx, |editor, cx| editor.move_to(session, cx));
         }
         self.edited(cx);
     }
@@ -607,14 +607,19 @@ impl Root {
             return;
         }
         let pack = editor.read(cx).pack().clone();
-        let imports_done = editor.read(cx).imports().exclusive();
+        let hold_imports = editor.read(cx).imports().hold();
         cx.spawn(async move |this, cx| {
-            let saved = save_to_new_file(pack, save_as, imports_done, &editor, cx).await;
+            let saved = save_to_new_file(pack, save_as, hold_imports, &editor, cx).await;
             let _ = this.update(cx, |this, cx| {
                 match saved {
                     Ok(Saved::Cancelled) => return,
-                    // The new file is the open pack: edits from here on go to it.
-                    Ok(Saved::As(session)) => this.replace_editor(*session, cx),
+                    // The new file is the open pack: edits from here on go to it. Running imports
+                    // carry on into it once the editor is there, so what they add reaches the
+                    // new session.
+                    Ok(Saved::As(session, imports)) => {
+                        this.replace_editor(*session, cx);
+                        drop(imports);
+                    }
                     Err(error) => {
                         tracing::warn!("couldn't save: {error:#}");
                         if let Some(editor) = this.editor() {
@@ -1071,15 +1076,9 @@ impl Root {
             self.save_modal_focused = true;
             window.focus(&self.dialog_focus, cx);
         }
-        let status = if progress.waiting_for_import {
-            "Waiting for the import to finish...".to_string()
-        } else if progress.total > 0 {
-            format!(
-                "Copying media... {}%",
-                progress.copied * 100 / progress.total
-            )
-        } else {
-            "Saving...".to_string()
+        let status = match (progress.copied * 100).checked_div(progress.total) {
+            Some(percent) => format!("Copying media... {percent}%"),
+            None => "Saving...".to_string(),
         };
         Some(ui::dialog_window(
             format!("Saving \"{name}\""),
@@ -1141,7 +1140,7 @@ impl Render for Root {
         let save_modal = self.save_modal(window, cx);
         let stale_draft = self.stale_draft_dialog(window, cx);
 
-        div()
+        ui::leave_field_on_outside_press(ui::select_all_on_double_click(div()), self.focus.clone())
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Undo, _, cx| {
@@ -1289,16 +1288,17 @@ async fn open_session(
 
 enum Saved {
     Cancelled,
-    /// Saved to a new file, which is now the open pack.
-    As(Box<Session>),
+    /// Saved to a new file, which is now the open pack. The running imports are pointed at it,
+    /// and held until the editor has moved onto it.
+    As(Box<Session>, HeldImports),
 }
 
 /// Saves the open pack to a file the author picks: a draft's first save, or Save As. Progress is
 /// shown on the editor while it runs.
-async fn save_to_new_file<Guard: Send + 'static>(
+async fn save_to_new_file(
     pack: Arc<MediaPack>,
     save_as: bool,
-    imports_done: impl std::future::Future<Output = Guard> + Send + 'static,
+    hold_imports: impl std::future::Future<Output = HeldImports> + Send + 'static,
     editor: &Entity<Editor>,
     cx: &mut AsyncApp,
 ) -> anyhow::Result<Saved> {
@@ -1327,33 +1327,22 @@ async fn save_to_new_file<Guard: Send + 'static>(
             cx.notify();
         });
     };
-    let importing = editor.update(cx, |editor, _| editor.importing());
-    set_progress(
-        Some(SaveProgress {
-            waiting_for_import: importing,
-            ..SaveProgress::default()
-        }),
-        cx,
-    );
+    set_progress(Some(SaveProgress::default()), cx);
 
-    // Saving somewhere new moves the working copy, so a running import finishes first (and no
-    // new one starts until the save is done).
-    let _imports = match runtime::run(imports_done).await {
-        Ok(guard) => guard,
+    // Saving somewhere new reopens the pack there. A running import isn't waited for: the file
+    // it's adding now goes in first, then it's held (encoding carries on) and handed the new pack
+    // below. Nothing new starts meanwhile: the editor takes no imports while saving.
+    let mut imports = match runtime::run(hold_imports).await {
+        Ok(held) => held,
         Err(error) => {
             set_progress(None, cx);
             return Err(error);
         }
     };
-    set_progress(Some(SaveProgress::default()), cx);
 
     let (sender, mut progress) = futures::channel::mpsc::unbounded::<SaveProgress>();
     let on_progress = move |copied, total| {
-        let _ = sender.unbounded_send(SaveProgress {
-            copied,
-            total,
-            waiting_for_import: false,
-        });
+        let _ = sender.unbounded_send(SaveProgress { copied, total });
     };
     let work = {
         let pack = pack.clone();
@@ -1390,13 +1379,15 @@ async fn save_to_new_file<Guard: Send + 'static>(
     if let Some(path) = new_pack.path() {
         recents::remember_pack(path, new_pack.name())?;
     }
-    let session = runtime::blocking(move || Session::open(Arc::new(new_pack))).await??;
+    let new_pack = Arc::new(new_pack);
+    imports.retarget(new_pack.clone());
+    let session = runtime::blocking(move || Session::open(new_pack)).await??;
     if !was_untitled {
         // The old file stays at its last commit; its working copy, and anything it imported
         // since, go.
         runtime::run(async move { pack.close_and_discard().await }).await?;
     }
-    Ok(Saved::As(Box::new(session)))
+    Ok(Saved::As(Box::new(session), imports))
 }
 
 /// A pack name as a file name: Windows' reserved characters (the strictest set) become `_`.

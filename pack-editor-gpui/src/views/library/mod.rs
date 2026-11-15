@@ -132,7 +132,7 @@ pub(crate) fn reveal(
 // ── Opening a file's bytes for a preview ────────────────────────────────────────────────────
 
 /// Resolves `file`'s bytes as a bounded range of the pack (or its loose copy) for `MediaView`.
-/// The returned future runs the IO on the tokio runtime; await it from a gpui task. No server and
+/// The returned future runs the IO on the shared-gpui runtime; await it from a gpui task. No server and
 /// no temporary copy; see `media-gpui/README.md`.
 pub(crate) fn open_preview(
     editor: &Editor,

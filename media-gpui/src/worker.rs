@@ -9,7 +9,7 @@ use gpui_kit::RenderImage;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -44,8 +44,9 @@ pub(crate) enum Event {
     },
     Frame {
         image: Arc<RenderImage>,
-        /// Halved copies of a still image, largest first (see [`smaller_copies`]); empty for
-        /// video frames.
+        /// Halved copies of a still image or a paused video's frame, largest first (see
+        /// [`smaller_copies`]); empty for frames of playing video, which the decoder already
+        /// scales to the displayed size.
         smaller: Vec<Arc<RenderImage>>,
         position: Duration,
     },
@@ -60,6 +61,9 @@ pub(crate) struct Worker {
     pub events: Receiver<Event>,
     cancelled: Arc<AtomicBool>,
     poll_pending: Arc<AtomicBool>,
+    /// The size video is displayed at, in device pixels (`w << 32 | h`), for the decoder to
+    /// convert frames to. Set at paint.
+    pub target_size: Arc<AtomicU64>,
 }
 
 impl Worker {
@@ -69,10 +73,14 @@ impl Worker {
         let cancelled = Arc::new(AtomicBool::new(false));
         let poll_pending = Arc::new(AtomicBool::new(false));
         let (stop, pending) = (cancelled.clone(), poll_pending.clone());
+        let target_size = Arc::new(AtomicU64::new(0));
+        let target = target_size.clone();
         thread::Builder::new()
             .name("media-preview".into())
             .spawn(move || {
-                if let Err(error) = run(source, volume, looping, rx, &tx, &stop, &pending) {
+                if let Err(error) =
+                    run(source, volume, looping, target, rx, &tx, &stop, &pending)
+                {
                     if !stop.load(Ordering::Acquire) {
                         let _ = tx.send(Event::Error(format!("{error:#}")));
                     }
@@ -83,6 +91,7 @@ impl Worker {
             events,
             cancelled,
             poll_pending,
+            target_size,
         })
     }
 
@@ -114,6 +123,17 @@ fn smaller_copies(full: &image::RgbaImage) -> Vec<image::RgbaImage> {
     }
 }
 
+/// [`smaller_copies`] of a converted frame.
+fn halvings_of(image: &RenderImage) -> Vec<Arc<RenderImage>> {
+    let size = image.size(0);
+    let Some(full) = image.as_bytes(0).and_then(|bytes| {
+        image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, bytes.to_vec())
+    }) else {
+        return Vec::new();
+    };
+    smaller_copies(&full).into_iter().map(render_image).collect()
+}
+
 fn render_image(bgra: image::RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(bgra)]))
 }
@@ -130,6 +150,7 @@ fn open_video(
     start: Duration,
     volume: f32,
     looping: Arc<AtomicBool>,
+    target_size: Arc<AtomicU64>,
     out: Option<&AudioOut>,
 ) -> anyhow::Result<VideoDecoder> {
     VideoDecoder::new(
@@ -139,18 +160,21 @@ fn open_video(
             volume,
             start,
             threads: 0,
-            // Native-size uploads are the measured baseline. No renderer or texture crosses threads.
-            target_size: Arc::new(Default::default()),
+            // Scaled down to the size it's shown at: the GPU samples without mipmaps, so a large
+            // video drawn small looked jagged. Native size until the first paint says otherwise.
+            target_size,
         },
         looping,
         out,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     source: PreviewSource,
     mut volume: f32,
     looping: bool,
+    target_size: Arc<AtomicU64>,
     commands: Receiver<Command>,
     events: &Sender<Event>,
     cancelled: &AtomicBool,
@@ -198,6 +222,7 @@ fn run(
             Duration::ZERO,
             volume,
             looping.clone(),
+            target_size.clone(),
             out.as_ref(),
         )?)
     } else {
@@ -264,6 +289,7 @@ fn run(
                         to,
                         volume,
                         looping.clone(),
+                        target_size.clone(),
                         out.as_ref(),
                     )?);
                     preview = true;
@@ -290,6 +316,7 @@ fn run(
                     if let Some(error) = v.stats.error.lock().unwrap().take() {
                         anyhow::bail!(error);
                     }
+                    let paused_frame = preview;
                     let frame = if preview {
                         v.take_preview().inspect(|_| {
                             preview = false;
@@ -315,9 +342,16 @@ fn run(
                         anyhow::bail!("No video frame could be decoded");
                     }
                     if let Some(frame) = frame {
+                        // The frame a paused preview rests on may be from before the first
+                        // paint set a size, so native: it gets halvings, like a still image.
+                        let smaller = if paused_frame {
+                            halvings_of(&frame.image)
+                        } else {
+                            Vec::new()
+                        };
                         let _ = events.send(Event::Frame {
                             image: frame.image,
-                            smaller: Vec::new(),
+                            smaller,
                             position: frame.pass_pts,
                         });
                     }

@@ -5,10 +5,12 @@
 //! [`Editor::apply`], which runs them, reports failures, and emits the change.
 //!
 //! Imports also live here: [`Editor::import_paths`] and [`Editor::import_edgeware`] run the
-//! pipelines on the tokio runtime (holding off idle suspend), fold their events into the session
+//! pipelines on the shared-gpui runtime (holding off idle suspend), fold their events into the session
 //! and [`ImportProgress`], and emit what changed like any other write.
 //!
 //! Opening another pack makes a new `Editor`. Nothing from the old one can land in the new one.
+//! Saving to a new file (a draft's first save, Save As) is the one exception: the copy is the
+//! same pack, so the editor moves onto it ([`Editor::move_to`]) and the views keep their place.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -51,9 +53,6 @@ impl EventEmitter<CommitPending> for Editor {}
 pub struct SaveProgress {
     pub copied: u64,
     pub total: u64,
-    /// Held until the running import finishes: a first save or Save As moves the working copy,
-    /// which an import is still writing to.
-    pub waiting_for_import: bool,
 }
 
 pub struct Editor {
@@ -90,6 +89,24 @@ impl Editor {
             preparing_imports: 0,
             import_warnings: Vec::new(),
         }
+    }
+
+    /// Moves the editor onto `session`, a copy of its pack just saved to a new file (a draft's
+    /// first save, or Save As), and has every view re-read it. The views stay as they are --
+    /// scrolled, selected, on the same tab -- which making a new editor didn't allow. The save
+    /// blocked edits, and pointed the running imports at the new file (`Imports::hold`), so
+    /// they keep going, and their progress with them.
+    pub fn move_to(&mut self, session: Session, cx: &mut Context<Self>) {
+        self.session = session;
+        self.saving = None;
+        self.committing = false;
+        self.save_failed = None;
+        self.error = None;
+        cx.emit(EditorEvent::Changed(Changes {
+            scopes: pack_editor_core::changes::Scopes::all(),
+            media: Default::default(),
+        }));
+        cx.notify();
     }
 
     pub fn session(&self) -> &Session {
@@ -302,7 +319,7 @@ impl Editor {
     }
 }
 
-/// Runs an import pipeline on the tokio runtime with idle suspend held off.
+/// Runs an import pipeline on the shared-gpui runtime with idle suspend held off.
 fn spawn_awake(reason: &'static str, run: impl Future<Output = ()> + Send + 'static) {
     runtime::spawn(async move {
         let _awake = keep_awake::acquire(reason).await;

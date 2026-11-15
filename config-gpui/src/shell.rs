@@ -24,6 +24,8 @@ pub struct Shell {
     diagnostics: Option<Entity<DiagnosticsPage>>,
     pack_mode: Option<Entity<PackModePage>>,
     scheduling: Option<Entity<SchedulingPage>>,
+    /// The root's handle: where focus goes when a press leaves a text field.
+    focus: gpui_kit::FocusHandle,
 }
 
 impl Shell {
@@ -39,6 +41,7 @@ impl Shell {
             diagnostics: None,
             pack_mode: None,
             scheduling: None,
+            focus: cx.focus_handle(),
         }
     }
 
@@ -452,7 +455,9 @@ impl Render for Shell {
             None
         };
         let store = self.store.read(cx);
-        div()
+        let root = div().track_focus(&self.focus);
+        let root = ui::select_all_on_double_click(root);
+        ui::leave_field_on_outside_press(root, self.focus.clone())
             .relative()
             .size_full()
             .flex()

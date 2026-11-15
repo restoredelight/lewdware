@@ -72,6 +72,8 @@ pub(crate) struct Inspector {
     dragged_volume: Option<f32>,
     /// The timeline's "Appears in" strip, made on first use and repointed as the selection moves.
     membership: Option<Entity<StageMembership>>,
+    /// The file name was just copied: its button shows a check until this task clears it.
+    name_copied: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -209,6 +211,7 @@ impl Inspector {
             volume_slider,
             dragged_volume: None,
             membership: None,
+            name_copied: None,
             _subscriptions: subscriptions,
         };
         this.track_fields(window, cx);
@@ -519,6 +522,21 @@ impl Inspector {
             .children(trailing)
     }
 
+    /// Copies the file name, and shows that it did: the button turns into a check for a moment.
+    fn copy_name(&mut self, name: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(name));
+        self.name_copied = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.name_copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn icon_button(
         id: impl Into<gpui_kit::ElementId>,
         icon: gpui_kit::assets::IconName,
@@ -568,10 +586,10 @@ impl Inspector {
         } else {
             suggestions
                 .iter()
+                // Every one the selection doesn't all carry yet: the list scrolls.
                 .filter(|name| {
                     name.to_lowercase().contains(&typed) && !summary.common.contains(*name)
                 })
-                .take(6)
                 .cloned()
                 .collect()
         };
@@ -675,33 +693,38 @@ impl Inspector {
         let suggestion_list = (!matches.is_empty()).then(|| {
             let entity = entity.clone();
             let input = input.clone();
-            ui::popover_surface()
-                .min_w(px(200.))
-                .max_w(px(300.))
-                .flex()
-                .flex_col()
-                .p_1()
-                .children(matches.into_iter().enumerate().map(move |(index, name)| {
-                    let entity = entity.clone();
-                    let input = input.clone();
-                    div()
-                        .id((SharedString::from(format!("{kind_id}-suggestion")), index))
-                        .px_2()
-                        .py(px(5.))
-                        .rounded(theme::RADIUS_SM)
-                        .text_size(px(12.))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(c(theme::SURFACE_HIGHLIGHT)))
-                        .child(name.clone())
-                        // On press, and keeping focus in the field: the list goes when the field
-                        // loses focus, which a click would otherwise do before it landed.
-                        .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            input.update(cx, |input, cx| input.set_value("", window, cx));
-                            entity.update(cx, |this, cx| this.edit_label(kind, &name, true, cx));
-                        })
-                }))
+            let rows = matches.into_iter().enumerate().map(move |(index, name)| {
+                let entity = entity.clone();
+                let input = input.clone();
+                div()
+                    .id((SharedString::from(format!("{kind_id}-suggestion")), index))
+                    .px_2()
+                    .py(px(5.))
+                    .rounded(theme::RADIUS_SM)
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(c(theme::SURFACE_HIGHLIGHT)))
+                    .child(name.clone())
+                    // On press, and keeping focus in the field: the list goes when the field
+                    // loses focus, which a click would otherwise do before it landed.
+                    .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
+                        entity.update(cx, |this, cx| this.edit_label(kind, &name, true, cx));
+                    })
+            });
+            // Scrolled by an inner box, framed by an outer one (as `ui::Select`'s menu is).
+            ui::popover_surface().child(
+                div()
+                    .id(SharedString::from(format!("{kind_id}-suggestions")))
+                    .min_w(px(200.))
+                    .max_w(px(300.))
+                    .max_h(px(240.))
+                    .p_1()
+                    .overflow_y_scrollbar()
+                    .children(rows),
+            )
         });
 
         Self::section(title)
@@ -1059,6 +1082,8 @@ impl Render for Inspector {
 
         if single {
             let copy_name = primary.file_name.clone();
+            let copied = self.name_copied.is_some();
+            let inspector = cx.entity();
             let source = primary.source_url.clone();
             body = body.child(
                 Self::section("Media")
@@ -1067,16 +1092,30 @@ impl Render for Inspector {
                         self.field(
                             &self.name,
                             Some(
-                                Self::icon_button(
-                                    "copy-name",
-                                    gpui_kit::assets::IconName::Copy,
-                                    move |_, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            copy_name.clone(),
-                                        ))
-                                    },
-                                )
-                                .into_any_element(),
+                                div()
+                                    .id("copy-name-tip")
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(if copied {
+                                            "Copied"
+                                        } else {
+                                            "Copy file name"
+                                        })
+                                        .build(window, cx)
+                                    })
+                                    .child(Self::icon_button(
+                                        "copy-name",
+                                        if copied {
+                                            gpui_kit::assets::IconName::Check
+                                        } else {
+                                            gpui_kit::assets::IconName::Copy
+                                        },
+                                        move |_, cx| {
+                                            let name = copy_name.clone();
+                                            inspector
+                                                .update(cx, |this, cx| this.copy_name(name, cx))
+                                        },
+                                    ))
+                                    .into_any_element(),
                             ),
                             window,
                             cx,

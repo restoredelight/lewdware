@@ -156,6 +156,17 @@ impl Session {
 /// number an author sees is the one a collaborator sees for the same pack.
 pub const REFERENCE_SCREEN: (f64, f64) = (1920.0, 1080.0);
 
+/// Screens the editor can preview a popup on, in logical pixels, so an author can see how its
+/// size changes from one to the next: a small laptop, the reference, 1440p, a 16:10 laptop and an
+/// ultrawide. Preview only; nothing about a pack depends on which is picked.
+pub const PREVIEW_SCREENS: [(f64, f64); 5] = [
+    (1366.0, 768.0),
+    REFERENCE_SCREEN,
+    (2560.0, 1440.0),
+    (1440.0, 900.0),
+    (3440.0, 1440.0),
+];
+
 /// See `MIN_POPUP_CAP_WIDTH` in the engine.
 const MIN_CAP: (f64, f64) = (300.0, 200.0);
 
@@ -268,6 +279,14 @@ pub fn region_point(region: Option<SpawnRegion>) -> Option<(usize, usize)> {
     Some((index(region.y)?, index(region.x)?))
 }
 
+/// Whether a region is a point (anywhere, not just one of [`POINTS`]): the popup centres on it.
+pub fn is_point(region: Option<SpawnRegion>) -> bool {
+    region.is_some_and(|region| {
+        let region = region.sanitized();
+        region.width == 0.0 && region.height == 0.0
+    })
+}
+
 pub fn is_full(region: Option<SpawnRegion>) -> bool {
     region.is_none_or(|region| region.is_full())
 }
@@ -286,6 +305,9 @@ pub fn describe_region(region: Option<SpawnRegion>) -> String {
         return label.to_lowercase();
     }
     let percent = |value: f64| (value * 100.0).round();
+    if is_point(Some(region)) {
+        return format!("pinned at {}%, {}%", percent(region.x), percent(region.y));
+    }
     format!(
         "{}% x {}% area at {}%, {}%",
         percent(region.width),
@@ -355,6 +377,13 @@ mod tests {
             describe_region(Some(region(0.1, 0.2, 0.3, 0.4))),
             "30% x 40% area at 10%, 20%"
         );
+        // A point off the nine pins is still a pin.
+        assert_eq!(
+            describe_region(Some(region(0.3, 0.4, 0.0, 0.0))),
+            "pinned at 30%, 40%"
+        );
+        assert!(is_point(Some(region(0.3, 0.4, 0.0, 0.0))));
+        assert!(!is_point(None));
     }
 
     #[test]
