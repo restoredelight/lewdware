@@ -86,12 +86,13 @@ impl Edit for Arc<MediaPack> {
         new_to_pack: bool,
     ) -> Result<Option<u64>> {
         let applied = self.session().write_for_tests(|connection| {
-            history::record_with_media_refs(connection, slot_label(&slot), 0, |tx| {
-                let deleted = fill_media_slot_tx(tx, &slot, media, new_to_pack)?;
-                let refs = [Some(media), deleted].into_iter().flatten().collect();
-                Ok((deleted, refs))
-            })
-            .map(|(deleted, _)| deleted)
+            connection
+                .write_with_media_refs(slot_label(&slot), 0, |tx| {
+                    let deleted = fill_media_slot_tx(connection, tx, &slot, media, new_to_pack)?;
+                    let refs = [Some(media), deleted].into_iter().flatten().collect();
+                    Ok((deleted, refs))
+                })
+                .map(|(deleted, _)| deleted)
         })?;
         Ok(applied.value)
     }

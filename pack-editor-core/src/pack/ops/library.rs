@@ -14,7 +14,7 @@ use shared::behaviour::editor as behaviour_editor;
 /// Removes files from the pack: one undo entry that also empties any slot pointing at them, so
 /// undo brings back the file and the reference together. The bytes stay until history lets go of
 /// them, so this is quick even for a large selection.
-pub fn remove_files(connection: &Connection, ids: &[u64]) -> Result<()> {
+pub fn remove_files(store: &impl Store, ids: &[u64]) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -23,7 +23,7 @@ pub fn remove_files(connection: &Connection, ids: &[u64]) -> Result<()> {
     } else {
         format!("Remove {} media items", ids.len())
     };
-    history::record_media_visibility(connection, &label, ids, true, |tx| {
+    store.remove_media(&label, ids, |tx| {
         behaviour_editor::clear_media_slots(tx, ids)?;
         Ok(())
     })
@@ -31,12 +31,12 @@ pub fn remove_files(connection: &Connection, ids: &[u64]) -> Result<()> {
 
 /// Renames one file. A name another file already has is refused with a message rather than
 /// adjusted: the author typed it, and a silently different name would be a surprise.
-pub fn set_file_name(connection: &Connection, id: u64, name: &str) -> Result<()> {
+pub fn set_file_name(store: &impl Store, id: u64, name: &str) -> Result<()> {
     let name = name.trim();
     if name.is_empty() {
         bail!("A file name can't be empty");
     }
-    let result = history::record(connection, "Rename media item", 0, &[id], |tx| {
+    let result = store.write("Rename media item", 0, &[id], |tx| {
         tx.execute(
             "UPDATE media SET file_name = ? WHERE id = ?",
             params![name, id],
@@ -52,7 +52,7 @@ pub fn set_file_name(connection: &Connection, id: u64, name: &str) -> Result<()>
 }
 
 /// Moves audio between the mutually exclusive background (unmarked) and popup roles.
-pub fn set_popup_audio(connection: &Connection, ids: &[u64], popup: bool) -> Result<()> {
+pub fn set_popup_audio(store: &impl Store, ids: &[u64], popup: bool) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -61,11 +61,11 @@ pub fn set_popup_audio(connection: &Connection, ids: &[u64], popup: bool) -> Res
     } else {
         "Move audio to Background"
     };
-    history::record(connection, label, 0, ids, |tx| {
+    store.write(label, 0, ids, |tx| {
         for id in ids {
             let file_type: Option<String> = tx
                 .query_row(
-                    "SELECT file_type FROM media WHERE id = ? AND deleted = 0",
+                    "SELECT file_type FROM live_media WHERE id = ?",
                     params![id],
                     |row| row.get(0),
                 )
@@ -100,7 +100,7 @@ pub fn tag_rows(connection: &Connection) -> Result<Vec<TagRow>> {
                 (SELECT COUNT(*) FROM behaviour_stage_tag t WHERE t.tag_id = tags.id)
          FROM tags
          LEFT JOIN media_tags ON media_tags.tag_id = tags.id
-         LEFT JOIN media ON media.id = media_tags.media_id AND media.deleted = FALSE
+         LEFT JOIN live_media media ON media.id = media_tags.media_id
          GROUP BY tags.id ORDER BY tags.name COLLATE NOCASE",
     )?;
     let rows = statement.query_map([], |row| {
@@ -123,7 +123,7 @@ pub fn artist_rows(connection: &Connection) -> Result<Vec<ArtistSummary>> {
     let mut statement = connection.prepare_cached(
         "SELECT artists.name, COUNT(media.id) FROM artists
          LEFT JOIN media_artists ON media_artists.artist_id = artists.id
-         LEFT JOIN media ON media.id = media_artists.media_id AND media.deleted = FALSE
+         LEFT JOIN live_media media ON media.id = media_artists.media_id
          GROUP BY artists.id ORDER BY artists.name COLLATE NOCASE",
     )?;
     let rows = statement.query_map([], |row| {

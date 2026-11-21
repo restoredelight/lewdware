@@ -22,7 +22,11 @@ const MIGRATION_1: &str = concat!(
 );
 
 /// The working copy's migrations, in order. `PRAGMA user_version` counts those applied.
-const MIGRATIONS: &[&str] = &[MIGRATION_1, include_str!("migrations/0002_pack_name.sql")];
+const MIGRATIONS: &[&str] = &[
+    MIGRATION_1,
+    include_str!("migrations/0002_pack_name.sql"),
+    include_str!("migrations/0003_live_media.sql"),
+];
 
 /// `pack_metadata`'s columns, named rather than `*`: a column added by a migration goes at the
 /// end, so a fresh database and a migrated one don't agree on the order.

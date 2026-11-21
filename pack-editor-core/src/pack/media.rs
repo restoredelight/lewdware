@@ -489,7 +489,7 @@ impl MediaPack {
             .db_execute(move |conn| {
                 Ok(conn
                     .query_row(
-                        "SELECT id FROM media WHERE hash = ? AND deleted = FALSE",
+                        "SELECT id FROM live_media WHERE hash = ?",
                         params![hash_bytes],
                         |row| row.get(0),
                     )
@@ -513,7 +513,7 @@ impl MediaPack {
         self.db_execute(move |conn| {
             Ok(conn
                 .query_row(
-                    "SELECT 1 FROM media WHERE hash = ? AND deleted = FALSE",
+                    "SELECT 1 FROM live_media WHERE hash = ?",
                     params![hash_bytes],
                     |_| Ok(1),
                 )
@@ -536,7 +536,8 @@ impl MediaPack {
         let result = self
             .db_execute(move |conn| {
                 history::record_into_pending(&conn, history_id, |tx| {
-                    let deleted = fill_media_slot_tx(tx, &slot, media_id, new_to_pack)?;
+                    let deleted =
+                        fill_media_slot_tx(&History(&conn), tx, &slot, media_id, new_to_pack)?;
                     // The soft delete itself rides in the entry's changeset, but the collector only
                     // spares media some entry names -- and this one is displaced, not imported, so
                     // `add_imported_media` never sees it.
@@ -563,6 +564,7 @@ impl MediaPack {
 ///
 /// Call with the *updated* behaviour, so "still referenced" means after the change, not before.
 pub(super) fn delete_unreferenced_scenery(
+    store: &impl Store,
     tx: &rusqlite::Transaction<'_>,
     media: u64,
 ) -> Result<Option<u64>> {
@@ -574,21 +576,21 @@ pub(super) fn delete_unreferenced_scenery(
     }
     let scenery: Option<u64> = tx
         .query_row(
-            "SELECT media.id FROM media
+            "SELECT media.id FROM live_media media
              JOIN media_tags ON media_tags.media_id = media.id
              JOIN tags ON tags.id = media_tags.tag_id
-             WHERE media.id = ? AND media.deleted = 0 AND tags.name IN (?, ?)",
+             WHERE media.id = ? AND tags.name IN (?, ?)",
             params![media, tags::NON_POPUP_TAG, tags::EXPLICIT_ONLY_TAG],
             |row| row.get(0),
         )
         .optional()?;
     if let Some(id) = scenery {
-        tx.execute("UPDATE media SET deleted = 1 WHERE id = ?", params![id])?;
+        store.delete_media(tx, &[id])?;
     }
     Ok(scenery)
 }
 
-/// Every visible (not soft-deleted) file with its tags and artists, or only those among `ids`.
+/// Every live file (see `live_media`) with its tags and artists, or only those among `ids`.
 /// `ids` that are deleted or don't exist are left out rather than reported.
 pub fn read_files(conn: &rusqlite::Connection, ids: Option<&[u64]>) -> Result<Vec<MediaFile>> {
     // Two forms of each query rather than `?1 IS NULL OR id IN ...`: the OR stops SQLite using
@@ -601,8 +603,8 @@ pub fn read_files(conn: &rusqlite::Connection, ids: Option<&[u64]>) -> Result<Ve
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.file_type, m.file_name, m.width, m.height, m.transparent,
                 m.duration, m.audio, m.hash, m.length, m.source_url
-         FROM media m
-         WHERE m.deleted = FALSE AND {}",
+         FROM live_media m
+         WHERE {}",
         filter("m.id")
     ))?;
     let mut files: Vec<MediaFile> = {

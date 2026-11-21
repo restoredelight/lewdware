@@ -12,10 +12,10 @@ use shared::behaviour::editor as behaviour_editor;
 use shared::behaviour::{Caption, ContentGroup, MediaSlot, Notification, Prompt, WebLink};
 use shared::tags;
 
-use crate::history;
 use crate::pack::behaviour::{fill_media_slot_tx, slot_label};
 use crate::pack::media::delete_unreferenced_scenery;
 use crate::pack::reject_managed_tag;
+use crate::pack::Store;
 
 /// The four pools of short content entries, which are edited the same way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -133,11 +133,11 @@ pub fn automatic_prompt_timeout(text: &str) -> u32 {
 }
 
 fn record<T>(
-    connection: &Connection,
+    store: &impl Store,
     label: &str,
     operation: impl FnOnce(&Transaction<'_>) -> Result<T>,
 ) -> Result<T> {
-    history::record(connection, label, 0, &[], operation)
+    store.write(label, 0, &[], operation)
 }
 
 /// Blank is the absence of a value, not an empty string: a notification without a title, a group
@@ -149,107 +149,91 @@ fn optional_text(value: Option<&str>) -> Option<&str> {
 // ── Entries ─────────────────────────────────────────────────────────────────────────────────
 
 /// Adds an empty entry at the end of its pool and returns its id.
-pub fn add_entry(connection: &Connection, kind: EntryKind) -> Result<i64> {
-    record(
-        connection,
-        &format!("Add {}", kind.noun()),
-        |tx| match kind {
-            EntryKind::Caption => behaviour_editor::add_caption(
-                tx,
-                Caption {
-                    id: 0,
-                    text: String::new(),
-                    tags: Vec::new(),
-                },
-            ),
-            EntryKind::Prompt => behaviour_editor::add_prompt(
-                tx,
-                Prompt {
-                    id: 0,
-                    text: String::new(),
-                    tags: Vec::new(),
-                    timeout_seconds: None,
-                },
-            ),
-            EntryKind::Notification => behaviour_editor::add_notification(
-                tx,
-                Notification {
-                    id: 0,
-                    text: String::new(),
-                    tags: Vec::new(),
-                    summary: None,
-                },
-            ),
-            EntryKind::WebLink => behaviour_editor::add_web_link(
-                tx,
-                WebLink {
-                    id: 0,
-                    url: String::new(),
-                    tags: Vec::new(),
-                },
-            ),
-        },
-    )
+pub fn add_entry(store: &impl Store, kind: EntryKind) -> Result<i64> {
+    record(store, &format!("Add {}", kind.noun()), |tx| match kind {
+        EntryKind::Caption => behaviour_editor::add_caption(
+            tx,
+            Caption {
+                id: 0,
+                text: String::new(),
+                tags: Vec::new(),
+            },
+        ),
+        EntryKind::Prompt => behaviour_editor::add_prompt(
+            tx,
+            Prompt {
+                id: 0,
+                text: String::new(),
+                tags: Vec::new(),
+                timeout_seconds: None,
+            },
+        ),
+        EntryKind::Notification => behaviour_editor::add_notification(
+            tx,
+            Notification {
+                id: 0,
+                text: String::new(),
+                tags: Vec::new(),
+                summary: None,
+            },
+        ),
+        EntryKind::WebLink => behaviour_editor::add_web_link(
+            tx,
+            WebLink {
+                id: 0,
+                url: String::new(),
+                tags: Vec::new(),
+            },
+        ),
+    })
 }
 
-pub fn remove_entry(connection: &Connection, kind: EntryKind, id: i64) -> Result<()> {
-    record(
-        connection,
-        &format!("Remove {}", kind.noun()),
-        |tx| match kind {
-            EntryKind::Caption => behaviour_editor::remove_caption(tx, id),
-            EntryKind::Prompt => behaviour_editor::remove_prompt(tx, id),
-            EntryKind::Notification => behaviour_editor::remove_notification(tx, id),
-            EntryKind::WebLink => behaviour_editor::remove_web_link(tx, id),
-        },
-    )
+pub fn remove_entry(store: &impl Store, kind: EntryKind, id: i64) -> Result<()> {
+    record(store, &format!("Remove {}", kind.noun()), |tx| match kind {
+        EntryKind::Caption => behaviour_editor::remove_caption(tx, id),
+        EntryKind::Prompt => behaviour_editor::remove_prompt(tx, id),
+        EntryKind::Notification => behaviour_editor::remove_notification(tx, id),
+        EntryKind::WebLink => behaviour_editor::remove_web_link(tx, id),
+    })
 }
 
 /// A caption's, prompt's or notification's text (a notification's body), or a web link's URL.
-pub fn set_entry_text(connection: &Connection, kind: EntryKind, id: i64, text: &str) -> Result<()> {
-    record(
-        connection,
-        &format!("Edit {}", kind.noun()),
-        |tx| match kind {
-            EntryKind::Caption => behaviour_editor::set_caption_text(tx, id, text),
-            EntryKind::Prompt => behaviour_editor::set_prompt_text(tx, id, text),
-            EntryKind::Notification => behaviour_editor::set_notification_body(tx, id, text),
-            EntryKind::WebLink => behaviour_editor::set_web_link_url(tx, id, text),
-        },
-    )
+pub fn set_entry_text(store: &impl Store, kind: EntryKind, id: i64, text: &str) -> Result<()> {
+    record(store, &format!("Edit {}", kind.noun()), |tx| match kind {
+        EntryKind::Caption => behaviour_editor::set_caption_text(tx, id, text),
+        EntryKind::Prompt => behaviour_editor::set_prompt_text(tx, id, text),
+        EntryKind::Notification => behaviour_editor::set_notification_body(tx, id, text),
+        EntryKind::WebLink => behaviour_editor::set_web_link_url(tx, id, text),
+    })
 }
 
 /// A notification's title. Blank clears it, and the notification is shown body-only.
-pub fn set_notification_summary(
-    connection: &Connection,
-    id: i64,
-    summary: Option<&str>,
-) -> Result<()> {
-    record(connection, "Edit notification title", |tx| {
+pub fn set_notification_summary(store: &impl Store, id: i64, summary: Option<&str>) -> Result<()> {
+    record(store, "Edit notification title", |tx| {
         behaviour_editor::set_notification_summary(tx, id, optional_text(summary))
     })
 }
 
 /// A prompt's time limit in seconds; `None` leaves it to the mode (see
 /// [`automatic_prompt_timeout`]).
-pub fn set_prompt_timeout(connection: &Connection, id: i64, seconds: Option<f64>) -> Result<()> {
+pub fn set_prompt_timeout(store: &impl Store, id: i64, seconds: Option<f64>) -> Result<()> {
     if let Some(seconds) = seconds {
         if !seconds.is_finite() || seconds <= 0. {
             bail!("A time limit has to be a positive number of seconds");
         }
     }
-    record(connection, "Edit prompt time limit", |tx| {
+    record(store, "Edit prompt time limit", |tx| {
         behaviour_editor::set_prompt_timeout(tx, id, seconds)
     })
 }
 
-pub fn add_entry_tag(connection: &Connection, kind: EntryKind, id: i64, tag: &str) -> Result<()> {
+pub fn add_entry_tag(store: &impl Store, kind: EntryKind, id: i64, tag: &str) -> Result<()> {
     let tag = tag.trim();
     if tag.is_empty() {
         return Ok(());
     }
     reject_managed_tag(tag)?;
-    record(connection, "Add tag", |tx| match kind {
+    record(store, "Add tag", |tx| match kind {
         EntryKind::Caption => behaviour_editor::add_caption_tag(tx, id, tag),
         EntryKind::Prompt => behaviour_editor::add_prompt_tag(tx, id, tag),
         EntryKind::Notification => behaviour_editor::add_notification_tag(tx, id, tag),
@@ -257,13 +241,8 @@ pub fn add_entry_tag(connection: &Connection, kind: EntryKind, id: i64, tag: &st
     })
 }
 
-pub fn remove_entry_tag(
-    connection: &Connection,
-    kind: EntryKind,
-    id: i64,
-    tag: &str,
-) -> Result<()> {
-    record(connection, "Remove tag", |tx| match kind {
+pub fn remove_entry_tag(store: &impl Store, kind: EntryKind, id: i64, tag: &str) -> Result<()> {
+    record(store, "Remove tag", |tx| match kind {
         EntryKind::Caption => behaviour_editor::remove_caption_tag(tx, id, tag),
         EntryKind::Prompt => behaviour_editor::remove_prompt_tag(tx, id, tag),
         EntryKind::Notification => behaviour_editor::remove_notification_tag(tx, id, tag),
@@ -332,14 +311,14 @@ fn insert_group(
 }
 
 /// Adds an unnamed, enabled group at the end and returns its key.
-pub fn add_content_group(connection: &Connection) -> Result<String> {
-    record(connection, "Add content group", |tx| {
+pub fn add_content_group(store: &impl Store) -> Result<String> {
+    record(store, "Add content group", |tx| {
         insert_group(tx, "group", NEW_GROUP_LABEL.to_string(), Vec::new())
     })
 }
 
 /// The shortcut: an existing tag becomes a group people can switch off, named after it.
-pub fn add_content_group_from_tag(connection: &Connection, tag: &str) -> Result<String> {
+pub fn add_content_group_from_tag(store: &impl Store, tag: &str) -> Result<String> {
     let tag = tag.trim();
     if tag.is_empty() {
         bail!("Pick a tag to make toggleable");
@@ -350,61 +329,61 @@ pub fn add_content_group_from_tag(connection: &Connection, tag: &str) -> Result<
         let upper: String = first.to_uppercase().collect();
         label.replace_range(..first.len_utf8(), &upper);
     }
-    record(connection, "Add content group", |tx| {
+    record(store, "Add content group", |tx| {
         insert_group(tx, tag, label, vec![tag.to_string()])
     })
 }
 
-pub fn remove_content_group(connection: &Connection, key: &str) -> Result<()> {
-    record(connection, "Remove content group", |tx| {
+pub fn remove_content_group(store: &impl Store, key: &str) -> Result<()> {
+    record(store, "Remove content group", |tx| {
         behaviour_editor::remove_content_group(tx, key)
     })
 }
 
-pub fn set_content_group_label(connection: &Connection, key: &str, label: &str) -> Result<()> {
+pub fn set_content_group_label(store: &impl Store, key: &str, label: &str) -> Result<()> {
     let label = label.trim();
     if label.is_empty() {
         bail!("A content group needs a name");
     }
-    record(connection, "Edit group name", |tx| {
+    record(store, "Edit group name", |tx| {
         behaviour_editor::set_content_group_label(tx, key, label)
     })
 }
 
 /// Blank clears the description.
 pub fn set_content_group_description(
-    connection: &Connection,
+    store: &impl Store,
     key: &str,
     description: Option<&str>,
 ) -> Result<()> {
-    record(connection, "Edit group description", |tx| {
+    record(store, "Edit group description", |tx| {
         behaviour_editor::set_content_group_description(tx, key, optional_text(description))
     })
 }
 
 pub fn set_content_group_enabled_by_default(
-    connection: &Connection,
+    store: &impl Store,
     key: &str,
     enabled: bool,
 ) -> Result<()> {
-    record(connection, "Change group default", |tx| {
+    record(store, "Change group default", |tx| {
         behaviour_editor::set_content_group_enabled_by_default(tx, key, enabled)
     })
 }
 
-pub fn add_content_group_tag(connection: &Connection, key: &str, tag: &str) -> Result<()> {
+pub fn add_content_group_tag(store: &impl Store, key: &str, tag: &str) -> Result<()> {
     let tag = tag.trim();
     if tag.is_empty() {
         return Ok(());
     }
     reject_managed_tag(tag)?;
-    record(connection, "Add tag", |tx| {
+    record(store, "Add tag", |tx| {
         behaviour_editor::add_content_group_tag(tx, key, tag)
     })
 }
 
-pub fn remove_content_group_tag(connection: &Connection, key: &str, tag: &str) -> Result<()> {
-    record(connection, "Remove tag", |tx| {
+pub fn remove_content_group_tag(store: &impl Store, key: &str, tag: &str) -> Result<()> {
+    record(store, "Remove tag", |tx| {
         behaviour_editor::remove_content_group_tag(tx, key, tag)
     })
 }
@@ -422,13 +401,9 @@ fn clear_label(slot: &MediaSlot) -> &'static str {
 /// Points `slot` at a file the pack already has. Unlike filling it from an import, this never changes the file's role:
 /// choosing an existing popup for the wallpaper must not take it out of popups. The file the slot
 /// held before leaves the pack if it was only ever that slot's scenery; its id is returned.
-pub fn set_media_slot(
-    connection: &Connection,
-    slot: &MediaSlot,
-    media_id: u64,
-) -> Result<Option<u64>> {
-    let (deleted, _) = history::record_with_media_refs(connection, slot_label(slot), 0, |tx| {
-        let deleted = fill_media_slot_tx(tx, slot, media_id, false)?;
+pub fn set_media_slot(store: &impl Store, slot: &MediaSlot, media_id: u64) -> Result<Option<u64>> {
+    let (deleted, _) = store.write_with_media_refs(slot_label(slot), 0, |tx| {
+        let deleted = fill_media_slot_tx(store, tx, slot, media_id, false)?;
         // The displaced file's bytes have to outlive the entry that dropped it, or undo would
         // restore a slot pointing at media the collector has taken away.
         let refs = [Some(media_id), deleted].into_iter().flatten().collect();
@@ -439,15 +414,15 @@ pub fn set_media_slot(
 
 /// Empties `slot`, deleting the file it held if that file was only ever scenery and nothing else
 /// points at it. Returns the deleted file's id.
-pub fn clear_media_slot(connection: &Connection, slot: &MediaSlot) -> Result<Option<u64>> {
-    let (deleted, _) = history::record_with_media_refs(connection, clear_label(slot), 0, |tx| {
+pub fn clear_media_slot(store: &impl Store, slot: &MediaSlot) -> Result<Option<u64>> {
+    let (deleted, _) = store.write_with_media_refs(clear_label(slot), 0, |tx| {
         let Some(media) = behaviour_editor::slot_value(tx, slot)? else {
             return Ok((None, Vec::new()));
         };
         behaviour_editor::set_media_slot(tx, slot, None)?;
         // After the slot is emptied, so "still referenced" means what it means once the slot has
         // let go of it.
-        let deleted = delete_unreferenced_scenery(tx, media)?;
+        let deleted = delete_unreferenced_scenery(store, tx, media)?;
         Ok((deleted, deleted.into_iter().collect()))
     })?;
     Ok(deleted)

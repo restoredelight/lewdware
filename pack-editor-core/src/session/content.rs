@@ -61,7 +61,7 @@ impl Session {
 
     /// Adds an unnamed group at the end; the value is its key.
     pub fn add_content_group(&mut self) -> Result<Applied<String>> {
-        self.write(WriteKind::Edit, content_ops::add_content_group)
+        self.write(WriteKind::Edit, |c| content_ops::add_content_group(c))
     }
 
     /// Makes `tag` a group of its own; the value is the new group's key.

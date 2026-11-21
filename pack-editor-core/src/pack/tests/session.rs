@@ -191,7 +191,7 @@ fn hiding_and_restoring_a_file_reports_removed_and_added() {
         let (_dir, mut session, ids) = session_with_files(2).await;
         let id = ids[0];
         let hide = |hidden: bool| {
-            move |c: &rusqlite::Connection| {
+            move |c: &crate::pack::History<'_>| {
                 history::record(c, "Hide", 0, &[id], |tx| {
                     tx.execute(
                         "UPDATE media SET deleted = ? WHERE id = ?",

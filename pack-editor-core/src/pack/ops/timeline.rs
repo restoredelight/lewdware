@@ -22,21 +22,21 @@ use crate::pack::behaviour::{fill_media_slot_tx, slot_label};
 use crate::pack::media::delete_unreferenced_scenery;
 use crate::pack::{BehaviourAction, BehaviourOutcome, Prepared};
 
-/// Runs one behaviour action on `connection`: one transaction, one undo entry.
+/// Runs one behaviour action through `store`: one transaction, recorded by the store.
 fn run<P: Send + 'static>(
-    connection: &Connection,
+    store: &impl Store,
     action: BehaviourAction<P>,
 ) -> Result<BehaviourOutcome> {
-    Ok(crate::pack::behaviour_edit_on(connection, action)?.0)
+    Ok(crate::pack::behaviour_edit_on(store, action)?.0)
 }
 
 /// A field setter: one write, no tags, nothing retired.
 fn set(
-    connection: &Connection,
+    store: &impl Store,
     label: &str,
     edit: impl FnOnce(&Transaction<'_>) -> Result<()> + Send + 'static,
 ) -> Result<()> {
-    run(connection, BehaviourAction::new(label, edit)).map(drop)
+    run(store, BehaviourAction::new(label, edit)).map(drop)
 }
 
 // ── The timeline ────────────────────────────────────────────────────────────────────────────
@@ -62,13 +62,13 @@ pub fn next_stage_name(connection: &Connection) -> Result<String> {
 /// Switching on a timeline with no stages also gives it its first, in the same entry: an empty
 /// timeline is a state the mode can't play. Nothing is retired switching off: dropping every stage
 /// is on purpose, and retiring their wallpapers would lose them for good.
-pub fn set_timeline_enabled(connection: &Connection, enabled: bool) -> Result<()> {
+pub fn set_timeline_enabled(store: &impl Store, enabled: bool) -> Result<()> {
     let label = if enabled {
         "Enable timeline"
     } else {
         "Disable timeline"
     };
-    set(connection, label, move |tx| {
+    set(store, label, move |tx| {
         editor::set_timeline_enabled(tx, enabled)?;
         if enabled && editor::stages(tx)?.is_empty() {
             editor::add_stage(tx, None, None, "Stage 1")?;
@@ -79,12 +79,12 @@ pub fn set_timeline_enabled(connection: &Connection, enabled: bool) -> Result<()
 
 /// The mode-name override. Blank (after trimming) clears it, and the mode keeps its own name
 /// ("Sequence").
-pub fn set_timeline_label(connection: &Connection, label: Option<&str>) -> Result<()> {
+pub fn set_timeline_label(store: &impl Store, label: Option<&str>) -> Result<()> {
     let label = label
         .map(str::trim)
         .filter(|label| !label.is_empty())
         .map(str::to_string);
-    set(connection, "Edit mode name", move |tx| {
+    set(store, "Edit mode name", move |tx| {
         editor::set_timeline_label(tx, label.as_deref())
     })
 }
@@ -106,12 +106,12 @@ pub fn author_tags(connection: &Connection) -> Result<Vec<String>> {
 /// Adds a stage after `after` (at the end for `None`), copying `source`'s settings if given, and
 /// returns its id. Named with [`next_stage_name`] when `name` is `None`.
 pub fn add_stage(
-    connection: &Connection,
+    store: &impl Store,
     after: Option<&str>,
     source: Option<&str>,
     name: Option<&str>,
 ) -> Result<String> {
-    history::record(connection, "Add stage", 0, &[], |tx| {
+    store.write("Add stage", 0, &[], |tx| {
         let name = match name {
             Some(name) => name.to_string(),
             None => next_stage_name(tx)?,
@@ -121,16 +121,16 @@ pub fn add_stage(
 }
 
 /// Copies a stage in beside itself, returning the copy's id.
-pub fn duplicate_stage(connection: &Connection, id: &str) -> Result<String> {
-    history::record(connection, "Duplicate stage", 0, &[], |tx| {
+pub fn duplicate_stage(store: &impl Store, id: &str) -> Result<String> {
+    store.write("Duplicate stage", 0, &[], |tx| {
         editor::duplicate_stage(tx, id)
     })
 }
 
 /// Moves a stage to index `to`, clamped to the timeline.
-pub fn move_stage(connection: &Connection, id: &str, to: usize) -> Result<()> {
+pub fn move_stage(store: &impl Store, id: &str, to: usize) -> Result<()> {
     let id = id.to_string();
-    set(connection, "Move stage", move |tx| {
+    set(store, "Move stage", move |tx| {
         editor::move_stage(tx, &id, to)
     })
 }
@@ -150,9 +150,9 @@ pub fn remove_stage_action(id: String, label: String) -> BehaviourAction<()> {
     )
 }
 
-pub fn remove_stage(connection: &Connection, id: &str) -> Result<()> {
+pub fn remove_stage(store: &impl Store, id: &str) -> Result<()> {
     run(
-        connection,
+        store,
         remove_stage_action(id.to_string(), "Remove stage".to_string()),
     )
     .map(drop)
@@ -161,27 +161,27 @@ pub fn remove_stage(connection: &Connection, id: &str) -> Result<()> {
 // ── One stage's own fields ──────────────────────────────────────────────────────────────────
 
 /// Renames a stage. A blank name is refused rather than stored.
-pub fn set_stage_label(connection: &Connection, id: &str, value: &str) -> Result<()> {
+pub fn set_stage_label(store: &impl Store, id: &str, value: &str) -> Result<()> {
     let value = value.trim();
     if value.is_empty() {
         bail!("A stage needs a name");
     }
     let (id, value) = (id.to_string(), value.to_string());
-    set(connection, "Rename stage", move |tx| {
+    set(store, "Rename stage", move |tx| {
         editor::set_stage_label(tx, &id, &value)
     })
 }
 
 /// Switches a stage between showing the whole pack and selecting by tags. On starts from the
 /// previous stage's tags; neither direction touches files or creates a tag.
-pub fn set_stage_restricts_content(connection: &Connection, id: &str, on: bool) -> Result<()> {
+pub fn set_stage_restricts_content(store: &impl Store, id: &str, on: bool) -> Result<()> {
     let id = id.to_string();
     let label = if on {
         "Select stage content by tags"
     } else {
         "Show all content in stage"
     };
-    set(connection, label, move |tx| {
+    set(store, label, move |tx| {
         editor::set_stage_restricts_content(tx, &id, on)
     })
 }
@@ -189,7 +189,7 @@ pub fn set_stage_restricts_content(connection: &Connection, id: &str, on: bool) 
 /// Adds (`present`) or removes one tag on the stage's inclusion list, or on its exclusion list when
 /// `excluded`. Adding to the inclusion list needs the stage to restrict its content already.
 pub fn set_stage_tag(
-    connection: &Connection,
+    store: &impl Store,
     id: &str,
     tag: &str,
     excluded: bool,
@@ -204,7 +204,7 @@ pub fn set_stage_tag(
     }
     let id = id.to_string();
     let label = if present { "Add tag" } else { "Remove tag" };
-    set(connection, label, move |tx| match (excluded, present) {
+    set(store, label, move |tx| match (excluded, present) {
         (false, true) => editor::add_stage_tag(tx, &id, &tag),
         (false, false) => editor::remove_stage_tag(tx, &id, &tag),
         (true, true) => editor::add_stage_exclude_tag(tx, &id, &tag),
@@ -244,9 +244,9 @@ pub enum StageAudioMode {
 /// Switches the stage between keeping the current audio and picking a random track. Either way a
 /// track it named is let go of (and leaves the pack if it was only ever this stage's scenery).
 /// Naming a specific track is [`set_stage_slot`] with [`MediaSlot::StageAudio`].
-pub fn set_stage_audio_mode(connection: &Connection, id: &str, mode: StageAudioMode) -> Result<()> {
+pub fn set_stage_audio_mode(store: &impl Store, id: &str, mode: StageAudioMode) -> Result<()> {
     run(
-        connection,
+        store,
         set_stage_audio_random_action(
             id.to_string(),
             mode == StageAudioMode::Random,
@@ -258,7 +258,7 @@ pub fn set_stage_audio_mode(connection: &Connection, id: &str, mode: StageAudioM
 
 /// One event kind's schedule, or `None` to stop the stage scheduling it.
 pub fn set_stage_event(
-    connection: &Connection,
+    store: &impl Store,
     id: &str,
     kind: EventKind,
     schedule: Option<EventSchedule>,
@@ -267,7 +267,7 @@ pub fn set_stage_event(
         validate_schedule(schedule)?;
     }
     let id = id.to_string();
-    set(connection, "Change stage events", move |tx| {
+    set(store, "Change stage events", move |tx| {
         editor::set_stage_event(tx, &id, kind, schedule.as_ref())
     })
 }
@@ -298,47 +298,43 @@ fn validate_schedule(schedule: &EventSchedule) -> Result<()> {
 
 /// The desktop notification sent on entry. Blank sends none.
 pub fn set_stage_entry_notification(
-    connection: &Connection,
+    store: &impl Store,
     id: &str,
     text: Option<&str>,
 ) -> Result<()> {
     let (id, text) = (id.to_string(), text.map(str::to_string));
-    set(connection, "Edit stage notification", move |tx| {
+    set(store, "Edit stage notification", move |tx| {
         editor::set_stage_entry_notification(tx, &id, text.as_deref())
     })
 }
 
 /// Popups spawned once on entry (at least one), or `None` for none.
-pub fn set_stage_entry_popup_burst(
-    connection: &Connection,
-    id: &str,
-    count: Option<u32>,
-) -> Result<()> {
+pub fn set_stage_entry_popup_burst(store: &impl Store, id: &str, count: Option<u32>) -> Result<()> {
     let label = match count {
         Some(_) => "Edit stage entry popups",
         None => "Toggle stage entry popups",
     };
     let count = count.map(|count| count.max(1));
     let id = id.to_string();
-    set(connection, label, move |tx| {
+    set(store, label, move |tx| {
         editor::set_stage_entry_popup_burst(tx, &id, count)
     })
 }
 
 pub fn set_stage_prompt_timeouts_enabled(
-    connection: &Connection,
+    store: &impl Store,
     id: &str,
     enabled: bool,
 ) -> Result<()> {
     let id = id.to_string();
-    set(connection, "Change prompt deadlines", move |tx| {
+    set(store, "Change prompt deadlines", move |tx| {
         editor::set_stage_prompt_timeouts_enabled(tx, &id, enabled)
     })
 }
 
 /// Scales every prompt's deadline while the stage plays. At least 0.1.
 pub fn set_stage_prompt_timeout_multiplier(
-    connection: &Connection,
+    store: &impl Store,
     id: &str,
     multiplier: f64,
 ) -> Result<()> {
@@ -346,14 +342,14 @@ pub fn set_stage_prompt_timeout_multiplier(
         bail!("The time allowance has to be at least 0.1");
     }
     let id = id.to_string();
-    set(connection, "Edit prompt time allowance", move |tx| {
+    set(store, "Edit prompt time allowance", move |tx| {
         editor::set_stage_prompt_timeout_multiplier(tx, &id, multiplier)
     })
 }
 
 /// Popups spawned for a wrong answer or an expired prompt (at least one), or `None` for none.
 pub fn set_stage_prompt_popup_burst(
-    connection: &Connection,
+    store: &impl Store,
     id: &str,
     count: Option<u32>,
 ) -> Result<()> {
@@ -363,7 +359,7 @@ pub fn set_stage_prompt_popup_burst(
     };
     let count = count.map(|count| count.max(1));
     let id = id.to_string();
-    set(connection, label, move |tx| {
+    set(store, label, move |tx| {
         editor::set_stage_prompt_popup_burst(tx, &id, count)
     })
 }
@@ -381,16 +377,16 @@ pub const DEFAULT_MITOSIS: Mitosis = Mitosis {
 };
 
 /// Switches window movement on (at [`DEFAULT_MOVEMENT`]) or off.
-pub fn set_stage_movement(connection: &Connection, id: &str, on: bool) -> Result<()> {
+pub fn set_stage_movement(store: &impl Store, id: &str, on: bool) -> Result<()> {
     let id = id.to_string();
-    set(connection, "Toggle window movement", move |tx| {
+    set(store, "Toggle window movement", move |tx| {
         editor::set_stage_movement(tx, &id, on.then_some(&DEFAULT_MOVEMENT))
     })
 }
 
 /// One or both speeds; the unnamed one keeps its value.
 pub fn set_stage_movement_speed(
-    connection: &Connection,
+    store: &impl Store,
     id: &str,
     minimum: Option<f64>,
     maximum: Option<f64>,
@@ -403,22 +399,22 @@ pub fn set_stage_movement_speed(
         bail!("A speed can't be negative");
     }
     let id = id.to_string();
-    set(connection, "Edit movement speed", move |tx| {
+    set(store, "Edit movement speed", move |tx| {
         editor::set_stage_movement_speed(tx, &id, minimum, maximum)
     })
 }
 
 /// Switches mitosis on (at [`DEFAULT_MITOSIS`]) or off.
-pub fn set_stage_mitosis(connection: &Connection, id: &str, on: bool) -> Result<()> {
+pub fn set_stage_mitosis(store: &impl Store, id: &str, on: bool) -> Result<()> {
     let id = id.to_string();
-    set(connection, "Toggle mitosis", move |tx| {
+    set(store, "Toggle mitosis", move |tx| {
         editor::set_stage_mitosis(tx, &id, on.then_some(&DEFAULT_MITOSIS))
     })
 }
 
 /// The chance (0 to 1) and/or the number of copies (at least one); the unnamed one keeps its value.
 pub fn set_stage_mitosis_values(
-    connection: &Connection,
+    store: &impl Store,
     id: &str,
     chance: Option<f64>,
     count: Option<u32>,
@@ -428,23 +424,19 @@ pub fn set_stage_mitosis_values(
     }
     let count = count.map(|count| count.max(1));
     let id = id.to_string();
-    set(connection, "Edit mitosis", move |tx| {
+    set(store, "Edit mitosis", move |tx| {
         editor::set_stage_mitosis_values(tx, &id, chance, count)
     })
 }
 
 /// How long the stage lasts, or `None` to end on its event condition alone. Refused for the last
 /// stage, which has no end.
-pub fn set_stage_end_duration(
-    connection: &Connection,
-    id: &str,
-    seconds: Option<f64>,
-) -> Result<()> {
+pub fn set_stage_end_duration(store: &impl Store, id: &str, seconds: Option<f64>) -> Result<()> {
     if seconds.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0) {
         bail!("A duration can't be negative");
     }
     let id = id.to_string();
-    set(connection, "Edit stage duration", move |tx| {
+    set(store, "Edit stage duration", move |tx| {
         editor::set_stage_end_duration(tx, &id, seconds)
     })
 }
@@ -466,13 +458,9 @@ fn current_end_event(tx: &Transaction<'_>, id: &str) -> Result<Option<EventCount
 
 /// Which event's count can also end the stage, or `None` for no event condition. Changing the kind
 /// keeps the count and scope already set.
-pub fn set_stage_end_event(
-    connection: &Connection,
-    id: &str,
-    event: Option<EventKind>,
-) -> Result<()> {
+pub fn set_stage_end_event(store: &impl Store, id: &str, event: Option<EventKind>) -> Result<()> {
     let id = id.to_string();
-    set(connection, "Change stage end condition", move |tx| {
+    set(store, "Change stage end condition", move |tx| {
         let current = current_end_event(tx, &id)?;
         let condition = event.map(|event| EventCountCondition {
             event,
@@ -487,10 +475,10 @@ pub fn set_stage_end_event(
 
 /// How many of the chosen event end the stage (at least one). Refused when the stage has no event
 /// condition.
-pub fn set_stage_end_event_count(connection: &Connection, id: &str, count: u32) -> Result<()> {
+pub fn set_stage_end_event_count(store: &impl Store, id: &str, count: u32) -> Result<()> {
     let count = count.max(1);
     let id = id.to_string();
-    set(connection, "Edit stage end condition", move |tx| {
+    set(store, "Edit stage end condition", move |tx| {
         let Some(mut condition) = current_end_event(tx, &id)? else {
             bail!("This stage has no event condition");
         };
@@ -499,13 +487,9 @@ pub fn set_stage_end_event_count(connection: &Connection, id: &str, count: u32) 
     })
 }
 
-pub fn set_stage_end_strategy(
-    connection: &Connection,
-    id: &str,
-    strategy: EndStrategy,
-) -> Result<()> {
+pub fn set_stage_end_strategy(store: &impl Store, id: &str, strategy: EndStrategy) -> Result<()> {
     let id = id.to_string();
-    set(connection, "Change stage end condition", move |tx| {
+    set(store, "Change stage end condition", move |tx| {
         editor::set_stage_end_strategy(tx, &id, strategy)
     })
 }
@@ -526,28 +510,30 @@ fn require_stage_slot(slot: &MediaSlot) -> Result<()> {
 /// Points one of a stage's slots at a file already in the pack. The file keeps whatever roles it
 /// had (it isn't marked as scenery); a file it displaces leaves the pack if it was only ever
 /// scenery. [`content::set_media_slot`](super::content::set_media_slot) for a stage's slot.
-pub fn set_stage_slot(connection: &Connection, slot: &MediaSlot, media: u64) -> Result<()> {
+pub fn set_stage_slot(store: &impl Store, slot: &MediaSlot, media: u64) -> Result<()> {
     require_stage_slot(slot)?;
-    history::record_with_media_refs(connection, slot_label(slot), 0, |tx| {
-        let deleted = fill_media_slot_tx(tx, slot, media, false)?;
-        // The displaced file's bytes have to outlive the entry that dropped it.
-        Ok(((), [Some(media), deleted].into_iter().flatten().collect()))
-    })
-    .map(drop)
+    store
+        .write_with_media_refs(slot_label(slot), 0, |tx| {
+            let deleted = fill_media_slot_tx(store, tx, slot, media, false)?;
+            // The displaced file's bytes have to outlive the entry that dropped it.
+            Ok(((), [Some(media), deleted].into_iter().flatten().collect()))
+        })
+        .map(drop)
 }
 
 /// Empties one of a stage's slots, deleting the file it held if that was only ever scenery.
-pub fn clear_stage_slot(connection: &Connection, slot: &MediaSlot) -> Result<()> {
+pub fn clear_stage_slot(store: &impl Store, slot: &MediaSlot) -> Result<()> {
     require_stage_slot(slot)?;
-    history::record_with_media_refs(connection, slot_label(slot), 0, |tx| {
-        let Some(media) = editor::slot_value(tx, slot)? else {
-            return Ok(((), Vec::new()));
-        };
-        editor::set_media_slot(tx, slot, None)?;
-        let deleted = delete_unreferenced_scenery(tx, media)?;
-        Ok(((), deleted.into_iter().collect()))
-    })
-    .map(drop)
+    store
+        .write_with_media_refs(slot_label(slot), 0, |tx| {
+            let Some(media) = editor::slot_value(tx, slot)? else {
+                return Ok(((), Vec::new()));
+            };
+            editor::set_media_slot(tx, slot, None)?;
+            let deleted = delete_unreferenced_scenery(store, tx, media)?;
+            Ok(((), deleted.into_iter().collect()))
+        })
+        .map(drop)
 }
 
 // ── Which stages a file is in ───────────────────────────────────────────────────────────────
@@ -555,7 +541,7 @@ pub fn clear_stage_slot(connection: &Connection, slot: &MediaSlot) -> Result<()>
 /// Puts `media` into `stage` or takes them out, by hand. Never touches tags: see
 /// `shared::behaviour::editor::set_stage_membership`.
 pub fn set_stage_membership(
-    connection: &Connection,
+    store: &impl Store,
     media: &[u64],
     stage: &str,
     member: bool,
@@ -563,31 +549,28 @@ pub fn set_stage_membership(
     if media.is_empty() {
         return Ok(());
     }
-    let stage_label = editor::read_one_stage_label(connection, stage)?.unwrap_or_default();
-    let subject = files_subject(connection, media)?;
+    let stage_label = editor::read_one_stage_label(store, stage)?.unwrap_or_default();
+    let subject = files_subject(store, media)?;
     let label = if member {
         format!("Add {subject} to {stage_label}")
     } else {
         format!("Remove {subject} from {stage_label}")
     };
     let (stage, media) = (stage.to_string(), media.to_vec());
-    set(connection, &label, move |tx| {
+    set(store, &label, move |tx| {
         editor::set_stage_membership(tx, &stage, &media, member)
     })
 }
 
 /// Hands `media` back to `stage`'s tags, dropping whatever overrides they had there.
-pub fn reset_stage_membership(connection: &Connection, media: &[u64], stage: &str) -> Result<()> {
+pub fn reset_stage_membership(store: &impl Store, media: &[u64], stage: &str) -> Result<()> {
     if media.is_empty() {
         return Ok(());
     }
-    let stage_label = editor::read_one_stage_label(connection, stage)?.unwrap_or_default();
-    let label = format!(
-        "Reset {} in {stage_label}",
-        files_subject(connection, media)?
-    );
+    let stage_label = editor::read_one_stage_label(store, stage)?.unwrap_or_default();
+    let label = format!("Reset {} in {stage_label}", files_subject(store, media)?);
     let (stage, media) = (stage.to_string(), media.to_vec());
-    set(connection, &label, move |tx| {
+    set(store, &label, move |tx| {
         editor::reset_stage_membership(tx, &stage, &media)
     })
 }
@@ -612,32 +595,32 @@ fn files_subject(connection: &Connection, media: &[u64]) -> Result<String> {
 
 // ── Transitions ─────────────────────────────────────────────────────────────────────────────
 
-pub fn set_transition_duration(connection: &Connection, id: &str, seconds: f64) -> Result<()> {
+pub fn set_transition_duration(store: &impl Store, id: &str, seconds: f64) -> Result<()> {
     if !seconds.is_finite() || seconds < 0.0 {
         bail!("A duration can't be negative");
     }
     let id = id.to_string();
-    set(connection, "Edit transition duration", move |tx| {
+    set(store, "Edit transition duration", move |tx| {
         editor::set_transition_duration(tx, &id, seconds)
     })
 }
 
-pub fn set_transition_easing(connection: &Connection, id: &str, easing: Easing) -> Result<()> {
+pub fn set_transition_easing(store: &impl Store, id: &str, easing: Easing) -> Result<()> {
     let id = id.to_string();
-    set(connection, "Change transition easing", move |tx| {
+    set(store, "Change transition easing", move |tx| {
         editor::set_transition_easing(tx, &id, easing)
     })
 }
 
 /// Turns one gradual change on or off, expanding a legacy broad category first.
 pub fn set_transition_category(
-    connection: &Connection,
+    store: &impl Store,
     id: &str,
     category: TransitionCategory,
     enabled: bool,
 ) -> Result<()> {
     let id = id.to_string();
-    set(connection, "Edit gradual changes", move |tx| {
+    set(store, "Edit gradual changes", move |tx| {
         editor::set_transition_category(tx, &id, category, enabled)
     })
 }

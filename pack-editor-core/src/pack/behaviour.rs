@@ -4,7 +4,6 @@ use super::labels::{apply_tag, read_behaviour};
 use super::media::delete_unreferenced_scenery;
 use super::*;
 
-use crate::history;
 use anyhow::{bail, Result};
 use rusqlite::{params, OptionalExtension};
 use shared::behaviour::editor as behaviour_editor;
@@ -115,7 +114,7 @@ impl MediaPack {
 /// and getting it subtly different in twenty places is exactly how the old whole-document
 /// writer accumulated its defects. The envelope is:
 ///
-/// - **One transaction, one undo entry.** `edit` runs inside `history::record_with_media_refs`,
+/// - **One transaction, one undo entry.** `edit` runs inside `Store::write_with_media_refs`,
 ///   which records a changeset the size of what actually changed and skips the entry entirely
 ///   when nothing did. `label` is the author's word for what they did ("Edit caption"), because
 ///   that is what they will look for in the undo list.
@@ -130,7 +129,7 @@ impl MediaPack {
 /// leaves the pack saved -- because the changeset it produces is empty, which is what both of
 /// those now key off.
 pub fn behaviour_edit_on<P: Send + 'static>(
-    connection: &rusqlite::Connection,
+    store: &impl Store,
     action: BehaviourAction<P>,
 ) -> Result<(BehaviourOutcome, bool)> {
     let BehaviourAction {
@@ -138,7 +137,7 @@ pub fn behaviour_edit_on<P: Send + 'static>(
         prepare,
         apply,
     } = action;
-    history::record_with_media_refs(connection, &label, 0, move |tx| {
+    store.write_with_media_refs(&label, 0, move |tx| {
         // Asked of the pack as it stands *now*, before anything is written: what this
         // stage's scenery is is a question only the pre-edit document can answer.
         let Prepared { value, retiring } = prepare(tx)?;
@@ -151,7 +150,7 @@ pub fn behaviour_edit_on<P: Send + 'static>(
         // stage stays.
         let mut deleted_ids = Vec::new();
         for media in &retiring {
-            if let Some(id) = delete_unreferenced_scenery(tx, *media)? {
+            if let Some(id) = delete_unreferenced_scenery(store, tx, *media)? {
                 deleted_ids.push(id);
             }
         }
@@ -170,6 +169,7 @@ pub fn behaviour_edit_on<P: Send + 'static>(
 ///
 /// Returns the id of the displaced file, if it deleted one.
 pub(super) fn fill_media_slot_tx(
+    store: &impl Store,
     tx: &rusqlite::Transaction<'_>,
     slot: &MediaSlot,
     media_id: u64,
@@ -179,7 +179,7 @@ pub(super) fn fill_media_slot_tx(
     // picker's answer can be stale by the time it gets here.
     let exists = tx
         .query_row(
-            "SELECT 1 FROM media WHERE id = ? AND deleted = FALSE",
+            "SELECT 1 FROM live_media WHERE id = ?",
             params![media_id],
             |_| Ok(()),
         )
@@ -199,7 +199,7 @@ pub(super) fn fill_media_slot_tx(
     // itself exactly as clearing does -- otherwise every Replace leaves the old wallpaper in the
     // pack as a file marked out of popups and referenced by nothing.
     let deleted = match displaced {
-        Some(previous) if previous != media_id => delete_unreferenced_scenery(tx, previous)?,
+        Some(previous) if previous != media_id => delete_unreferenced_scenery(store, tx, previous)?,
         _ => None,
     };
     Ok(deleted)

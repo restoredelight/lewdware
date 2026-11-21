@@ -26,7 +26,7 @@ use rusqlite::{params, Connection};
 use crate::changes::{self, Changes, MediaDelta, Scope};
 use crate::events::ImportEvent;
 use crate::history;
-use crate::pack::{self, ops, BehaviourAction, BehaviourOutcome, MediaFile, MediaPack};
+use crate::pack::{self, ops, BehaviourAction, BehaviourOutcome, History, MediaFile, MediaPack};
 
 /// The result of one applied action.
 #[derive(Debug)]
@@ -208,7 +208,7 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn write_for_tests<T>(
         &mut self,
-        op: impl FnOnce(&Connection) -> Result<T>,
+        op: impl FnOnce(&History<'_>) -> Result<T>,
     ) -> Result<Applied<T>> {
         self.write(WriteKind::Edit, op)
     }
@@ -218,7 +218,7 @@ impl Session {
     fn write<T>(
         &mut self,
         kind: WriteKind,
-        op: impl FnOnce(&Connection) -> Result<T>,
+        op: impl FnOnce(&History<'_>) -> Result<T>,
     ) -> Result<Applied<T>> {
         let (value, observed) = {
             let mut observer = Observer::new(&self.connection)?;
@@ -227,7 +227,7 @@ impl Session {
             }
             // On an error the operation's transaction rolled back and nothing changed, so there's
             // nothing to report: the observer is simply dropped.
-            let value = op(&self.connection)?;
+            let value = op(&History(&self.connection))?;
             let observed = changes::observe(&observer.changeset()?)?;
             (value, observed)
         };

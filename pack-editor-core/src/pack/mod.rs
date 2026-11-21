@@ -6,6 +6,7 @@ mod labels;
 mod media;
 pub mod ops;
 mod save;
+pub mod store;
 mod view;
 mod working_copy;
 
@@ -17,6 +18,7 @@ pub use compact::{CompactWhen, Compacted};
 pub use labels::MediaUsage;
 pub use media::{read_files, RawMedia};
 pub use save::UNTITLED_TITLE;
+pub use store::{History, Store};
 
 #[cfg(test)]
 use view::resolve_range;

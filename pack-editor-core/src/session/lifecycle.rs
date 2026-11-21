@@ -55,7 +55,7 @@ impl Session {
     /// A write that may change metadata, which `MediaPack` also caches.
     fn write_metadata<T>(
         &mut self,
-        op: impl FnOnce(&rusqlite::Connection) -> Result<T>,
+        op: impl FnOnce(&crate::pack::History<'_>) -> Result<T>,
     ) -> Result<Applied<T>> {
         let applied = self.write(WriteKind::Edit, op)?;
         if applied.changes.scopes.contains(Scope::Metadata) {

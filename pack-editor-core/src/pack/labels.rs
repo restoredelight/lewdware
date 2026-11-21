@@ -42,7 +42,7 @@ impl MediaPack {
             let mut stmt = conn.prepare(
                 "SELECT tags.name, COUNT(media.id) FROM tags
                  LEFT JOIN media_tags ON media_tags.tag_id = tags.id
-                 LEFT JOIN media ON media.id = media_tags.media_id AND media.deleted = FALSE
+                 LEFT JOIN live_media media ON media.id = media_tags.media_id
                  GROUP BY tags.id ORDER BY tags.name COLLATE NOCASE",
             )?;
             let rows = stmt.query_map([], |row| {
@@ -184,7 +184,7 @@ impl MediaPack {
             let mut stmt = conn.prepare(
                 "SELECT artists.name, COUNT(media.id) FROM artists
                  LEFT JOIN media_artists ON media_artists.artist_id = artists.id
-                 LEFT JOIN media ON media.id = media_artists.media_id AND media.deleted = FALSE
+                 LEFT JOIN live_media media ON media.id = media_artists.media_id
                  GROUP BY artists.id ORDER BY artists.name COLLATE NOCASE",
             )?;
             let rows = stmt.query_map([], |row| {

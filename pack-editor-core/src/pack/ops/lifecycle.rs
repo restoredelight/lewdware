@@ -13,7 +13,7 @@ use shared::mode::Scope;
 use shared::pack::{Metadata, RecommendedMode};
 use shared::slug::{Slug, RESERVED_SEGMENT};
 
-use crate::history;
+use crate::pack::Store;
 use crate::pack::{MediaPack, MetadataEdit};
 
 /// One field of the pack's metadata, as the Metadata and Modes views edit it.
@@ -97,10 +97,10 @@ pub fn suggested_name(metadata: &Metadata) -> Option<Slug> {
 }
 
 /// Sets one metadata field. `Ok(false)` when it already had that value (no undo entry).
-pub fn set_metadata(connection: &Connection, field: MetadataField) -> Result<bool> {
+pub fn set_metadata(store: &impl Store, field: MetadataField) -> Result<bool> {
     let label = field.label();
     let edit = field.into_edit()?;
-    history::record(connection, label, 0, &[], |tx| edit.write(tx))
+    store.write(label, 0, &[], |tx| edit.write(tx))
 }
 
 /// Brings the pack's cached metadata (its name, for the toolbar, recents and the window title) in
@@ -168,7 +168,7 @@ pub struct AddedMode {
 /// of a mode the pack already has is an update: it replaces that mode, in the same row (so a
 /// recommendation of it still holds). Refuses one that isn't a mode, one with a reserved id, and
 /// the very file the pack already has.
-pub fn add_mode(connection: &Connection, bytes: Vec<u8>) -> Result<AddedMode> {
+pub fn add_mode(store: &impl Store, bytes: Vec<u8>) -> Result<AddedMode> {
     let candidate = describe_mode(0, &bytes).context("That file isn't a Lewdware mode")?;
     if candidate.mode_id.is_reserved() {
         bail!(
@@ -177,11 +177,11 @@ pub fn add_mode(connection: &Connection, bytes: Vec<u8>) -> Result<AddedMode> {
             candidate.mode_id
         );
     }
-    let existing = modes(connection)?
+    let existing = modes(store)?
         .into_iter()
         .find(|mode| mode.mode_id == candidate.mode_id);
     if let Some(existing) = &existing {
-        let same: bool = connection.query_row(
+        let same: bool = store.query_row(
             "SELECT file = ? FROM modes WHERE id = ?",
             params![bytes, existing.id],
             |row| row.get(0),
@@ -193,7 +193,7 @@ pub fn add_mode(connection: &Connection, bytes: Vec<u8>) -> Result<AddedMode> {
     match existing {
         None => {
             let label = format!("Add mode \"{}\"", candidate.name);
-            let id = history::record(connection, &label, candidate.size, &[], |tx| {
+            let id = store.write(&label, candidate.size, &[], |tx| {
                 Ok(tx.query_row(
                     "INSERT INTO modes (file) VALUES (?) RETURNING id",
                     params![bytes],
@@ -207,7 +207,7 @@ pub fn add_mode(connection: &Connection, bytes: Vec<u8>) -> Result<AddedMode> {
         }
         Some(existing) => {
             let label = format!("Update mode \"{}\"", candidate.name);
-            history::record(connection, &label, candidate.size, &[], |tx| {
+            store.write(&label, candidate.size, &[], |tx| {
                 tx.execute(
                     "UPDATE modes SET file = ? WHERE id = ?",
                     params![bytes, existing.id],
@@ -227,8 +227,8 @@ pub fn add_mode(connection: &Connection, bytes: Vec<u8>) -> Result<AddedMode> {
 
 /// Removes a mode. If it was the recommended mode, the recommendation goes back to automatic in
 /// the same undo entry.
-pub fn remove_mode(connection: &Connection, id: u64) -> Result<()> {
-    let bytes: Option<Vec<u8>> = connection
+pub fn remove_mode(store: &impl Store, id: u64) -> Result<()> {
+    let bytes: Option<Vec<u8>> = store
         .query_row("SELECT file FROM modes WHERE id = ?", [id], |row| {
             row.get(0)
         })
@@ -240,7 +240,7 @@ pub fn remove_mode(connection: &Connection, id: u64) -> Result<()> {
         Ok(mode) => format!("Remove mode \"{}\"", mode.name),
         Err(_) => "Remove mode".to_string(),
     };
-    history::record(connection, &label, bytes.len() as u64, &[], |tx| {
+    store.write(&label, bytes.len() as u64, &[], |tx| {
         tx.execute(
             "UPDATE pack_metadata
              SET recommended_mode_kind = NULL, recommended_mode_id = NULL
