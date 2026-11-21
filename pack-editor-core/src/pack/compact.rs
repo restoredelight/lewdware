@@ -20,10 +20,11 @@ use std::{
     sync::atomic::Ordering,
 };
 
-use rusqlite::{OpenFlags, TransactionBehavior};
+use rusqlite::OpenFlags;
 use shared::pack::{check_index, HEADER_SIZE, TRAILER_SIZE};
 
 use super::failpoints::{self, Step};
+use super::file::{PackFile, Writer};
 use super::garbage::{index_media_ranges, RangeSet};
 use super::save::{commit_index, committed_end};
 use super::*;
@@ -127,7 +128,34 @@ struct CommittedIndex {
 }
 
 impl MediaPack {
-    /// Fails if a compaction's rename landed but the working copy couldn't catch up with it.
+    /// Cancels a running compaction (and one that's waiting to start). It stops at its next check,
+    /// within one chunk of copying, and leaves the pack as it was.
+    pub fn cancel_compaction(&self) {
+        self.file.cancel_compaction();
+    }
+
+    /// Rewrites the pack without its garbage, if there's enough of it for `when`. `on_progress`
+    /// gets bytes copied and bytes to copy.
+    ///
+    /// Runs alongside edits (it never touches the working copy's content) and after
+    /// [`close`](Self::close). Saves, "Save as" and discarding changes cancel it.
+    pub async fn compact(
+        &self,
+        when: CompactWhen,
+        on_progress: impl Fn(u64, u64) + Send + Sync + 'static,
+    ) -> Result<Compacted> {
+        if self.path.is_none() {
+            return Ok(Compacted::NotNeeded);
+        }
+        if when == CompactWhen::Idle && self.closing.load(Ordering::SeqCst) {
+            return Ok(Compacted::NotNeeded);
+        }
+        self.file.compact(when, on_progress).await
+    }
+}
+
+impl PackFile {
+    /// Fails if a compaction's rename landed but the writer couldn't catch up with it.
     pub(super) fn check_offsets_current(&self) -> Result<()> {
         if self.stale_offsets.load(Ordering::SeqCst) {
             bail!("the pack was compacted but the editor couldn't catch up; close and reopen it");
@@ -142,27 +170,20 @@ impl MediaPack {
     }
 
     /// Rewrites the pack without its garbage, if there's enough of it for `when`. `on_progress`
-    /// gets bytes copied and bytes to copy.
-    ///
-    /// Runs alongside edits (it never touches the working copy's content) and after
-    /// [`close`](Self::close). Saves, "Save as" and discarding changes cancel it.
-    pub async fn compact(
+    /// gets bytes copied and bytes to copy. Media the writer has that isn't committed is carried
+    /// over, uncommitted, and the writer follows it to its new offsets ([`Writer::compacted`]).
+    pub(super) async fn compact(
         &self,
         when: CompactWhen,
         on_progress: impl Fn(u64, u64) + Send + Sync + 'static,
     ) -> Result<Compacted> {
-        let Some(pack) = self.path.clone() else {
-            return Ok(Compacted::NotNeeded);
-        };
-        if when == CompactWhen::Idle && self.closing.load(Ordering::SeqCst) {
-            return Ok(Compacted::NotNeeded);
-        }
+        let pack = self.path.clone();
         let epoch = self.compaction_epoch.load(Ordering::SeqCst);
         let cancelled = {
             let current = self.compaction_epoch.clone();
             move || current.load(Ordering::SeqCst) != epoch
         };
-        let _save_guard = self.save_serial.lock().await;
+        let _serial = self.serial().await;
         if cancelled() {
             return Ok(Compacted::Cancelled);
         }
@@ -173,21 +194,21 @@ impl MediaPack {
             return Ok(Compacted::Cancelled);
         }
         self.check_offsets_current()?;
-        let header = self.header.read().unwrap().clone();
+        let header = self.header();
         if header.is_default() {
             return Ok(Compacted::NotNeeded);
         }
         let started = Instant::now();
 
         let index = blocking::unblock({
-            let (pack, dir, header) = (pack.clone(), self.dir.clone(), header.clone());
+            let (pack, dir, header) = (pack.clone(), self.scratch.clone(), header.clone());
             move || read_committed_index(&pack, &dir, &header)
         })
         .await?;
         let uncommitted = {
-            let pool = self.db_pool.clone();
+            let writer = self.writer.clone();
             let committed: HashSet<u64> = index.media.iter().map(|media| media.offset).collect();
-            blocking::unblock(move || uncommitted_ranges(&*pool.get()?, &committed)).await?
+            blocking::unblock(move || uncommitted_ranges(&*writer, &committed)).await?
         };
         let end = committed_end(&header);
         let footprint = Footprint {
@@ -254,8 +275,8 @@ impl MediaPack {
             generation: Some(generation.clone()),
         };
         blocking::unblock({
-            let (pool, pending, moved) = (self.db_pool.clone(), pending.clone(), moved.clone());
-            move || working_copy::record_pending_compaction(&mut *pool.get()?, &pending, &moved)
+            let (writer, pending, moved) = (self.writer.clone(), pending.clone(), moved.clone());
+            move || writer.compaction_pending(&pending, &moved)
         })
         .await?;
         let mut out = File::from(fs::OpenOptions::new().write(true).open(file.path())?);
@@ -288,18 +309,10 @@ impl MediaPack {
         *tail = new_header.index_end();
         *self.header.write().unwrap() = new_header;
         self.note_committed(Some(ranges), true);
-        let pool = self.db_pool.clone();
-        let caught_up = blocking::unblock(move || -> Result<()> {
-            let mut connection = pool.get()?;
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            working_copy::apply_stashed_offsets(&tx)?;
-            working_copy::advance_base(&tx, &pending)?;
-            tx.commit()?;
-            Ok(())
-        })
-        .await;
+        let writer = self.writer.clone();
+        let caught_up = blocking::unblock(move || writer.compacted(&pending)).await;
         if let Err(error) = caught_up {
-            // The pack is fine, but the working copy's offsets are the old file's. Saving from
+            // The pack is fine, but the writer's offsets are the old file's. Committing from
             // them would commit an index pointing at the wrong bytes, so nothing more is written
             // until a reopen takes in the offsets stashed for it.
             self.stale_offsets.store(true, Ordering::SeqCst);
@@ -317,24 +330,15 @@ impl MediaPack {
     }
 }
 
-/// The ranges the working copy's media has in the pack that the committed index doesn't (by
-/// offset, in `committed`): imports not saved yet, and deleted media undo can bring back. In pack
-/// order.
-fn uncommitted_ranges(
-    connection: &rusqlite::Connection,
-    committed: &HashSet<u64>,
-) -> Result<Vec<(u64, u64)>> {
-    let mut statement = connection.prepare(
-        "SELECT DISTINCT \"offset\", length + COALESCE(thumbnail_length, 0) FROM media
-             ORDER BY \"offset\"",
-    )?;
-    let rows = statement
-        .query_map([], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows
-        .into_iter()
-        .filter(|(offset, _)| !committed.contains(offset))
-        .collect())
+/// The ranges the writer's media has in the pack that the committed index doesn't (by offset,
+/// in `committed`): for the editor, imports not saved yet, and deleted media undo can bring back.
+/// In pack order.
+fn uncommitted_ranges(writer: &dyn Writer, committed: &HashSet<u64>) -> Result<Vec<(u64, u64)>> {
+    let mut ranges = writer.media_ranges()?;
+    ranges.sort_unstable();
+    ranges.dedup();
+    ranges.retain(|(offset, _)| !committed.contains(offset));
+    Ok(ranges)
 }
 
 /// Reads the committed index out of `pack` into a staging folder in the working copy `dir`,

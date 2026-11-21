@@ -476,7 +476,7 @@ fn unsaved_recovery_tolerates_an_interrupted_in_place_archive_tail() {
         pack.save().await.unwrap();
         pack.set_pack_data("unsaved", vec![1]).unwrap();
 
-        let index_offset = pack.header.read().unwrap().index_offset;
+        let index_offset = pack.file.header().index_offset;
         fs::OpenOptions::new()
             .write(true)
             .open(&pack_path)
@@ -514,7 +514,7 @@ fn unsaved_recovery_tolerates_a_readable_but_corrupt_archive_index() {
         pack.set_pack_data("unsaved", vec![1]).unwrap();
 
         let (index_offset, index_length) = {
-            let header = pack.header.read().unwrap();
+            let header = pack.file.header();
             (header.index_offset, header.index_length)
         };
         let mut archive = fs::OpenOptions::new().write(true).open(&pack_path).unwrap();
@@ -660,7 +660,7 @@ fn deleting_files_then_resaving_preserves_surviving_content() {
                 .map(|(_, content)| content.len() as u64)
                 .sum::<u64>();
         assert_eq!(
-            pack.header.read().unwrap().index_offset,
+            pack.file.header().index_offset,
             expected_index_offset,
             "a compaction must leave no gaps between embedded media"
         );

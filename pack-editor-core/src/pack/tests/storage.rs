@@ -357,7 +357,7 @@ fn an_append_leaves_committed_media_where_it_was() {
     smol::block_on(async {
         let scenario = Scenario::new().await;
         let before = offsets(&scenario.path);
-        let committed_end = committed_end(&scenario.pack.header.read().unwrap());
+        let committed_end = committed_end(&scenario.pack.file.header());
         let len_before = file_len(&scenario.path);
 
         scenario.pack.save().await.unwrap();
@@ -477,7 +477,7 @@ fn saves_append_and_idle_compaction_waits_for_enough_garbage() {
             pack.compact(CompactWhen::Idle, |_, _| {}).await.unwrap(),
             Compacted::NotNeeded
         );
-        assert_eq!(pack.header.read().unwrap().seq, 2);
+        assert_eq!(pack.file.header().seq, 2);
 
         // Half the media deleted: the save still appends. While undo can bring it back, it isn't
         // garbage; once history goes, idle compaction is worth it.
@@ -488,7 +488,7 @@ fn saves_append_and_idle_compaction_waits_for_enough_garbage() {
             Compacted::NotNeeded
         );
         drop_history(&pack).await;
-        let header = pack.header.read().unwrap().clone();
+        let header = pack.file.header().clone();
         assert_eq!(header.seq, 3);
         assert_eq!(
             offsets(&path)[&ids[2]],
@@ -503,7 +503,7 @@ fn saves_append_and_idle_compaction_waits_for_enough_garbage() {
             pack.compact(CompactWhen::Idle, |_, _| {}).await.unwrap(),
             Compacted::Done
         );
-        let header = pack.header.read().unwrap().clone();
+        let header = pack.file.header().clone();
         assert_eq!(header.seq, 4);
         assert_eq!(header.index_offset, HEADER_SIZE as u64 + 2 * SIZE as u64);
         assert_eq!(file_len(&path), header.index_end());
@@ -527,7 +527,7 @@ fn idle_compaction_leaves_punched_garbage_for_close() {
             let data = tempdir().unwrap();
             let path = tmp.path().join("punched.lwpack");
             let pack = new_test_pack(&path, data.path(), "Punched").await;
-            pack.garbage.lock().unwrap().zeros_only = zeros_only;
+            pack.file.garbage.lock().unwrap().zeros_only = zeros_only;
             let mut ids = Vec::new();
             for value in 0..4u8 {
                 ids.push(insert_staged_audio(&pack, &vec![value; SIZE]).await);
@@ -538,7 +538,7 @@ fn idle_compaction_leaves_punched_garbage_for_close() {
             // This commit clears the deleted media.
             pack.set_pack_data("edit", vec![1]).unwrap();
             pack.save().await.unwrap();
-            let punched = pack.punched_before(u64::MAX);
+            let punched = pack.file.punched_before(u64::MAX);
             if zeros_only {
                 assert_eq!(punched, 0);
             } else if punched == 0 {
@@ -563,7 +563,7 @@ fn idle_compaction_leaves_punched_garbage_for_close() {
                 );
             }
             assert_eq!(
-                pack.punched_before(u64::MAX),
+                pack.file.punched_before(u64::MAX),
                 0,
                 "a compaction starts afresh"
             );
@@ -604,9 +604,9 @@ fn a_repaired_header_still_saves_by_appending() {
         drop(file);
 
         let reopened = Arc::new(MediaPack::open(path.clone(), data.path()).await.unwrap());
-        let before = reopened.header.read().unwrap().clone();
+        let before = reopened.file.header().clone();
         reopened.save().await.unwrap();
-        let header = reopened.header.read().unwrap().clone();
+        let header = reopened.file.header().clone();
         assert_eq!(header.seq, before.seq + 1);
         assert!(header.index_offset >= before.index_end(), "appended");
         let media = engine_view(&path).unwrap().1;
@@ -768,11 +768,11 @@ fn compacting_after_close_leaves_only_the_live_pack() {
 fn a_failed_save_is_cut_off_at_the_tail_and_keeps_uncommitted_media() {
     smol::block_on(async {
         let scenario = Scenario::new().await;
-        let committed = scenario.pack.header.read().unwrap().clone();
+        let committed = scenario.pack.file.header().clone();
         failpoints::arm(&scenario.path, Step::IndexSynced, || {});
         scenario.pack.save().await.unwrap_err();
 
-        assert_eq!(*scenario.pack.header.read().unwrap(), committed);
+        assert_eq!(scenario.pack.file.header(), committed);
         assert_eq!(
             file_len(&scenario.path),
             committed.index_end() + C.len() as u64,
@@ -801,7 +801,7 @@ fn a_save_that_fails_after_its_header_lands_continues_from_the_disk() {
         scenario.pack.save().await.unwrap_err();
         let on_disk = engine_view(&scenario.path).unwrap().0;
         assert_eq!(on_disk.seq, 2);
-        assert_eq!(*scenario.pack.header.read().unwrap(), on_disk);
+        assert_eq!(scenario.pack.file.header(), on_disk);
 
         scenario.pack.save().await.unwrap();
         let (header, media) = engine_view(&scenario.path).unwrap();
@@ -855,7 +855,7 @@ fn each_commit_clears_the_index_it_replaced() {
     smol::block_on(async {
         let scenario = Scenario::new().await;
         for round in 0..3 {
-            let previous = scenario.pack.header.read().unwrap().clone();
+            let previous = scenario.pack.file.header().clone();
             assert!(!zeroed(
                 &scenario.path,
                 previous.index_offset,
@@ -967,7 +967,7 @@ fn the_first_commit_of_a_session_clears_older_garbage() {
     smol::block_on(async {
         let scenario = Scenario::new().await;
         scenario.pack.save().await.unwrap();
-        let header = scenario.pack.header.read().unwrap().clone();
+        let header = scenario.pack.file.header().clone();
         let expected = scenario.new_state();
         scenario.pack.close().await;
         drop(scenario.pack);
@@ -1054,7 +1054,7 @@ fn an_import_goes_into_the_pack_at_once_and_a_save_leaves_it_there() {
     smol::block_on(async {
         let scenario = Scenario::new().await;
         scenario.pack.save().await.unwrap();
-        let end = committed_end(&scenario.pack.header.read().unwrap());
+        let end = committed_end(&scenario.pack.file.header());
 
         let d = import(&scenario.pack, "d.opus", D).await.unwrap();
         assert_eq!(place(&scenario.pack, d).await, (end, D.len() as u64));
@@ -1103,7 +1103,7 @@ fn a_crash_between_an_imports_bytes_and_its_row_loses_only_that_import() {
             .map(|f| f.id)
             .collect();
         assert_eq!(ids, vec![scenario.a, scenario.c]);
-        let end = committed_end(&reopened.header.read().unwrap());
+        let end = committed_end(&reopened.file.header());
         let e = import(&reopened, "e.opus", E).await.unwrap();
         assert_eq!(
             place(&reopened, e).await.0,
@@ -1120,7 +1120,7 @@ fn a_crash_between_an_imports_bytes_and_its_row_loses_only_that_import() {
         let e = import(&scenario.pack, "e.opus", E).await.unwrap();
         assert_eq!(
             place(&scenario.pack, e).await.0,
-            committed_end(&scenario.pack.header.read().unwrap())
+            committed_end(&scenario.pack.file.header())
         );
         scenario.pack.close().await;
     })
@@ -1166,7 +1166,7 @@ fn a_compaction_carries_unsaved_imports_even_through_a_crash_after_its_rename() 
                 (Some(&scenario.pack), None)
             };
             let pack = pack.or(owned.as_ref()).unwrap();
-            let header = pack.header.read().unwrap().clone();
+            let header = pack.file.header().clone();
             assert_eq!(header.seq, 3, "crash {crash}");
             // Committed A and C, then the uncommitted B (undo can restore it) and D, then the index.
             assert_eq!(
@@ -1253,7 +1253,7 @@ fn discarding_a_draft_cuts_off_what_it_imported() {
     smol::block_on(async {
         let scenario = Scenario::new().await;
         scenario.pack.save().await.unwrap();
-        let committed = scenario.pack.header.read().unwrap().clone();
+        let committed = scenario.pack.file.header().clone();
         import(&scenario.pack, "d.opus", D).await.unwrap();
         assert!(file_contains(&scenario.path, D));
         scenario.pack.close_and_discard().await;

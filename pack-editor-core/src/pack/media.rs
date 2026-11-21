@@ -2,6 +2,7 @@
 //! media and thumbnails back. Author edits to media go through `crate::session::Session`.
 
 use super::behaviour::fill_media_slot_tx;
+use super::file::{Appended, PackFile};
 use super::*;
 
 use std::{io, path::Path};
@@ -69,14 +70,12 @@ impl MediaPack {
         hash: blake3::Hash,
         history_id: Option<i64>,
     ) -> Result<Option<AddOutcome>> {
-        self.note_appended();
+        self.file.note_appended();
         // On a blocking thread from start to finish, so cancelling the upload can't stop it
         // between recording the file and moving the tail past it.
         let adding = Adding {
             pool: self.db_pool.clone(),
             pack: self.file.clone(),
-            tail: self.tail.clone(),
-            compaction_epoch: self.compaction_epoch.clone(),
             source: encoded_file.path.clone(),
             file_name: file_name(path),
             info: encoded_file.info.clone(),
@@ -141,9 +140,7 @@ impl MediaPack {
 /// One encoded file on its way into the pack (see [`MediaPack::add_file_to_import`]).
 struct Adding {
     pool: Pool<SqliteConnectionManager>,
-    pack: PathBuf,
-    tail: Arc<AsyncMutex<u64>>,
-    compaction_epoch: Arc<AtomicU64>,
+    pack: Arc<PackFile>,
     source: PathBuf,
     file_name: String,
     info: FileInfo,
@@ -172,20 +169,15 @@ impl Adding {
     fn add(&self) -> Result<Option<(AddFileResult, String, u64)>> {
         let size = fs::metadata(&self.source)?.len();
         let thumbnail_length = self.thumbnail.as_ref().map(|bytes| bytes.len() as u64);
-        let extent = size + thumbnail_length.unwrap_or(0);
         let mut file_name = self.file_name.clone();
         // Held from the append until the file's row is in: the tail only moves past a file the
-        // working copy records.
-        let mut appended: Option<(async_lock::MutexGuardArc<u64>, u64)> = None;
+        // working copy records. Dropped without `keep`, it cuts the bytes off.
+        let mut appended: Option<Appended> = None;
         let outcome = loop {
-            let offset = appended.as_ref().map(|(_, offset)| *offset);
+            let offset = appended.as_ref().map(Appended::offset);
             match self.record(&file_name, offset, size, thumbnail_length) {
                 Ok(Some(result)) => break Ok(Some(result)),
-                Ok(None) => {
-                    let tail = self.append(size)?;
-                    let offset = *tail;
-                    appended = Some((tail, offset));
-                }
+                Ok(None) => appended = Some(self.append(size)?),
                 Err(err) if violates_unique_constraint(&err, "hash") => break Ok(None),
                 Err(err) if violates_unique_constraint(&err, "file_name") => {
                     file_name = next_candidate_name(&file_name);
@@ -193,18 +185,9 @@ impl Adding {
                 Err(err) => break Err(err),
             }
         };
-        if let Some((mut tail, offset)) = appended {
+        if let Some(appended) = appended {
             if matches!(outcome, Ok(Some(AddFileResult::Inserted(_)))) {
-                *tail = offset + extent;
-            } else {
-                // Nothing records those bytes, and they're past the tail: cut them off.
-                let cut = fs::OpenOptions::new()
-                    .write(true)
-                    .open(&self.pack)
-                    .and_then(|file| file.set_len(offset));
-                if let Err(error) = cut {
-                    tracing::warn!("could not cut off an import that didn't go in: {error}");
-                }
+                appended.keep();
             }
         }
         Ok(outcome?.map(|result| (result, file_name, size)))
@@ -286,31 +269,29 @@ impl Adding {
     }
 
     /// Appends the encoded file (`length` bytes) at the tail of the pack, then its thumbnail, and
-    /// syncs them. Returns the append lock with the tail where it was, which is where the file
-    /// went.
-    fn append(&self, length: u64) -> Result<async_lock::MutexGuardArc<u64>> {
-        use std::io::{Read, Seek, SeekFrom};
-        // A compaction holds the append lock for as long as it copies.
-        self.compaction_epoch.fetch_add(1, Ordering::SeqCst);
-        let tail = self.tail.clone().lock_arc_blocking();
+    /// syncs them (see [`PackFile::append_blocking`]).
+    fn append(&self, length: u64) -> Result<Appended> {
+        use std::io::Read;
         let started = Instant::now();
-        let mut input = fs::File::open(&self.source)?;
-        let mut output = fs::OpenOptions::new().write(true).open(&self.pack)?;
-        output.seek(SeekFrom::Start(*tail))?;
-        let copied = io::copy(&mut (&mut input).take(length), &mut output)?;
-        if copied != length {
-            bail!(
-                "{} changed size while it was being added",
-                self.source.display()
-            );
-        }
-        if let Some(thumbnail) = &self.thumbnail {
-            io::Write::write_all(&mut output, thumbnail)?;
-        }
-        output.sync_data()?;
-        failpoints::hit(&self.pack, failpoints::Step::MediaAppended)?;
+        let appended = self.pack.append_blocking(|output| {
+            let mut input = fs::File::open(&self.source)?;
+            let copied = io::copy(&mut (&mut input).take(length), output)?;
+            if copied != length {
+                bail!(
+                    "{} changed size while it was being added",
+                    self.source.display()
+                );
+            }
+            let mut written = length;
+            if let Some(thumbnail) = &self.thumbnail {
+                io::Write::write_all(output, thumbnail)?;
+                written += thumbnail.len() as u64;
+            }
+            Ok(written)
+        })?;
+        failpoints::hit(self.pack.path(), failpoints::Step::MediaAppended)?;
         log_save_phase("append_imported_media", started);
-        Ok(tail)
+        Ok(appended)
     }
 }
 
@@ -340,20 +321,17 @@ impl MediaPack {
         content: Vec<u8>,
         thumbnail: Option<Vec<u8>>,
     ) -> Result<u64> {
-        self.note_appended();
-        let (pool, pack, tail) = (self.db_pool.clone(), self.file.clone(), self.tail.clone());
-        self.cancel_compaction();
+        let (pool, pack) = (self.db_pool.clone(), self.file.clone());
         let id = blocking::unblock(move || -> Result<u64> {
-            use std::io::{Seek, SeekFrom, Write};
-            let mut tail = tail.lock_arc_blocking();
-            let offset = *tail;
-            let mut output = fs::OpenOptions::new().write(true).open(&pack)?;
-            output.seek(SeekFrom::Start(offset))?;
-            output.write_all(&content)?;
-            if let Some(thumbnail) = &thumbnail {
-                output.write_all(thumbnail)?;
-            }
-            output.sync_data()?;
+            use std::io::Write;
+            let appended = pack.append_blocking(|output| {
+                output.write_all(&content)?;
+                if let Some(thumbnail) = &thumbnail {
+                    output.write_all(thumbnail)?;
+                }
+                Ok(content.len() as u64 + thumbnail.as_ref().map_or(0, |bytes| bytes.len() as u64))
+            })?;
+            let offset = appended.offset();
             let thumbnail_length = thumbnail.as_ref().map(|bytes| bytes.len() as u64);
             let mut connection = pool.get()?;
             let tx = connection.transaction()?;
@@ -378,7 +356,7 @@ impl MediaPack {
             )?;
             editor_db::new_state(&tx)?;
             tx.commit()?;
-            *tail = offset + content.len() as u64 + thumbnail_length.unwrap_or(0);
+            appended.keep();
             Ok(id)
         })
         .await?;
@@ -399,12 +377,12 @@ impl MediaPack {
             return Ok(Vec::new());
         }
         let (mut ranges, mut file) = {
-            let _archive = self.archive_io.read_blocking();
+            let _archive = self.file.archive_io.read_blocking();
             let ranges = ops::library::thumbnail_ranges(&*self.db_pool.get()?, ids)?;
             if ranges.is_empty() {
                 return Ok(Vec::new());
             }
-            (ranges, fs::File::open(&self.file)?)
+            (ranges, fs::File::open(self.file.path())?)
         };
         ranges.sort_unstable_by_key(|&(_, offset, _)| offset);
         ranges

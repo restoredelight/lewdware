@@ -118,7 +118,7 @@ fn an_import_puts_its_thumbnail_after_its_bytes_and_the_index_only_its_length() 
         let tmp = tempdir().unwrap();
         let path = tmp.path().join("thumbs.lwpack");
         let pack = new_test_pack(&path, tmp.path(), "Thumbs").await;
-        let start = committed_end(&pack.header.read().unwrap());
+        let start = committed_end(&pack.file.header());
         let p = import(&pack, "p.webp", P, P_THUMB).await;
         let q = import(&pack, "q.webp", Q, Q_THUMB).await;
 

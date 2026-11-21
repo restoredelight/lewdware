@@ -61,7 +61,7 @@ async fn large_pack(dir: &Path) -> Arc<MediaPack> {
         .unwrap()
         .set_len(end)
         .unwrap();
-    *pack.tail.lock().await = end;
+    *pack.file.tail.lock().await = end;
 
     let mut session = pack.session();
     session
@@ -298,7 +298,7 @@ fn save_timing() {
             .unwrap()
             .set_len(end)
             .unwrap();
-        *pack.tail.lock().await = end;
+        *pack.file.tail.lock().await = end;
         pack.mark_unsaved();
         let start = Instant::now();
         pack.save().await.unwrap();
@@ -321,7 +321,7 @@ fn save_timing() {
             times.push(start.elapsed());
         }
         report("save after a one-row edit", times);
-        let header = pack.header.read().unwrap().clone();
+        let header = pack.file.header().clone();
         println!(
             "index {:.1} MB, pack {:.1} MB",
             header.index_length as f64 / 1e6,

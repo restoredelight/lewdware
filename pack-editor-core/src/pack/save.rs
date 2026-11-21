@@ -30,6 +30,7 @@ use async_fs::{File, OpenOptions};
 use futures_lite::io::{AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
+use super::file::{PackFile, Serial};
 use super::working_copy::{self, Commit};
 use crate::editor_db;
 
@@ -169,83 +170,16 @@ impl MediaPack {
         Ok(())
     }
 
-    /// Commits `index` (whose media is `index_ranges`), one `seq` after the header in memory, and
-    /// makes the result the header in memory. Under the append lock, so nothing is appended
-    /// between the index and its header, which is what lets a torn header be rebuilt from the
-    /// trailer at the end of the file.
-    ///
-    /// The index goes in the space before the current index when it fits there and nothing has
-    /// been appended since ([`reuse_offset`]), and the file is cut off after it once its header
-    /// is durable. Otherwise it goes at the tail.
-    ///
-    /// If it fails, the file is cut off at the tail before the lock goes, so an import can't
-    /// append over an index whose header may have landed (see [`resync`](Self::resync)).
-    pub(super) async fn commit_at_tail(
-        &self,
-        index: &[u8],
-        index_ranges: &RangeSet,
-    ) -> Result<Header> {
-        let mut tail = self.tail.lock().await;
-        let previous = self.header.read().unwrap().clone();
-        let reused = self
-            .reusable_offset(&previous, *tail, index.len() as u64, index_ranges)
-            .await?;
-        if let Some(offset) = reused {
-            // What was cleared from here on is about to hold this index, or be cut off and
-            // appended to again, so it's no longer known to be clear.
-            self.forget_cleared_from(offset);
-        }
-        let result = async {
-            let mut file = OpenOptions::new().write(true).open(&self.file).await?;
-            match reused {
-                None => commit_index(&mut file, &previous, *tail, index, &self.file, true).await,
-                Some(offset) => {
-                    // A torn header is repaired from the trailer at the end of the file, which
-                    // has to be the previous commit's. A crash before an earlier cut can have
-                    // left an older index past it.
-                    let end = committed_end(&previous);
-                    if file.metadata().await?.len() > end {
-                        file.set_len(end).await?;
-                        file.sync_all().await?;
-                    }
-                    let committed =
-                        commit_index(&mut file, &previous, offset, index, &self.file, false)
-                            .await?;
-                    // The previous index is garbage now. Unsynced: if a crash undoes this, the
-                    // next commit cuts it off (above) or writes over it.
-                    file.set_len(committed.index_end()).await?;
-                    failpoints::hit(&self.file, Step::CutOff)?;
-                    Ok(committed)
-                }
-            }
-        }
-        .await;
-        match result {
-            Ok(committed) => {
-                *tail = committed.index_end();
-                *self.header.write().unwrap() = committed.clone();
-                Ok(committed)
-            }
-            Err(error) => {
-                if let Err(resync) = self.resync(&mut tail, reused.is_some()).await {
-                    tracing::error!(
-                        "could not re-read the pack header after a failed commit: {resync:#}"
-                    );
-                }
-                Err(error)
-            }
-        }
-    }
-
     /// Commits the working copy's index to the pack (`design/pack-storage.md`, "An append save").
-    async fn append(&self) -> Result<()> {
+    async fn append(&self, serial: &Serial<'_>) -> Result<()> {
         let staging = tempfile::Builder::new()
             .prefix("pack-editor-save-")
             .tempdir_in(&self.dir)?;
         let runtime_path = staging.path().join("runtime.db");
         let generation = Uuid::new_v4().to_string();
+        let previous = self.file.header();
         let commit = Commit {
-            seq: self.header.read().unwrap().seq + 1,
+            seq: previous.seq + 1,
             generation: Some(generation.clone()),
         };
         // Before the header can land: reopening after a crash goes by this to know the commit
@@ -253,7 +187,7 @@ impl MediaPack {
         self.record_pending(commit.clone()).await?;
 
         let pinned = self.export_pinned(&generation, &runtime_path).await?;
-        failpoints::hit(&self.file, Step::MediaWritten)?;
+        failpoints::hit(self.file.path(), Step::MediaWritten)?;
 
         let ranges = blocking::unblock({
             let runtime_path = runtime_path.clone();
@@ -262,63 +196,24 @@ impl MediaPack {
         .await?;
         let tail_started = Instant::now();
         let index = async_fs::read(&runtime_path).await?;
-        self.commit_at_tail(&index, &ranges).await?;
+        if let Err(error) = self.file.commit(serial, &index, &ranges).await {
+            let landed = self.file.header() != previous;
+            if let Err(settle) = self.settle_failed_commit(landed).await {
+                tracing::error!(
+                    "could not settle the working copy after a failed commit: {settle:#}"
+                );
+            }
+            return Err(error);
+        }
         log_save_phase("commit_index_and_header", tail_started);
 
-        self.note_committed(Some(ranges), false);
         self.reconcile_append(&pinned, commit).await?;
         Ok(())
     }
 
-    /// After a commit fails, holding the append lock: makes the in-memory header match the pack
-    /// on disk, and cuts off the index the commit wrote past the tail.
-    ///
-    /// A failure before the header write leaves the previous commit in force, and the new index
-    /// as garbage after the tail. One during or after the header write may have committed: then
-    /// the committed end is past the tail, and becomes the tail. Media appended before the
-    /// commit, committed or not, lies before the tail and is left alone.
-    ///
-    /// `reused`: the commit put its index before the previous one. If it landed, nothing past
-    /// its trailer is needed (that's what let it go there), so that's the new tail. If not, the
-    /// previous index is still at the end of the file, untouched.
-    async fn resync(&self, tail: &mut u64, reused: bool) -> Result<()> {
-        let file = self.file.clone();
-        let opened = blocking::unblock(move || -> Result<_> {
-            let mut file = fs::OpenOptions::new().read(true).write(true).open(&file)?;
-            Ok(shared::pack::open_for_writing(&mut file)?)
-        })
-        .await?;
-        let landed = {
-            let mut header = self.header.write().unwrap();
-            let landed = *header != opened.header;
-            if landed {
-                tracing::warn!(
-                    "a failed save's commit reached the disk; continuing from seq {}",
-                    opened.header.seq
-                );
-                // What that commit references isn't known here, so clearing waits for the next
-                // one.
-                self.note_committed(None, false);
-            }
-            *header = opened.header.clone();
-            landed
-        };
-        *tail = if landed && reused {
-            committed_end(&opened.header)
-        } else {
-            (*tail).max(committed_end(&opened.header))
-        };
-        let (file, cut_at) = (self.file.clone(), *tail);
-        blocking::unblock(move || -> io::Result<()> {
-            let file = fs::OpenOptions::new().write(true).open(&file)?;
-            if file.metadata()?.len() > cut_at {
-                file.set_len(cut_at)?;
-            }
-            Ok(())
-        })
-        .await?;
-        // The working copy is now a draft of whichever commit is on disk: the pending one if it
-        // landed, the one before if not.
+    /// After a commit fails: the working copy is a draft of whichever commit is on disk, the
+    /// pending one if it `landed`, the one before if not.
+    async fn settle_failed_commit(&self, landed: bool) -> Result<()> {
         let pool = self.db_pool.clone();
         blocking::unblock(move || -> Result<()> {
             let mut connection = pool.get()?;
@@ -331,8 +226,7 @@ impl MediaPack {
             tx.commit()?;
             Ok(())
         })
-        .await?;
-        Ok(())
+        .await
     }
 
     /// Commits the working copy to the pack. Always an append (`design/pack-storage.md`, "An
@@ -349,9 +243,9 @@ impl MediaPack {
         if self.is_saved() {
             return Ok(());
         }
-        self.cancel_compaction();
-        let _save_guard = self.save_serial.lock().await;
-        self.check_offsets_current()?;
+        self.file.cancel_compaction();
+        let serial = self.file.serial().await;
+        self.file.check_offsets_current()?;
         // Another queued save may already have persisted the current revision.
         if self.is_saved() {
             return Ok(());
@@ -359,9 +253,9 @@ impl MediaPack {
         let path = self.path.clone().expect("checked above");
         self.ensure_name(&path).await?;
         let save_started = Instant::now();
-        let result = self.append().await;
+        let result = self.append(&serial).await;
         if result.is_ok() {
-            self.clear_garbage().await;
+            self.file.clear_garbage(&serial).await;
         }
         tracing::info!(
             phase = "save_total",
@@ -374,13 +268,13 @@ impl MediaPack {
 
     /// An untitled draft's first save: commits its index in the draft's own pack, which already
     /// holds its media, clears what the draft let go of, and moves that pack to `path` (a rename
-    /// where it can, a copy across filesystems). The caller holds `save_serial`.
-    async fn first_save(&self, path: &Path) -> Result<()> {
+    /// where it can, a copy across filesystems).
+    async fn first_save(&self, serial: &Serial<'_>, path: &Path) -> Result<()> {
         self.ensure_name(path).await?;
-        self.append().await?;
+        self.append(serial).await?;
         // Media the draft imported and then let go of would otherwise leave with the pack.
-        self.clear_garbage().await;
-        let (from, to) = (self.file.clone(), path.to_path_buf());
+        self.file.clear_garbage(serial).await;
+        let (from, to) = (self.file.path().to_path_buf(), path.to_path_buf());
         blocking::unblock(move || move_file(&from, &to)).await?;
         Ok(())
     }
@@ -388,10 +282,11 @@ impl MediaPack {
     /// Writes the working copy, as it is now, to a fresh pack at `path`, its own `seq` from 1:
     /// exports its index in a pinned read (as a save does), copies the media that index has into
     /// the new file back to back, and commits the index there with the media's new offsets. The
-    /// pack this one is of isn't touched. `on_progress` gets bytes copied and bytes to copy. The
-    /// caller holds `save_serial`, so nothing moves or clears the media being copied.
+    /// pack this one is of isn't touched. `on_progress` gets bytes copied and bytes to copy.
+    /// Holding `serial`, so nothing moves or clears the media being copied.
     async fn write_copy(
         &self,
+        _serial: &Serial<'_>,
         path: &Path,
         on_progress: impl Fn(u64, u64) + Send + Sync + 'static,
     ) -> Result<()> {
@@ -405,7 +300,7 @@ impl MediaPack {
         self.ensure_name(path).await?;
         self.export_pinned(&generation, &runtime_path).await?;
 
-        let (from, to) = (self.file.clone(), path.to_path_buf());
+        let (from, to) = (self.file.path().to_path_buf(), path.to_path_buf());
         let (file, index, index_offset) = blocking::unblock(move || -> Result<_> {
             let media = compact::index_media(&runtime_path)?;
             let ranges: Vec<(u64, u64)> = media
@@ -462,20 +357,147 @@ impl MediaPack {
             return Ok(None);
         }
 
-        self.cancel_compaction();
+        self.file.cancel_compaction();
         {
-            let _save_guard = self.save_serial.lock().await;
-            self.check_offsets_current()?;
+            let serial = self.file.serial().await;
+            self.file.check_offsets_current()?;
             if self.path.is_none() {
-                self.first_save(path).await?;
+                self.first_save(&serial, path).await?;
                 // Moved away: the draft's folder goes when this is dropped.
                 self.working_copy.delete.store(true, Ordering::SeqCst);
             } else {
-                self.write_copy(path, on_progress).await?;
+                self.write_copy(&serial, path, on_progress).await?;
             }
         }
         let opened = Self::open_internal(path.to_path_buf(), &self.data_dir, true).await?;
         Ok(Some(opened))
+    }
+}
+
+impl PackFile {
+    /// Commits `index` (whose media is `index_ranges`), one `seq` after the header in memory, and
+    /// makes the result the header in memory. Under the append lock, so nothing is appended
+    /// between the index and its header, which is what lets a torn header be rebuilt from the
+    /// trailer at the end of the file.
+    ///
+    /// The index goes in the space before the current index when it fits there and nothing has
+    /// been appended since ([`reuse_offset`]), and the file is cut off after it once its header
+    /// is durable. Otherwise it goes at the tail.
+    ///
+    /// If it fails, the file is cut off at the tail before the lock goes, so an import can't
+    /// append over an index whose header may have landed (see [`resync`](Self::resync)).
+    ///
+    /// On success, `index_ranges` are what's committed, for clearing garbage. The caller holds
+    /// [`serial`](Self::serial).
+    pub(super) async fn commit(
+        &self,
+        _serial: &Serial<'_>,
+        index: &[u8],
+        index_ranges: &RangeSet,
+    ) -> Result<Header> {
+        self.check_offsets_current()?;
+        let mut tail = self.tail.lock().await;
+        let previous = self.header.read().unwrap().clone();
+        let reused = self
+            .reusable_offset(&previous, *tail, index.len() as u64, index_ranges)
+            .await?;
+        if let Some(offset) = reused {
+            // What was cleared from here on is about to hold this index, or be cut off and
+            // appended to again, so it's no longer known to be clear.
+            self.forget_cleared_from(offset);
+        }
+        let result = async {
+            let mut file = OpenOptions::new().write(true).open(&self.path).await?;
+            match reused {
+                None => commit_index(&mut file, &previous, *tail, index, &self.path, true).await,
+                Some(offset) => {
+                    // A torn header is repaired from the trailer at the end of the file, which
+                    // has to be the previous commit's. A crash before an earlier cut can have
+                    // left an older index past it.
+                    let end = committed_end(&previous);
+                    if file.metadata().await?.len() > end {
+                        file.set_len(end).await?;
+                        file.sync_all().await?;
+                    }
+                    let committed =
+                        commit_index(&mut file, &previous, offset, index, &self.path, false)
+                            .await?;
+                    // The previous index is garbage now. Unsynced: if a crash undoes this, the
+                    // next commit cuts it off (above) or writes over it.
+                    file.set_len(committed.index_end()).await?;
+                    failpoints::hit(&self.path, Step::CutOff)?;
+                    Ok(committed)
+                }
+            }
+        }
+        .await;
+        match result {
+            Ok(committed) => {
+                *tail = committed.index_end();
+                *self.header.write().unwrap() = committed.clone();
+                self.note_committed(Some(index_ranges.clone()), false);
+                Ok(committed)
+            }
+            Err(error) => {
+                if let Err(resync) = self.resync(&mut tail, reused.is_some()).await {
+                    tracing::error!(
+                        "could not re-read the pack header after a failed commit: {resync:#}"
+                    );
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// After a commit fails, holding the append lock: makes the in-memory header match the pack
+    /// on disk, and cuts off the index the commit wrote past the tail. Whether the commit landed
+    /// is whether the header changed.
+    ///
+    /// A failure before the header write leaves the previous commit in force, and the new index
+    /// as garbage after the tail. One during or after the header write may have committed: then
+    /// the committed end is past the tail, and becomes the tail. Media appended before the
+    /// commit, committed or not, lies before the tail and is left alone.
+    ///
+    /// `reused`: the commit put its index before the previous one. If it landed, nothing past
+    /// its trailer is needed (that's what let it go there), so that's the new tail. If not, the
+    /// previous index is still at the end of the file, untouched.
+    async fn resync(&self, tail: &mut u64, reused: bool) -> Result<()> {
+        let file = self.path.clone();
+        let opened = blocking::unblock(move || -> Result<_> {
+            let mut file = fs::OpenOptions::new().read(true).write(true).open(&file)?;
+            Ok(shared::pack::open_for_writing(&mut file)?)
+        })
+        .await?;
+        let landed = {
+            let mut header = self.header.write().unwrap();
+            let landed = *header != opened.header;
+            if landed {
+                tracing::warn!(
+                    "a failed save's commit reached the disk; continuing from seq {}",
+                    opened.header.seq
+                );
+                // What that commit references isn't known here, so clearing waits for the next
+                // one.
+                self.note_committed(None, false);
+            }
+            *header = opened.header.clone();
+            landed
+        };
+        *tail = if landed && reused {
+            committed_end(&opened.header)
+        } else {
+            (*tail).max(committed_end(&opened.header))
+        };
+        let (file, cut_at) = (self.path.clone(), *tail);
+        blocking::unblock(move || -> io::Result<()> {
+            let file = fs::OpenOptions::new().write(true).open(&file)?;
+            if file.metadata()?.len() > cut_at {
+                file.set_len(cut_at)?;
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(())
     }
 }
 

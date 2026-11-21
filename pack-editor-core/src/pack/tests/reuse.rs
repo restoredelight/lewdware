@@ -78,12 +78,12 @@ impl Scenario {
         let a = insert_staged_audio(&pack, A).await;
         let b = insert_staged_audio(&pack, B).await;
         pack.save().await.unwrap();
-        assert_eq!(pack.header.read().unwrap().index_offset, MEDIA_END);
+        assert_eq!(pack.file.header().index_offset, MEDIA_END);
         pack.session()
             .set_metadata(MetadataField::Title("Two".into()))
             .unwrap();
         pack.save().await.unwrap();
-        let header = pack.header.read().unwrap().clone();
+        let header = pack.file.header().clone();
         assert!(header.index_offset > MEDIA_END, "the second commit appends");
         pack.session()
             .set_metadata(MetadataField::Title("Three".into()))
@@ -120,7 +120,7 @@ fn commits_without_media_alternate_between_two_places_and_the_file_stops_growing
         for round in 0..6 {
             pack.set_pack_data("edit", vec![round]).unwrap();
             pack.save().await.unwrap();
-            let header = pack.header.read().unwrap().clone();
+            let header = pack.file.header().clone();
             assert_eq!(
                 file_len(&scenario.path),
                 header.index_end(),
@@ -160,10 +160,10 @@ fn commits_without_media_alternate_between_two_places_and_the_file_stops_growing
 fn a_commit_after_an_import_appends() {
     smol::block_on(async {
         let scenario = Scenario::new().await;
-        let end = committed_end(&scenario.pack.header.read().unwrap());
+        let end = committed_end(&scenario.pack.file.header());
         let c = insert_staged_audio(&scenario.pack, &[0xc3; 700]).await;
         scenario.pack.save().await.unwrap();
-        let header = scenario.pack.header.read().unwrap().clone();
+        let header = scenario.pack.file.header().clone();
         assert_eq!(header.index_offset, end + 700);
         assert_eq!(engine_view(&scenario.path).unwrap().1[&c], vec![0xc3; 700]);
         // The import sits straight before that index, so the next commit has no room there either
@@ -172,7 +172,7 @@ fn a_commit_after_an_import_appends() {
         for round in 0..2 {
             scenario.pack.set_pack_data("edit", vec![round]).unwrap();
             scenario.pack.save().await.unwrap();
-            places.push(scenario.pack.header.read().unwrap().index_offset);
+            places.push(scenario.pack.file.header().index_offset);
         }
         assert_eq!(places, vec![header.index_end(), end + 700]);
         assert_eq!(engine_view(&scenario.path).unwrap().1[&c], vec![0xc3; 700]);
@@ -187,7 +187,7 @@ fn an_index_doesnt_go_over_media_undo_can_bring_back() {
         let scenario = Scenario::new().await;
         scenario.pack.session().remove_files(&[scenario.b]).unwrap();
         scenario.pack.save().await.unwrap();
-        assert_eq!(scenario.pack.header.read().unwrap().index_offset, MEDIA_END);
+        assert_eq!(scenario.pack.file.header().index_offset, MEDIA_END);
         scenario.pack.session().undo().unwrap();
         scenario.pack.save().await.unwrap();
         assert_eq!(engine_view(&scenario.path).unwrap().1, scenario.media());
@@ -202,12 +202,12 @@ fn a_reused_space_is_cleared_again_once_its_index_is_replaced() {
     smol::block_on(async {
         let scenario = Scenario::new().await;
         scenario.pack.save().await.unwrap();
-        let reused = scenario.pack.header.read().unwrap().clone();
+        let reused = scenario.pack.file.header().clone();
         assert_eq!(reused.index_offset, MEDIA_END);
         scenario.pack.set_pack_data("edit", vec![1]).unwrap();
         scenario.pack.save().await.unwrap();
         assert_ne!(
-            scenario.pack.header.read().unwrap().index_offset,
+            scenario.pack.file.header().index_offset,
             reused.index_offset
         );
         let bytes = fs::read(&scenario.path).unwrap();
@@ -350,7 +350,7 @@ async fn crash_at(step: Step, expect: Expect) {
         );
         assert_eq!(
             file_len(&crashed),
-            reopened.header.read().unwrap().index_end(),
+            reopened.file.header().index_end(),
             "{label}: nothing left past the committed trailer"
         );
     }

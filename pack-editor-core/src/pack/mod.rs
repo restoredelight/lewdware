@@ -1,6 +1,7 @@
 mod behaviour;
 mod compact;
 mod failpoints;
+mod file;
 mod garbage;
 mod labels;
 mod media;
@@ -10,6 +11,7 @@ pub mod store;
 mod view;
 mod working_copy;
 
+use file::PackFile;
 pub use working_copy::SqliteConnectionManager;
 use working_copy::{Commit, WorkingCopy};
 
@@ -36,9 +38,9 @@ use std::{
 };
 
 use anyhow::{anyhow, bail, Result};
-use async_fs::{File, OpenOptions};
+use async_fs::File;
 use async_lock::{Mutex as AsyncMutex, RwLock};
-use futures_lite::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use futures_lite::io::{AsyncReadExt, AsyncSeekExt};
 use r2d2::{Pool, PooledConnection};
 use rusqlite::{params, vtab::array};
 use serde::{Deserialize, Serialize};
@@ -332,22 +334,8 @@ pub struct MediaPack {
     draft_id: Option<Uuid>,
     /// The pack file media is appended to and indexes are committed in: `path`, or for an
     /// untitled draft, a pack of its own in the draft's folder ([`draft_file`]).
-    file: PathBuf,
+    file: Arc<PackFile>,
     data_dir: PathBuf,
-    /// Taken (shared) by a preview to look up a file's offset and open the pack, and
-    /// (exclusively) by a compaction to rename its file over the pack and move the working
-    /// copy's offsets, so a preview sees both old or both new.
-    archive_io: Arc<RwLock<()>>,
-    /// Serialises what commits to the pack or rewrites it: saves, Save As, clearing garbage and
-    /// compaction. Taken before `tail`.
-    save_serial: Arc<AsyncMutex<()>>,
-    /// The append lock, guarding the end of the last append (`design/pack-storage.md`,
-    /// "Concurrency"). Imports hold it while they append media, a commit while it writes its
-    /// index and header there, and a compaction for as long as it copies. Nothing past it is
-    /// needed, so a failed commit cuts the file off here. Taken after `save_serial`, never
-    /// before.
-    tail: Arc<AsyncMutex<u64>>,
-    header: StdRwLock<Header>,
     dir: PathBuf,
     metadata: StdRwLock<Metadata>,
     db_pool: Pool<SqliteConnectionManager>,
@@ -358,14 +346,6 @@ pub struct MediaPack {
     /// ever moves forward, so a save that finishes late can't mark newer edits saved.
     saved_revision: AtomicU64,
     closing: AtomicBool,
-    /// Bumped to cancel a running compaction: by a save (which shouldn't wait for one), and by
-    /// [`cancel_compaction`](Self::cancel_compaction). A compaction stops once it sees this move.
-    compaction_epoch: Arc<AtomicU64>,
-    /// A compaction renamed its file over the pack but the working copy couldn't take in the new
-    /// offsets. Saves and compactions refuse until the pack is reopened.
-    stale_offsets: AtomicBool,
-    /// What's committed and what's been cleared, for clearing garbage (`garbage.rs`).
-    garbage: std::sync::Mutex<garbage::GarbageState>,
     working_copy: Arc<WorkingCopy>,
     /// Opening found a draft made against a version of the pack that no longer exists, and
     /// discarded it.
@@ -584,9 +564,7 @@ impl MediaPack {
             blocking::unblock(move || -> Result<Header> {
                 if !file.is_file() {
                     // A draft from a build before imports went into a pack of its own.
-                    let header = Header::new();
-                    fs::write(&file, header.to_buf())?;
-                    return Ok(header);
+                    return Ok(PackFile::create(&file)?);
                 }
                 let mut opened = fs::OpenOptions::new().read(true).write(true).open(&file)?;
                 Ok(shared::pack::open_for_writing(&mut opened)?.header)
@@ -635,20 +613,13 @@ impl MediaPack {
         title: &str,
         creator: Option<String>,
     ) -> Result<Self> {
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&path)
-            .await?;
-
+        // The lock first: a pack open in another editor isn't written over.
         let lock_path = path.with_added_extension("lock");
         let lock = Lock::new(lock_path)?;
-        let header = Header::new();
-
-        file.write_all(&header.to_buf()).await?;
-        file.flush().await?;
+        let header = {
+            let path = path.clone();
+            blocking::unblock(move || PackFile::create(&path)).await?
+        };
 
         let metadata = Metadata {
             title: title.to_string(),
@@ -691,7 +662,7 @@ impl MediaPack {
             Some(path) => path.clone(),
             None => {
                 let file = draft_file(&dir);
-                fs::write(&file, header.to_buf())?;
+                PackFile::create(&file)?;
                 file
             }
         };
@@ -736,15 +707,20 @@ impl MediaPack {
     }
 
     fn assemble(parts: Assembled) -> Self {
+        let writer = Arc::new(working_copy::WorkingMedia::new(parts.db_pool.clone()));
+        let file = PackFile::new(
+            parts.file,
+            parts.dir.clone(),
+            parts.header,
+            parts.tail,
+            parts.committed,
+            writer,
+        );
         Self {
             path: parts.path,
             draft_id: parts.draft_id,
-            file: parts.file,
+            file: Arc::new(file),
             data_dir: parts.data_dir,
-            archive_io: Arc::new(RwLock::new(())),
-            save_serial: Arc::new(AsyncMutex::new(())),
-            tail: Arc::new(AsyncMutex::new(parts.tail)),
-            header: StdRwLock::new(parts.header),
             dir: parts.dir,
             metadata: StdRwLock::new(parts.metadata),
             db_pool: parts.db_pool,
@@ -752,12 +728,6 @@ impl MediaPack {
             revision: AtomicU64::new(1),
             saved_revision: AtomicU64::new(if parts.saved { 1 } else { 0 }),
             closing: AtomicBool::new(false),
-            compaction_epoch: Arc::new(AtomicU64::new(0)),
-            stale_offsets: AtomicBool::new(false),
-            garbage: std::sync::Mutex::new(garbage::GarbageState {
-                committed: parts.committed,
-                ..Default::default()
-            }),
             working_copy: parts.working_copy,
             discarded_stale_draft: parts.discarded_stale_draft,
         }
@@ -950,8 +920,8 @@ impl MediaPack {
 
     pub fn get_view(&self) -> Result<MediaPackView> {
         Ok(MediaPackView {
-            file: self.file.clone(),
-            archive_io: self.archive_io.clone(),
+            file: self.file.path().to_path_buf(),
+            archive_io: self.file.archive_io.clone(),
             db_pool: self.db_pool.clone(),
         })
     }
@@ -1028,7 +998,7 @@ impl MediaPack {
     pub async fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
         self.cancel_compaction();
-        let _save = self.save_serial.lock().await;
+        let serial = self.file.serial().await;
         // History goes with the editor (it's reset on the next open anyway), and so does the
         // deleted media only it kept: what that media held in the pack is garbage now.
         let pool = self.db_pool.clone();
@@ -1043,8 +1013,8 @@ impl MediaPack {
         if let Err(error) = dropped {
             tracing::warn!("could not drop history on close: {error:#}");
         }
-        if self.garbage.lock().unwrap().wrote_this_session {
-            self.clear_garbage().await;
+        if self.file.wrote_this_session() {
+            self.file.clear_garbage(&serial).await;
         }
     }
 
@@ -1054,7 +1024,7 @@ impl MediaPack {
         self.close().await;
         self.working_copy.delete.store(true, Ordering::SeqCst);
         if self.path.is_some() {
-            self.discard_uncommitted_media().await;
+            self.file.discard_uncommitted().await;
         }
     }
 

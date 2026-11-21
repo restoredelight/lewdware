@@ -43,11 +43,7 @@ fn appends_and_rewrites_commit_a_checked_index_and_advance_seq() {
         let data_dir = tempdir().unwrap();
         let path = tmp.path().join("seq.lwpack");
         let pack = new_test_pack(&path, data_dir.path(), "Seq").await;
-        assert_eq!(
-            pack.header.read().unwrap().seq,
-            0,
-            "a new pack has no commit yet"
-        );
+        assert_eq!(pack.file.header().seq, 0, "a new pack has no commit yet");
         assert_eq!(pack.name(), None, "named at the first save");
 
         let kept = insert_staged_audio(&pack, b"kept across every save").await;
@@ -77,12 +73,12 @@ fn appends_and_rewrites_commit_a_checked_index_and_advance_seq() {
             Some(name),
             "never derived again"
         );
-        assert_eq!(*pack.header.read().unwrap(), third);
+        assert_eq!(pack.file.header(), third);
         pack.close().await;
         drop(pack);
 
         let reopened = Arc::new(MediaPack::open(path, data_dir.path()).await.unwrap());
-        assert_eq!(*reopened.header.read().unwrap(), third);
+        assert_eq!(reopened.file.header(), third);
         let view = reopened.get_view().unwrap();
         assert_eq!(
             view.get_file_data(kept).await.unwrap().0,
@@ -116,7 +112,7 @@ fn opening_repairs_a_torn_header_from_the_trailer() {
                 .await
                 .unwrap(),
         );
-        assert_eq!(*reopened.header.read().unwrap(), header);
+        assert_eq!(reopened.file.header(), header);
         assert!(reopened.is_saved());
         let view = reopened.get_view().unwrap();
         assert_eq!(
@@ -181,7 +177,7 @@ fn save_as_of_a_saved_pack_is_a_plain_copy_with_the_same_name() {
             committed_metadata(&path).name,
             "the copy is the same pack until its author renames it"
         );
-        assert_eq!(*saved_as.header.read().unwrap(), copied);
+        assert_eq!(saved_as.file.header(), copied);
         assert_eq!(committed(&path), original, "the original is untouched");
         saved_as.close().await;
         drop(saved_as);
@@ -221,7 +217,7 @@ fn save_as_with_unsaved_changes_writes_a_fresh_pack() {
             copied.index_offset, HEADER_SIZE as u64,
             "no media, so the index follows the header"
         );
-        assert_eq!(*saved_as.header.read().unwrap(), copied);
+        assert_eq!(saved_as.file.header(), copied);
     })
 }
 
@@ -249,6 +245,6 @@ fn an_untitled_draft_first_saves_as_seq_one_and_gets_its_name() {
             committed_metadata(&destination).name.unwrap().as_str(),
             "some-one.draft"
         );
-        assert_eq!(*opened.header.read().unwrap(), header);
+        assert_eq!(opened.file.header(), header);
     })
 }

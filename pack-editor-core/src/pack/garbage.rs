@@ -8,9 +8,10 @@
 //!
 //! What's still needed, besides the header and the committed index and trailer:
 //! - the media the committed index references, which readers may be using;
-//! - every range the working copy's media takes: live media (imported straight into the pack,
-//!   so committed or not), and deleted media that undo can bring back. Close drops history (and
-//!   the deleted media only it kept) first, so what that media held is cleared then.
+//! - every range the writer's media takes ([`Writer::media_ranges`](super::file::Writer)): for
+//!   the editor, live media (imported straight into the pack, so committed or not), and deleted
+//!   media that undo can bring back. Close drops history (and the deleted media only it kept)
+//!   first, so what that media held is cleared then.
 //!
 //! Between compactions, garbage mostly grows: appends go at the end of the last append, past all
 //! of it, and nothing that becomes garbage is referenced again (deleted media that leaves the
@@ -18,12 +19,13 @@
 //! only touches what's new. A compaction starts a new file, and the tracking with it. The one
 //! exception is a commit whose index goes in the space before the previous one: it writes over
 //! garbage and cuts the file off, so it forgets what was cleared from there on
-//! ([`MediaPack::forget_cleared_from`]).
+//! ([`PackFile::forget_cleared_from`]).
 
 use std::{fs::File, io};
 
 use shared::pack::HEADER_SIZE;
 
+use super::file::{PackFile, Serial, Writer};
 use super::*;
 
 /// Half-open byte ranges, sorted and merged.
@@ -130,19 +132,14 @@ pub(super) fn index_file_media_ranges(path: &Path) -> Result<RangeSet> {
     index_media_ranges(&connection)
 }
 
-/// The ranges the working copy's media takes in the pack (deleted media undo can bring back
-/// included), thumbnails included.
-pub(super) fn working_media_ranges(connection: &rusqlite::Connection) -> Result<RangeSet> {
-    let mut statement = connection
-        .prepare("SELECT \"offset\", length + COALESCE(thumbnail_length, 0) FROM media")?;
-    let ranges = statement
-        .query_map([], |row| {
-            let offset: u64 = row.get(0)?;
-            let length: u64 = row.get(1)?;
-            Ok((offset, offset + length))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(RangeSet::from_ranges(ranges))
+/// The ranges the writer's media takes in the pack, thumbnails included.
+pub(super) fn writer_media_ranges(writer: &dyn Writer) -> Result<RangeSet> {
+    Ok(RangeSet::from_ranges(
+        writer
+            .media_ranges()?
+            .into_iter()
+            .map(|(offset, length)| (offset, offset + length)),
+    ))
 }
 
 /// The garbage in a pack committed by `header`: everything between the header and the committed
@@ -424,28 +421,28 @@ fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<()> 
     Ok(())
 }
 
-impl MediaPack {
+impl PackFile {
     /// Clears the garbage nothing needs any more (see the module docs).
     ///
-    /// The caller holds `save_serial`: clearing must never overlap a save or a compaction, which
-    /// move the committed end, add media, and for a compaction swap the file. A
-    /// failure is logged, not returned: the pack is correct either way, and the next pass tries
-    /// again.
-    pub(super) async fn clear_garbage(&self) {
+    /// Holding `serial`: clearing must never overlap a commit or a compaction, which move the
+    /// committed end, add media, and for a compaction swap the file. A failure is logged, not
+    /// returned: the pack is correct either way, and the next pass tries again.
+    pub(super) async fn clear_garbage(&self, _serial: &Serial<'_>) {
         if let Err(error) = self.try_clear_garbage(false).await {
             tracing::warn!("could not clear garbage from the pack: {error:#}");
         }
     }
 
-    /// Throws away whatever the pack holds past its last commit, for a draft being thrown away:
-    /// cuts the file off at the committed end, and clears everything before it the committed
-    /// index doesn't reference (the working copy is going, so what it points at isn't needed).
-    pub(super) async fn discard_uncommitted_media(&self) {
-        let _save = self.save_serial.lock().await;
-        let end = save::committed_end(&self.header.read().unwrap());
+    /// Throws away whatever the pack holds past its last commit, for a writer that's going away
+    /// without committing: cuts the file off at the committed end, and clears everything before
+    /// it the committed index doesn't reference (the writer is going, so what it points at isn't
+    /// needed).
+    pub(super) async fn discard_uncommitted(&self) {
+        let _serial = self.serial().await;
+        let end = save::committed_end(&self.header());
         {
             let mut tail = self.tail.lock().await;
-            let file = self.file.clone();
+            let file = self.path.clone();
             let cut = blocking::unblock(move || -> io::Result<()> {
                 let file = fs::OpenOptions::new().write(true).open(&file)?;
                 if file.metadata()?.len() > end {
@@ -466,7 +463,7 @@ impl MediaPack {
     }
 
     async fn try_clear_garbage(&self, ignore_working: bool) -> Result<()> {
-        let path = self.file.clone();
+        let path = self.path.clone();
         let (committed, cleared, punch) = {
             let state = self.garbage.lock().unwrap();
             #[cfg(test)]
@@ -478,14 +475,14 @@ impl MediaPack {
                 None => return Ok(()),
             }
         };
-        let header = self.header.read().unwrap().clone();
-        let pool = self.db_pool.clone();
+        let header = self.header();
+        let writer = self.writer.clone();
         let started = Instant::now();
         let (newly_cleared, bytes, result) =
             blocking::unblock(move || -> Result<(Cleared, u64, io::Result<()>)> {
                 let working = match ignore_working {
                     true => RangeSet::default(),
-                    false => working_media_ranges(&*pool.get()?)?,
+                    false => writer_media_ranges(&*writer)?,
                 };
                 let to_clear = garbage(&header, &committed.union(&working)).subtract(&cleared);
                 if to_clear.is_empty() {
@@ -531,8 +528,8 @@ impl MediaPack {
         let Some(committed) = self.garbage.lock().unwrap().committed.clone() else {
             return Ok(None);
         };
-        let pool = self.db_pool.clone();
-        let working = blocking::unblock(move || working_media_ranges(&*pool.get()?)).await?;
+        let writer = self.writer.clone();
+        let working = blocking::unblock(move || writer_media_ranges(&*writer)).await?;
         let needed = committed.union(&working).union(index_ranges);
         Ok(save::reuse_offset(previous, &needed, length))
     }
@@ -559,6 +556,12 @@ impl MediaPack {
             .iter()
             .map(|(start, end)| end - start)
             .sum()
+    }
+
+    /// Whether this session committed or appended anything, so there may be garbage to clear at
+    /// close.
+    pub(super) fn wrote_this_session(&self) -> bool {
+        self.garbage.lock().unwrap().wrote_this_session
     }
 
     /// After media is appended to the pack: there's something for close to clear if it's let go.

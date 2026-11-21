@@ -379,3 +379,45 @@ pub(super) fn find_moved(
     }
     None
 }
+
+/// The editor's [`Writer`](super::file::Writer): what the working copy has in the pack, and
+/// following a compaction there.
+pub(super) struct WorkingMedia {
+    pool: Pool<SqliteConnectionManager>,
+}
+
+impl WorkingMedia {
+    pub fn new(pool: Pool<SqliteConnectionManager>) -> Self {
+        Self { pool }
+    }
+}
+
+impl super::file::Writer for WorkingMedia {
+    /// Every media row, deleted ones included: undo can bring those back, so their bytes stay.
+    fn media_ranges(&self) -> Result<Vec<(u64, u64)>> {
+        let connection = self.pool.get()?;
+        let mut statement = connection
+            .prepare("SELECT \"offset\", length + COALESCE(thumbnail_length, 0) FROM media")?;
+        let ranges = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(ranges)
+    }
+
+    fn compaction_pending(
+        &self,
+        pending: &Commit,
+        moved: &std::collections::HashMap<u64, u64>,
+    ) -> Result<()> {
+        record_pending_compaction(&mut *self.pool.get()?, pending, moved)
+    }
+
+    fn compacted(&self, pending: &Commit) -> Result<()> {
+        let mut connection = self.pool.get()?;
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        apply_stashed_offsets(&tx)?;
+        advance_base(&tx, pending)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
