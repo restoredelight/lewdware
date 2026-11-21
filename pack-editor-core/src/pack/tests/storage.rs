@@ -95,7 +95,7 @@ impl Scenario {
 /// Copies the pack and the editor's data folder the way a crash at this instant would leave
 /// them, into `into`. Lock files are left out: a crashed process holds no locks. Working copies
 /// are keyed by the pack's path, so the pack's moves to the copy's key.
-fn crash_image(pack: &Path, data: &Path, into: &Path) {
+pub(super) fn crash_image(pack: &Path, data: &Path, into: &Path) {
     let copy = into.join("pack.lwpack");
     fs::copy(pack, &copy).unwrap();
     let image = into.join("data");

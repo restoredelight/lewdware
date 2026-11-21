@@ -1,6 +1,7 @@
 mod behaviour;
 mod cleanup;
 mod content;
+mod edit;
 mod format;
 mod labels;
 mod library;
@@ -217,7 +218,7 @@ pub(super) async fn insert_staged_audio(pack: &MediaPack, content: &[u8]) -> u64
 }
 
 /// A minimal audio row for `content`, named with a fresh UUID (`media.file_name` is UNIQUE).
-fn raw_audio(content: &[u8]) -> RawMedia {
+pub(super) fn raw_audio(content: &[u8]) -> RawMedia {
     RawMedia {
         file_name: Uuid::new_v4().to_string(),
         file_type: "audio".to_string(),

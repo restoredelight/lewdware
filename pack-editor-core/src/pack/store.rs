@@ -3,19 +3,21 @@
 //!
 //! The ops (`super::ops`, `super::behaviour`) say what an edit changes, once, and write it through
 //! a [`Store`], which decides what else happens with it. The editor's store, [`History`], makes
-//! each edit an undo entry and only soft-deletes media, so undo can bring a file back. A headless
-//! store for `lw pack` will run the same ops as plain transactions on a committed index, and
-//! delete for real.
+//! each edit an undo entry and only soft-deletes media, so undo can bring a file back.
+//! [`Plain`], `lw pack`'s, runs the same ops as plain transactions on a committed index (see
+//! `super::edit`), and deletes for real.
 //!
 //! The ops read media through the `live_media` view, never `media` itself, so they don't depend
 //! on whether a store soft-deletes: in the working copy it leaves out the rows with `deleted`
-//! set, and in a committed index (which has no such rows, or column) it will be all of them.
+//! set, and in a committed index (which has no such rows, or column) it's all of them.
 //! Writes to a file's own row (renaming it, setting its source) still go to `media`.
 
 use std::{ops::Deref, rc::Rc};
 
 use anyhow::Result;
-use rusqlite::{params, types::Value, vtab::array::Array, Connection, Transaction};
+use rusqlite::{
+    params, types::Value, vtab::array::Array, Connection, Transaction, TransactionBehavior,
+};
 
 use crate::history;
 
@@ -100,11 +102,68 @@ impl Store for History<'_> {
         if ids.is_empty() {
             return Ok(());
         }
-        let ids: Array = Rc::new(ids.iter().map(|id| Value::Integer(*id as i64)).collect());
         tx.execute(
             "UPDATE media SET deleted = TRUE WHERE id IN (SELECT value FROM rarray(?))",
-            params![ids],
+            params![id_array(ids)],
         )?;
         Ok(())
     }
+}
+
+/// `lw pack`'s store, on a committed index (`super::edit::PackEdit`): every edit is one plain
+/// transaction, and removing a file deletes its row. The schema's cascades take its tags,
+/// artists and behaviour rows with it, and empty the slots that pointed at it, which is what the
+/// editor's export makes of a deleted file.
+#[derive(Clone, Copy)]
+pub struct Plain<'a>(pub &'a Connection);
+
+impl Deref for Plain<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.0
+    }
+}
+
+impl Store for Plain<'_> {
+    fn write_with_media_refs<T>(
+        &self,
+        _label: &str,
+        _storage_bytes: u64,
+        operation: impl FnOnce(&Transaction<'_>) -> Result<(T, Vec<u64>)>,
+    ) -> Result<(T, bool)> {
+        let before = self.0.total_changes();
+        let tx = Transaction::new_unchecked(self.0, TransactionBehavior::Immediate)?;
+        let (value, _) = operation(&tx)?;
+        tx.commit()?;
+        Ok((value, self.0.total_changes() != before))
+    }
+
+    fn remove_media<T>(
+        &self,
+        _label: &str,
+        ids: &[u64],
+        operation: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let tx = Transaction::new_unchecked(self.0, TransactionBehavior::Immediate)?;
+        let value = operation(&tx)?;
+        self.delete_media(&tx, ids)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    fn delete_media(&self, tx: &Transaction<'_>, ids: &[u64]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        tx.execute(
+            "DELETE FROM media WHERE id IN (SELECT value FROM rarray(?))",
+            params![id_array(ids)],
+        )?;
+        Ok(())
+    }
+}
+
+fn id_array(ids: &[u64]) -> Array {
+    Rc::new(ids.iter().map(|id| Value::Integer(*id as i64)).collect())
 }

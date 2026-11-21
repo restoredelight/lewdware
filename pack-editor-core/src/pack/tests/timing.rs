@@ -330,5 +330,25 @@ fn save_timing() {
                 .len() as f64
                 / 1e6
         );
+
+        // The same pack edited without the editor, as `lw pack` will (`design/lw-pack.md`, 11c).
+        let path = pack.path().unwrap().to_path_buf();
+        pack.close().await;
+        drop(pack);
+        let (mut opens, mut edits, mut commits) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..RUNS {
+            let start = Instant::now();
+            let edit = crate::pack::PackEdit::open(&path, dir.path(), Default::default()).unwrap();
+            opens.push(start.elapsed());
+            let start = Instant::now();
+            ops::add_tag_to_files(&edit.store(), &[1], &format!("lw-{i}")).unwrap();
+            edits.push(start.elapsed());
+            let start = Instant::now();
+            edit.commit().await.unwrap();
+            commits.push(start.elapsed());
+        }
+        report("lw: open", opens);
+        report("lw: tag one file", edits);
+        report("lw: commit", commits);
     })
 }

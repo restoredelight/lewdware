@@ -402,24 +402,28 @@ pub fn drop_history(tx: &rusqlite::Transaction<'_>) -> Result<()> {
 /// compaction, whose index is the committed one with its media moved, and for Save As.
 pub fn set_runtime_generation(runtime: &Connection, generation: &str) -> Result<()> {
     runtime.execute(
-        "UPDATE pack_data SET blob = ? WHERE name = ?",
-        params![generation.as_bytes(), ARCHIVE_GENERATION_KEY],
+        "INSERT INTO pack_data (name, blob) VALUES (?1, ?2)
+         ON CONFLICT (name) DO UPDATE SET blob = ?2",
+        params![ARCHIVE_GENERATION_KEY, generation.as_bytes()],
     )?;
     Ok(())
 }
 
 /// The archive generation a runtime index (a pack's embedded database) was committed with.
 pub fn runtime_generation(path: &Path) -> Result<Option<String>> {
-    runtime_marker(path, ARCHIVE_GENERATION_KEY)
-}
-
-fn runtime_marker(path: &Path, key: &str) -> Result<Option<String>> {
     let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     configure_connection(&connection)?;
-    let value: Option<Vec<u8>> = connection
-        .query_row("SELECT blob FROM pack_data WHERE name = ?", [key], |row| {
-            row.get(0)
-        })
+    generation_of(&connection)
+}
+
+/// [`runtime_generation`], of a runtime index already open.
+pub fn generation_of(runtime: &Connection) -> Result<Option<String>> {
+    let value: Option<Vec<u8>> = runtime
+        .query_row(
+            "SELECT blob FROM pack_data WHERE name = ?",
+            [ARCHIVE_GENERATION_KEY],
+            |row| row.get(0),
+        )
         .optional()?;
     value
         .map(|value| String::from_utf8(value).map_err(Into::into))

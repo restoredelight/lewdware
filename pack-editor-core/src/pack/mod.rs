@@ -1,5 +1,6 @@
 mod behaviour;
 mod compact;
+mod edit;
 mod failpoints;
 mod file;
 mod garbage;
@@ -17,10 +18,11 @@ use working_copy::{Commit, WorkingCopy};
 
 pub use behaviour::behaviour_edit_on;
 pub use compact::{CompactWhen, Compacted};
+pub use edit::{OpenOptions as EditOptions, PackEdit};
 pub use labels::MediaUsage;
 pub use media::{read_files, RawMedia};
 pub use save::UNTITLED_TITLE;
-pub use store::{History, Store};
+pub use store::{History, Plain, Store};
 
 #[cfg(test)]
 use view::resolve_range;
