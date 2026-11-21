@@ -1,6 +1,7 @@
 {
   "$schema": "../../docs/src/data/config.schema.json",
-  "id": "e27d4a49-630b-4d9d-a5ee-c2b5cc8c365b",
+  // Players' settings and saved progress follow this id. Changing it starts them fresh.
+  "id": "lewdware-dev.theme-gallery",
   "name": "Theme gallery",
   "version": "0.1.0",
   "author": "restoredelight",

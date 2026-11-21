@@ -18,7 +18,6 @@ use shared::{
     encode::{HardwareEncoder, encode_file, hash_file},
     pack::{Header, write_header, write_index},
 };
-use uuid::Uuid;
 
 /// Writes `conversion` out as a `.lwpack` at `output_path`, pulling media bytes from `source` and
 /// re-encoding each one via `encoder`. Returns the number of media files actually written (may be
@@ -155,7 +154,6 @@ pub fn write_pack(
     let db_bytes = fs::read(&db_path).with_context(|| format!("reading {}", db_path.display()))?;
     let header = Header {
         seq: 1,
-        id: Uuid::new_v4(),
         index_offset,
         index_length: db_bytes.len() as u64,
     };

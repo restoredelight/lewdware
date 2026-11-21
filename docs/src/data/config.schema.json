@@ -7,8 +7,14 @@
   "properties": {
     "id": {
       "type": "string",
-      "format": "uuid",
-      "description": "Stable identity for this mode, used to scope lewdware.storage across restarts and rebuilds. Generated once by `lw mode new` -- never edit this by hand."
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9]+(-[a-z0-9]+)*)*$",
+      "maxLength": 64,
+      "description": "The mode's identity, e.g. \"you.mode-name\": lowercase letters, digits and hyphens, in dot-separated parts. Players' settings and saved progress follow it, so changing it starts them fresh. A rebuilt mode with the same id replaces the old one in a pack. Ids starting with \"lewdware.\" are kept for Lewdware's own modes."
+    },
+    "scope": {
+      "enum": ["pack", "global"],
+      "default": "pack",
+      "description": "Whether players' settings and saved progress are kept separately for each pack this mode runs with (\"pack\"), or shared across all of them (\"global\")."
     },
     "name": {
       "description": "The name of the mode",

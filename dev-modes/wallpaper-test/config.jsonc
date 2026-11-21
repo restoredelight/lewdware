@@ -1,5 +1,6 @@
 {
-  "id": "cc5aa4f1-6bbb-476a-9a48-645b4d651742",
+  // Players' settings and saved progress follow this id. Changing it starts them fresh.
+  "id": "lewdware-dev.wallpaper-test",
   "name": "Wallpaper test",
   "version": "0.1.0",
   "include": ["src"],

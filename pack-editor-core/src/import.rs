@@ -427,7 +427,7 @@ mod tests {
             load_test_zip(&dir).unwrap_or_else(|e| panic!("metadata-only pack is valid: {e}"));
         assert!(output.media.is_empty());
         assert_eq!(output.behaviour.content, Content::default());
-        assert_eq!(output.metadata.name, "Empty on purpose");
+        assert_eq!(output.metadata.title, "Empty on purpose");
     }
 
     /// Edgeware's own importer treats the standard media directories as pack markers even when

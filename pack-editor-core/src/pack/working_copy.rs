@@ -127,7 +127,6 @@ pub(super) struct Commit {
 /// What a working copy says it's a draft of (`editor_state`).
 #[derive(Debug, Default)]
 pub(super) struct Record {
-    pub pack_id: Option<Uuid>,
     pub pack_path: Option<PathBuf>,
     pub base: Option<Commit>,
     pub pending: Option<Commit>,
@@ -140,30 +139,27 @@ impl Record {
     pub fn read(connection: &rusqlite::Connection) -> Result<Self> {
         let row = connection
             .query_row(
-                "SELECT pack_id, pack_path, base_seq, base_generation, pending_seq,
+                "SELECT pack_path, base_seq, base_generation, pending_seq,
                         pending_generation, current_state_id IS NOT saved_state_id
                  FROM editor_state WHERE singleton = 1",
                 [],
                 |row| {
                     Ok((
                         row.get::<_, Option<String>>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<u64>>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, Option<u64>>(4)?,
-                        row.get::<_, Option<String>>(5)?,
-                        row.get::<_, bool>(6)?,
+                        row.get::<_, Option<u64>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<u64>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, bool>(5)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((id, path, base_seq, base_generation, pending_seq, pending_generation, dirty)) =
-            row
+        let Some((path, base_seq, base_generation, pending_seq, pending_generation, dirty)) = row
         else {
             return Ok(Self::default());
         };
         Ok(Self {
-            pack_id: id.and_then(|id| Uuid::parse_str(&id).ok()),
             pack_path: path.map(PathBuf::from),
             base: base_seq.map(|seq| Commit {
                 seq,
@@ -195,14 +191,13 @@ impl Record {
     }
 
     /// Whether a draft recorded against this is still a draft of the pack as it is on disk: the
-    /// pack is the one it was made from (same `id`), at the commit it was based on or at one it
-    /// was committing when it stopped. Anything else means the pack changed underneath it.
+    /// pack is at the commit it was based on, or at one it was committing when it stopped.
+    /// Anything else means the pack changed underneath it. The commit's generation is random
+    /// for each commit, so it's what tells packs apart; there's no need to compare the packs'
+    /// names as well.
     ///
     /// `generation` is `None` when the pack's index can't be read; the `seq` alone decides then.
-    pub fn is_draft_of(&self, id: Uuid, on_disk: &Commit) -> bool {
-        if self.pack_id != Some(id) {
-            return false;
-        }
+    pub fn is_draft_of(&self, on_disk: &Commit) -> bool {
         let same = |commit: &Option<Commit>| {
             commit.as_ref().is_some_and(|commit| {
                 commit.seq == on_disk.seq
@@ -217,7 +212,6 @@ impl Record {
 /// any pending commit, which has either landed (and is `base`) or never will.
 pub(super) fn record_base(
     connection: &rusqlite::Connection,
-    id: Uuid,
     pack: Option<&Path>,
     base: &Commit,
 ) -> Result<()> {
@@ -228,10 +222,10 @@ pub(super) fn record_base(
             .into_owned()
     });
     connection.execute(
-        "UPDATE editor_state SET pack_id = ?, pack_path = ?, base_seq = ?, base_generation = ?,
+        "UPDATE editor_state SET pack_path = ?, base_seq = ?, base_generation = ?,
          pending_seq = NULL, pending_generation = NULL
          WHERE singleton = 1",
-        params![id.to_string(), path, base.seq, base.generation],
+        params![path, base.seq, base.generation],
     )?;
     Ok(())
 }
@@ -347,12 +341,11 @@ pub(super) fn settle_pending(
 }
 
 /// A pack that's been moved (or renamed) with a draft pending has no working copy at its new
-/// path. Its draft is in a working copy recording the same pack at the same commit, whose
+/// path. Its draft is in a working copy recording the same commit, whose
 /// recorded path no longer exists. Returns that folder, with the old path's lock held (when its
 /// folder is still there) so no editor that opened the pack before it moved still has it.
 pub(super) fn find_moved(
     data_dir: &Path,
-    id: Uuid,
     on_disk: &Commit,
     except: &Path,
 ) -> Option<(PathBuf, Option<Lock>)> {
@@ -370,7 +363,7 @@ pub(super) fn find_moved(
         let Some(old_path) = record.pack_path.clone() else {
             continue;
         };
-        if old_path.exists() || !record.is_draft_of(id, on_disk) {
+        if old_path.exists() || !record.is_draft_of(on_disk) {
             continue;
         }
         // An editor that had the pack open before it moved still holds this lock. With the old

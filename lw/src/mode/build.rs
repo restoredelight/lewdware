@@ -16,13 +16,18 @@ use crate::mode::{
 };
 
 #[derive(Args)]
-pub struct BuildArgs {}
+pub struct BuildArgs {
+    /// Allow an id starting with "lewdware.", which only the modes that ship with Lewdware use.
+    #[arg(long, hide = true)]
+    pub builtin: bool,
+}
 
-pub fn build(_args: BuildArgs) -> Result<()> {
+pub fn build(args: BuildArgs) -> Result<()> {
     let root = find_root()?;
 
     let root: &Path = &root;
     let config = read_config(root)?;
+    config::parse_mode_id(&config.id, args.builtin)?;
 
     let build_dir = root.join("build");
     fs::create_dir_all(&build_dir)?;
@@ -46,7 +51,7 @@ pub fn build(_args: BuildArgs) -> Result<()> {
 }
 
 pub fn build_to(file: &mut File, root: &Path, config: Config) -> Result<()> {
-    let mut header = Header::new(config.id);
+    let mut header = Header::new();
     file.write_all(&header.to_buf()?)?;
 
     let source_files = write_files(file, root, &config)?;
@@ -122,7 +127,8 @@ fn write_files(
 fn create_metadata(
     Config {
         include: _,
-        id: _,
+        id,
+        scope,
         name,
         description,
         version,
@@ -157,6 +163,10 @@ fn create_metadata(
     let entries = config::parse_entries(options).with_context(|| format!("Error in '{name}'"))?;
 
     Ok(mode::Metadata {
+        // Checked for reservation by `build`, which knows whether this is a built-in. `lw mode
+        // dev` builds too, and only needs it valid.
+        id: config::parse_mode_id(&id, true)?,
+        scope,
         name,
         description,
         version,
@@ -191,7 +201,8 @@ mod tests {
 
         let config_src = r#"{
             include: ["src"],
-            id: "3f6c9b1a-2b4a-4e3a-9c9b-1a2b4a4e3a9c",
+            id: "tester.roundtrip",
+            scope: "global",
             name: "roundtrip-test",
             description: "Explains what the roundtrip mode does",
             version: "0.1.0",
@@ -207,6 +218,8 @@ mod tests {
         tmp.seek(SeekFrom::Start(0)).unwrap();
         let (_, metadata) = read_mode_metadata(&mut tmp).unwrap();
 
+        assert_eq!(metadata.id.as_str(), "tester.roundtrip");
+        assert_eq!(metadata.scope, mode::Scope::Global);
         assert_eq!(metadata.name, "roundtrip-test");
         assert_eq!(
             metadata.description.as_deref(),

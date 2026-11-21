@@ -15,9 +15,10 @@ use shared::{
     pack::{read_index, Metadata as PackMetadata, RecommendedMode},
 };
 use tempfile::NamedTempFile;
-use uuid::Uuid;
 
 pub struct PackModeEntry {
+    /// The row in the pack, what `RecommendedMode::Pack` names. The mode's own id is
+    /// `metadata.id`.
     pub id: u64,
     pub metadata: Metadata,
 }
@@ -30,7 +31,6 @@ pub struct UploadedModeEntry {
 pub struct LoadedPack {
     /// The pack's index, copied out so SQLite can open it. Held for as long as the pack is.
     pub _db_file: NamedTempFile,
-    pub id: Uuid,
     pub metadata: PackMetadata,
     pub modes: Vec<PackModeEntry>,
     /// The pack's behaviour.json, or empty. Only the built-in default modes consult it.
@@ -51,7 +51,7 @@ impl LoadedPack {
 }
 
 pub fn load_pack(path: PathBuf) -> anyhow::Result<LoadedPack> {
-    let (header, index) = read_index(std::fs::File::open(&path)?)?;
+    let (_, index) = read_index(std::fs::File::open(&path)?)?;
 
     let mut db_file = NamedTempFile::new()?;
     db_file.as_file_mut().write_all(&index)?;
@@ -81,7 +81,6 @@ pub fn load_pack(path: PathBuf) -> anyhow::Result<LoadedPack> {
 
     Ok(LoadedPack {
         _db_file: db_file,
-        id: header.id,
         recommended_mode: metadata.recommended_mode.clone(),
         metadata,
         modes,

@@ -68,7 +68,7 @@ cargo build -p lw --release
 
 echo "🔨 Building default modes..."
 for mode in sandbox experience; do
-  (cd "default-modes/$mode" && ../../target/release/lw mode build)
+  (cd "default-modes/$mode" && ../../target/release/lw mode build --builtin)
 done
 
 # The shared core, linking the static FFmpeg built above rather than Ubuntu's GPL-licensed

@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
+use futures_lite::io::{AsyncBufReadExt, BufReader};
 use interprocess::local_socket::Name;
 use serde::{Deserialize, Serialize};
-use futures_lite::io::{AsyncBufReadExt, BufReader};
 use uuid::Uuid;
 
 use super::{RecvHalf, SendHalf, Stream, read_line, socket_name, write_line};
@@ -259,7 +259,11 @@ pub async fn subscribe() -> Result<StatusSubscription> {
     let mut conn = Stream::connect(name)
         .await
         .context("could not connect to the supervisor")?;
-    write_line(&mut conn.send, &serde_json::to_string(&Request::SubscribeStatus)?).await?;
+    write_line(
+        &mut conn.send,
+        &serde_json::to_string(&Request::SubscribeStatus)?,
+    )
+    .await?;
     let (recv, send) = conn.split();
     Ok(StatusSubscription {
         reader: BufReader::new(recv),

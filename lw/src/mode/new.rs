@@ -1,69 +1,134 @@
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, IsTerminal},
     path::PathBuf,
 };
 
-use anyhow::Result;
-use uuid::Uuid;
+use anyhow::{Result, bail};
+use clap::Args;
+use inquire::{Text, validator::Validation};
+use shared::{slug::Slug, user_config};
 
-use super::types::write_type_stubs;
+use super::{config::parse_mode_id, types::write_type_stubs};
 
-fn prompt(label: &str, default: Option<&str>) -> Result<String> {
-    match default {
-        Some(d) if !d.is_empty() => print!("{} [{}]: ", label, d),
-        _ => print!("{}: ", label),
-    }
-    io::stdout().flush()?;
-
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-    let trimmed = input.trim();
-
-    if trimmed.is_empty() {
-        Ok(default.unwrap_or("").to_string())
-    } else {
-        Ok(trimmed.to_string())
-    }
+#[derive(Args)]
+pub struct NewArgs {
+    /// The mode's name, as players see it. Prompted for if left out.
+    #[arg(long)]
+    name: Option<String>,
+    /// Who made it. Defaults to the author you last gave.
+    #[arg(long)]
+    author: Option<String>,
+    /// The mode's id, which players' settings and saved progress follow. Defaults to one made
+    /// from the author and name.
+    #[arg(long)]
+    id: Option<String>,
 }
 
 fn json_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-pub fn create_new_mode() -> Result<()> {
-    let name = prompt("Name", None)?;
+/// What `lw mode new` writes the project with, once each part is prompted for or defaulted.
+struct Answers {
+    name: String,
+    author: Option<String>,
+    id: Slug,
+}
+
+/// Prompts for whatever the flags leave out, like other project generators. A flag skips its
+/// prompt. Without a terminal there's nothing to prompt with: a missing `--name` is an error and
+/// the rest take their defaults.
+fn answers(args: NewArgs) -> Result<Answers> {
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let remembered = user_config::default_author();
+
+    let name = match args.name {
+        Some(name) => name,
+        None if interactive => Text::new("Name:")
+            .with_validator(|text: &str| {
+                Ok(if text.trim().is_empty() {
+                    Validation::Invalid("The mode needs a name".into())
+                } else {
+                    Validation::Valid
+                })
+            })
+            .prompt()?,
+        None => bail!("--name is required when not run in a terminal"),
+    };
+    let name = name.trim().to_string();
     if name.is_empty() {
-        anyhow::bail!("Name is required");
+        bail!("The mode needs a name");
     }
-    let author = prompt("Author", None)?;
-    let description = prompt("Description", None)?;
-    let version = prompt("Version", Some("0.1.0"))?;
+
+    let author = match args.author {
+        Some(author) => author,
+        None if interactive => {
+            let mut prompt = Text::new("Author:");
+            if let Some(remembered) = remembered.as_deref() {
+                prompt = prompt.with_default(remembered);
+            }
+            prompt.prompt()?
+        }
+        None => remembered.unwrap_or_default(),
+    };
+    let author = Some(author.trim().to_string()).filter(|a| !a.is_empty());
+
+    let derived = Slug::derive(author.as_deref(), &name);
+    let id = match args.id {
+        Some(id) => parse_mode_id(id.trim(), false)?,
+        None if interactive => {
+            let id = Text::new("Id:")
+                .with_default(derived.as_str())
+                .with_help_message(
+                    "Players' settings and saved progress follow this id. Changing it later \
+                     starts them fresh.",
+                )
+                .with_validator(|text: &str| {
+                    Ok(match parse_mode_id(text.trim(), false) {
+                        Ok(_) => Validation::Valid,
+                        Err(error) => Validation::Invalid(error.to_string().into()),
+                    })
+                })
+                .prompt()?;
+            parse_mode_id(id.trim(), false)?
+        }
+        None => derived,
+    };
+
+    Ok(Answers { name, author, id })
+}
+
+pub fn create_new_mode(args: NewArgs) -> Result<()> {
+    let Answers { name, author, id } = answers(args)?;
 
     let base_path = PathBuf::from(&name);
     if base_path.exists() {
-        anyhow::bail!("Directory '{}' already exists", name);
+        bail!("Directory '{}' already exists", name);
+    }
+
+    if let Some(author) = author.as_deref() {
+        if let Err(error) = user_config::set_default_author(author) {
+            eprintln!("Couldn't remember the author for next time: {error:#}");
+        }
     }
 
     fs::create_dir_all(base_path.join("src"))?;
 
-    // Minted once here, then preserved by every `lw mode build` (it lives in config.jsonc, not
-    // the compiled .lwmode, which is regenerated from scratch every build) -- the stable identity
-    // `lewdware.storage` scopes this mode's data by.
-    let id = Uuid::new_v4();
-
     let escaped_name = json_escape(&name);
-    let escaped_author = json_escape(&author);
-    let escaped_description = json_escape(&description);
-    let escaped_version = json_escape(&version);
+    let escaped_author = json_escape(author.as_deref().unwrap_or_default());
 
     let config_content = format!(
         r#"{{
   "$schema": "https://lewdware.net/reference/config.schema.json",
+  // Players' settings and saved progress follow this id. Changing it starts them fresh.
   "id": "{id}",
+  // Whether players' settings and saved progress are kept separately for each pack this mode
+  // runs with ("pack"), or shared across all of them ("global").
+  "scope": "pack",
   "name": "{escaped_name}",
-  "description": "{escaped_description}",
-  "version": "{escaped_version}",
+  "description": "",
+  "version": "0.1.0",
   "author": "{escaped_author}",
   "include": ["src"],
   "entrypoint": "src/main.lua",
@@ -98,7 +163,7 @@ end)
 
     fs::write(base_path.join(".gitignore"), "build\n.types\n")?;
 
-    println!("Mode '{}' created successfully!", name);
+    println!("Mode '{}' created successfully, with the id {id}.", name);
 
     Ok(())
 }

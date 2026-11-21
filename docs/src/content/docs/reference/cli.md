@@ -10,11 +10,20 @@ Lewdware; type `lw` in a terminal to verify it's available.
 ## `lw mode new`
 
 ```bash frame="none"
-lw mode new
+lw mode new [--name <name>] [--author <author>] [--id <id>]
 ```
 
-Interactively creates a new mode. You'll be prompted for a name, author and
-version, then a new directory (named after the mode) is created.
+Creates a new mode in a new directory named after it. You'll be prompted for
+anything the flags leave out:
+
+- **Name**, as players see it.
+- **Author**, defaulting to the last author you gave.
+- **Id**, defaulting to one made from the author and name (e.g.
+  `your-name.my-mode`). Players' settings and saved progress follow the id, so
+  changing it later starts them fresh. See [`id`](/reference/mode-config/#the-id).
+
+Run without a terminal (in a script, say), it doesn't prompt: `--name` is
+required, and the author and id take their defaults.
 
 ## `lw mode build`
 

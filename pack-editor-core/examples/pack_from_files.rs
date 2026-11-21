@@ -32,7 +32,7 @@ async fn run() -> Result<()> {
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Pack".into());
     let data_dir = dirs::data_dir().context("a data directory")?;
-    let pack = Arc::new(MediaPack::new_unsaved(&data_dir, &name).await?);
+    let pack = Arc::new(MediaPack::new_unsaved(&data_dir, &name, None).await?);
 
     let imports = Imports::new(pack.clone());
     let events = Arc::new(|event: ImportEvent| match event {

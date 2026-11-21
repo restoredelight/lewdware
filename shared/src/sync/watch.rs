@@ -24,7 +24,9 @@ struct Shared<T> {
 
 impl<T> Shared<T> {
     fn read(&self) -> RwLockReadGuard<'_, T> {
-        self.value.read().unwrap_or_else(|poison| poison.into_inner())
+        self.value
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 }
 

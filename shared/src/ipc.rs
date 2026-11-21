@@ -23,8 +23,7 @@ use anyhow::Result;
 use blocking::Unblock;
 use futures_lite::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use interprocess::local_socket::{
-    self, GenericFilePath, GenericNamespaced, ListenerOptions, Name, ToFsName, ToNsName,
-    prelude::*,
+    self, GenericFilePath, GenericNamespaced, ListenerOptions, Name, ToFsName, ToNsName, prelude::*,
 };
 
 pub mod control;
@@ -142,7 +141,9 @@ impl Drop for Closer {
         #[cfg(unix)]
         {
             let socket = std::os::unix::net::UnixStream::from(
-                self.fd.try_clone().expect("could not duplicate a socket fd"),
+                self.fd
+                    .try_clone()
+                    .expect("could not duplicate a socket fd"),
             );
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }

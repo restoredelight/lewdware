@@ -49,7 +49,7 @@ fn conversion_initialization_does_not_occupy_undo_history() {
             .push(caption("converted caption"));
         converted.content.captions[0].id = 1;
         let metadata = Metadata {
-            name: "Converted pack".to_string(),
+            title: "Converted pack".to_string(),
             description: Some("Converted description".to_string()),
             ..Metadata::default()
         };

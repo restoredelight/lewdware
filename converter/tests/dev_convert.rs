@@ -87,7 +87,8 @@ fn dev_convert_produces_a_loadable_pack() {
         .deserialize_read_exact(rusqlite::MAIN_DB, db_bytes.as_slice(), db_bytes.len(), true)
         .unwrap();
     let metadata = Metadata::read(&connection).unwrap();
-    assert_eq!(metadata.name, "Dev Convert Test Pack");
+    assert_eq!(metadata.title, "Dev Convert Test Pack");
+    assert!(metadata.name.is_some(), "the converter names the pack");
     assert_eq!(metadata.creator.as_deref(), Some("Test"));
 
     let db_path = out_dir.path().join("index.db");

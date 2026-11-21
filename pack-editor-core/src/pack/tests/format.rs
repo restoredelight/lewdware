@@ -1,4 +1,4 @@
-//! Format v2 as the editor writes it: every commit advances `seq` and leaves an index its
+//! The pack format as the editor writes it: every commit advances `seq` and leaves an index its
 //! trailer vouches for, and opening repairs a torn header (`design/pack-storage.md`).
 //!
 //! Packs are `close`d before being reopened, as the app does: a bare `drop` can leave the
@@ -23,6 +23,12 @@ fn committed(path: &Path) -> Header {
     header
 }
 
+/// The committed index's metadata, as the engine and config read it.
+fn committed_metadata(path: &Path) -> Metadata {
+    let (_, index) = read_index(fs::File::open(path).unwrap()).unwrap();
+    Metadata::read(&runtime_index(&index)).unwrap()
+}
+
 fn damage(path: &Path, at: u64, bytes: &[u8]) {
     let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
     file.seek(SeekFrom::Start(at)).unwrap();
@@ -42,12 +48,16 @@ fn appends_and_rewrites_commit_a_checked_index_and_advance_seq() {
             0,
             "a new pack has no commit yet"
         );
-        let id = pack.id();
+        assert_eq!(pack.name(), None, "named at the first save");
 
         let kept = insert_staged_audio(&pack, b"kept across every save").await;
         pack.save().await.unwrap();
         let first = committed(&path);
-        assert_eq!((first.seq, first.id), (1, id));
+        assert_eq!(first.seq, 1);
+        let name = committed_metadata(&path)
+            .name
+            .expect("named at the first save");
+        assert_eq!(pack.name().as_ref(), Some(&name));
 
         // `insert_staged_audio` doesn't mark the pack dirty, and saving a clean pack writes nothing.
         let removed = insert_staged_audio(&pack, b"removed before the in-place save").await;
@@ -61,7 +71,12 @@ fn appends_and_rewrites_commit_a_checked_index_and_advance_seq() {
         // A compaction is a commit too, of the same content.
         compact(&pack).await;
         let third = committed(&path);
-        assert_eq!((third.seq, third.id), (4, id));
+        assert_eq!(third.seq, 4);
+        assert_eq!(
+            committed_metadata(&path).name,
+            Some(name),
+            "never derived again"
+        );
         assert_eq!(*pack.header.read().unwrap(), third);
         pack.close().await;
         drop(pack);
@@ -148,7 +163,7 @@ fn opening_refuses_a_header_it_cannot_repair_and_leaves_the_file_alone() {
 }
 
 #[test]
-fn save_as_of_a_saved_pack_gives_the_copy_a_new_id_in_header_and_trailer() {
+fn save_as_of_a_saved_pack_is_a_plain_copy_with_the_same_name() {
     smol::block_on(async {
         let tmp = tempdir().unwrap();
         let data_dir = tempdir().unwrap();
@@ -161,14 +176,17 @@ fn save_as_of_a_saved_pack_gives_the_copy_a_new_id_in_header_and_trailer() {
 
         let saved_as = pack.save_as(&copy, |_, _| {}).await.unwrap().unwrap();
         let copied = committed(&copy);
-        assert_ne!(copied.id, original.id);
+        assert_eq!(
+            committed_metadata(&copy).name,
+            committed_metadata(&path).name,
+            "the copy is the same pack until its author renames it"
+        );
         assert_eq!(*saved_as.header.read().unwrap(), copied);
         assert_eq!(committed(&path), original, "the original is untouched");
         saved_as.close().await;
         drop(saved_as);
 
-        // The trailer carries the new id as well, so a repair can't revert the copy to the
-        // original's identity.
+        // The copy's trailer is its own, so a repair rebuilds the copy's header.
         damage(&copy, 8, &[0xff; 24]);
         let opened = open_for_writing(
             &mut fs::OpenOptions::new()
@@ -184,7 +202,7 @@ fn save_as_of_a_saved_pack_gives_the_copy_a_new_id_in_header_and_trailer() {
 }
 
 #[test]
-fn save_as_with_unsaved_changes_writes_a_fresh_pack_under_a_new_id() {
+fn save_as_with_unsaved_changes_writes_a_fresh_pack() {
     smol::block_on(async {
         let tmp = tempdir().unwrap();
         let data_dir = tempdir().unwrap();
@@ -197,7 +215,6 @@ fn save_as_with_unsaved_changes_writes_a_fresh_pack_under_a_new_id() {
 
         let saved_as = pack.save_as(&copy, |_, _| {}).await.unwrap().unwrap();
         let copied = committed(&copy);
-        assert_ne!(copied.id, original.id);
         assert_eq!(copied.seq, 1, "a pack of its own");
         assert_eq!(committed(&path), original, "the original is left as it was");
         assert_eq!(
@@ -209,17 +226,16 @@ fn save_as_with_unsaved_changes_writes_a_fresh_pack_under_a_new_id() {
 }
 
 #[test]
-fn an_untitled_draft_first_saves_as_seq_one_under_its_own_id() {
+fn an_untitled_draft_first_saves_as_seq_one_and_gets_its_name() {
     smol::block_on(async {
         let tmp = tempdir().unwrap();
         let data_dir = tempdir().unwrap();
         let destination = tmp.path().join("draft.lwpack");
         let pack = Arc::new(
-            MediaPack::new_unsaved(data_dir.path(), "Draft")
+            MediaPack::new_unsaved(data_dir.path(), "Draft", Some("Some One".into()))
                 .await
                 .unwrap(),
         );
-        let id = pack.id();
         insert_staged_audio(&pack, b"draft media").await;
 
         let opened = pack
@@ -228,7 +244,11 @@ fn an_untitled_draft_first_saves_as_seq_one_under_its_own_id() {
             .unwrap()
             .unwrap();
         let header = committed(&destination);
-        assert_eq!((header.seq, header.id), (1, id));
+        assert_eq!(header.seq, 1);
+        assert_eq!(
+            committed_metadata(&destination).name.unwrap().as_str(),
+            "some-one.draft"
+        );
         assert_eq!(*opened.header.read().unwrap(), header);
     })
 }

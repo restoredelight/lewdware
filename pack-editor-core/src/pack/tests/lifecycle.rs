@@ -15,8 +15,6 @@ use crate::session::lifecycle::{create_from_edgeware, media_paths, ImportProgres
 use crate::session::Session;
 
 const SANDBOX: &[u8] = include_bytes!("../../../../default-modes/sandbox/build/Sandbox.lwmode");
-const SEQUENCE: &[u8] =
-    include_bytes!("../../../../default-modes/experience/build/Sequence.lwmode");
 
 async fn open_session(dir: &tempfile::TempDir) -> Session {
     let pack = new_test_pack(&dir.path().join("test.lwpack"), dir.path(), "Test").await;
@@ -47,20 +45,76 @@ fn renaming_the_pack_updates_the_cached_name_and_undoes() {
         let session = open_session(&dir).await;
 
         let (session, applied) = on_ui(session, |s| {
-            s.set_metadata(MetadataField::Name("  Renamed  ".into()))
+            s.set_metadata(MetadataField::Title("  Renamed  ".into()))
         })
         .await;
         let applied = applied.unwrap();
         assert!(applied.value);
         assert!(applied.changes.scopes.contains(Scope::Metadata));
         assert_eq!(applied.history.undo_label.as_deref(), Some("Rename pack"));
-        assert_eq!(session.pack().name(), "Renamed");
-        assert_eq!(session.metadata().name, "Renamed");
+        assert_eq!(session.pack().title(), "Renamed");
+        assert_eq!(session.metadata().title, "Renamed");
         assert!(!session.pack().is_saved());
 
         let (session, undone) = on_ui(session, |s| s.undo()).await;
         undone.unwrap();
-        assert_eq!(session.pack().name(), "Test");
+        assert_eq!(session.pack().title(), "Test");
+    })
+}
+
+#[test]
+fn the_name_is_validated_and_its_change_undoes() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = open_session(&dir).await;
+
+        for bad in ["Has Capitals", "a..b", "lewdware.mine", ""] {
+            let (back, result) = on_ui(session, move |s| {
+                s.set_metadata(MetadataField::Name(bad.into()))
+            })
+            .await;
+            assert!(result.is_err(), "{bad:?} was accepted");
+            session = back;
+        }
+        assert_eq!(session.pack().name(), None);
+
+        let (session, applied) = on_ui(session, |s| {
+            s.set_metadata(MetadataField::Name(" me.my-pack ".into()))
+        })
+        .await;
+        let applied = applied.unwrap();
+        assert!(applied.changes.scopes.contains(Scope::Metadata));
+        assert_eq!(
+            session.pack().name().as_ref().map(|name| name.as_str()),
+            Some("me.my-pack")
+        );
+
+        let (session, _) = on_ui(session, |s| s.undo().unwrap()).await;
+        assert_eq!(session.pack().name(), None);
+    })
+}
+
+/// The name is set once, at the first save, and an undo of an edit made before it doesn't take it
+/// away: it's derived once and never again.
+#[test]
+fn the_first_save_names_the_pack_and_undo_keeps_the_name() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let session = open_session(&dir).await;
+        let (session, _) = on_ui(session, |s| {
+            s.set_metadata(MetadataField::Creator(Some("Some One".into())))
+                .unwrap()
+        })
+        .await;
+        session.pack().save().await.unwrap();
+        let name = session.pack().name().expect("named at the first save");
+        assert_eq!(name.as_str(), "some-one.test");
+
+        let (session, _) = on_ui(session, |s| s.undo().unwrap()).await;
+        assert_eq!(session.metadata().creator, None);
+        assert_eq!(session.pack().name(), Some(name.clone()));
+        session.pack().save().await.unwrap();
+        assert_eq!(session.pack().name(), Some(name), "never derived again");
     })
 }
 
@@ -70,11 +124,11 @@ fn a_blank_name_is_refused_and_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let session = open_session(&dir).await;
         let (session, result) = on_ui(session, |s| {
-            s.set_metadata(MetadataField::Name("   ".into()))
+            s.set_metadata(MetadataField::Title("   ".into()))
         })
         .await;
         assert!(result.is_err());
-        assert_eq!(session.pack().name(), "Test");
+        assert_eq!(session.pack().title(), "Test");
         assert!(!session.history().can_undo);
     })
 }
@@ -115,7 +169,7 @@ fn setting_the_same_value_records_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let session = open_session(&dir).await;
         let (session, applied) = on_ui(session, |s| {
-            s.set_metadata(MetadataField::Name("Test".into()))
+            s.set_metadata(MetadataField::Title("Test".into()))
         })
         .await;
         let applied = applied.unwrap();
@@ -132,18 +186,24 @@ fn adding_a_mode_describes_it_and_refuses_duplicates() {
     smol::block_on(async {
         let dir = tempfile::tempdir().unwrap();
         let session = open_session(&dir).await;
-        let (session, added) = on_ui(session, |s| s.add_mode(SANDBOX.to_vec())).await;
+        let mode = test_mode("me.mode", "Mode", "1");
+        let (session, added) = on_ui(session, {
+            let mode = mode.clone();
+            move |s| s.add_mode(mode)
+        })
+        .await;
         let added = added.unwrap();
         assert!(added.changes.scopes.contains(Scope::Modes));
-        assert_eq!(added.value.size, SANDBOX.len() as u64);
+        assert_eq!(added.value.mode.size, mode.len() as u64);
+        assert_eq!(added.value.replaced, None);
         assert!(added
             .history
             .undo_label
             .as_deref()
             .is_some_and(|label| label.starts_with("Add mode")));
-        assert_eq!(session.modes().unwrap(), vec![added.value.clone()]);
+        assert_eq!(session.modes().unwrap(), vec![added.value.mode.clone()]);
 
-        let (session, again) = on_ui(session, |s| s.add_mode(SANDBOX.to_vec())).await;
+        let (session, again) = on_ui(session, move |s| s.add_mode(mode)).await;
         assert!(again
             .unwrap_err()
             .to_string()
@@ -154,14 +214,62 @@ fn adding_a_mode_describes_it_and_refuses_duplicates() {
     })
 }
 
+/// A mode with the id of one the pack has is a new version of it: it takes that mode's place
+/// (and row, so a recommendation of it holds), rather than sitting beside it.
+#[test]
+fn adding_a_mode_with_an_existing_id_replaces_it() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let session = open_session(&dir).await;
+        let (session, first) =
+            on_ui(session, |s| s.add_mode(test_mode("me.mode", "Mode", "1"))).await;
+        let first = first.unwrap().value.mode;
+        let (session, second) =
+            on_ui(session, |s| s.add_mode(test_mode("me.mode", "Mode", "2"))).await;
+        let second = second.unwrap();
+        assert_eq!(second.value.replaced.as_ref(), Some(&first));
+        assert_eq!(second.value.mode.id, first.id);
+        assert!(second
+            .history
+            .undo_label
+            .as_deref()
+            .is_some_and(|label| label.starts_with("Update mode")));
+        let modes = session.modes().unwrap();
+        assert_eq!(modes.len(), 1);
+        assert_eq!(modes[0].version.as_deref(), Some("2"));
+
+        let (session, _) = on_ui(session, |s| s.undo().unwrap()).await;
+        assert_eq!(session.modes().unwrap(), vec![first]);
+    })
+}
+
+#[test]
+fn a_mode_with_a_reserved_id_is_refused() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let session = open_session(&dir).await;
+        let (session, added) = on_ui(session, |s| s.add_mode(SANDBOX.to_vec())).await;
+        assert!(added.unwrap_err().to_string().contains("kept for Lewdware"));
+        assert!(session.modes().unwrap().is_empty());
+    })
+}
+
 #[test]
 fn removing_the_recommended_mode_clears_the_recommendation_in_one_step() {
     smol::block_on(async {
         let dir = tempfile::tempdir().unwrap();
         let session = open_session(&dir).await;
         let (session, (sandbox, sequence)) = on_ui(session, |s| {
-            let sandbox = s.add_mode(SANDBOX.to_vec()).unwrap().value;
-            let sequence = s.add_mode(SEQUENCE.to_vec()).unwrap().value;
+            let sandbox = s
+                .add_mode(test_mode("me.one", "One", "1"))
+                .unwrap()
+                .value
+                .mode;
+            let sequence = s
+                .add_mode(test_mode("me.two", "Two", "1"))
+                .unwrap()
+                .value
+                .mode;
             s.set_metadata(MetadataField::RecommendedMode(Some(
                 RecommendedMode::Pack { id: sandbox.id },
             )))
@@ -363,7 +471,11 @@ fn save_as_hands_a_running_import_over() {
 fn a_drafts_first_save_hands_a_running_import_over() {
     smol::block_on(async {
         let dir = tempfile::tempdir().unwrap();
-        let pack = Arc::new(MediaPack::new_unsaved(dir.path(), "Test").await.unwrap());
+        let pack = Arc::new(
+            MediaPack::new_unsaved(dir.path(), "Test", None)
+                .await
+                .unwrap(),
+        );
         hand_over_while_saving(pack, &dir).await;
     })
 }
@@ -510,7 +622,7 @@ fn an_edgeware_zip_becomes_a_named_draft_with_media_waiting() {
 
         let draft = create_from_edgeware(&source, data.path()).await.unwrap();
         assert!(draft.pack.is_untitled());
-        assert_eq!(draft.pack.name(), "Converted");
+        assert_eq!(draft.pack.title(), "Converted");
         assert_eq!(draft.pack.metadata().creator.as_deref(), Some("Someone"));
         assert_eq!(draft.media.len(), 2);
         // Seeding the draft isn't an edit to undo.

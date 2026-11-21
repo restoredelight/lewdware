@@ -109,6 +109,16 @@ impl Editor {
         cx.notify();
     }
 
+    /// Tells the views the pack's metadata changed outside an edit: a save that gave the pack its
+    /// name.
+    pub fn metadata_changed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::Changed(Changes {
+            scopes: pack_editor_core::changes::Scope::Metadata.into(),
+            media: Default::default(),
+        }));
+        cx.notify();
+    }
+
     pub fn session(&self) -> &Session {
         &self.session
     }

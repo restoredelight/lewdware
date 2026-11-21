@@ -126,7 +126,7 @@ impl LewdwareApp {
 
         let wgpu_device = wgpu_state.as_ref().map(|s| s.device.clone());
 
-        let (media_manager, pack_metadata, pack_id) =
+        let (media_manager, pack_metadata) =
             MediaManager::open(pack_path, event_loop_proxy.clone(), wgpu_device)?;
 
         let (lua_event_tx, lua_request_rx, lua_thread_handle) = start_lua_thread(
@@ -134,7 +134,6 @@ impl LewdwareApp {
             config.clone(),
             media_manager.clone(),
             PackInfo {
-                id: pack_id,
                 metadata: pack_metadata,
             },
             wgpu_state.is_some(),

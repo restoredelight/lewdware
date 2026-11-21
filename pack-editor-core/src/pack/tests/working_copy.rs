@@ -11,7 +11,7 @@ use super::*;
 async fn leave_draft(path: &Path, data: &Path, name: &str) {
     let pack = Arc::new(MediaPack::open(path.to_path_buf(), data).await.unwrap());
     pack.session()
-        .set_metadata(MetadataField::Name(name.into()))
+        .set_metadata(MetadataField::Title(name.into()))
         .unwrap();
     pack.close().await;
 }
@@ -36,14 +36,14 @@ fn copies_of_a_pack_keep_their_own_drafts() {
 
         // Same `id`, different file: the copy has no draft.
         let opened = Arc::new(MediaPack::open(copy.clone(), data.path()).await.unwrap());
-        assert_eq!(opened.name(), "Saved");
+        assert_eq!(opened.title(), "Saved");
         assert!(opened.is_saved());
         assert!(!opened.discarded_stale_draft());
         opened.close().await;
         drop(opened);
 
         let opened = Arc::new(MediaPack::open(original, data.path()).await.unwrap());
-        assert_eq!(opened.name(), "Draft");
+        assert_eq!(opened.title(), "Draft");
         assert!(!opened.is_saved());
         opened.close().await;
     })
@@ -65,7 +65,7 @@ fn a_draft_of_a_version_that_was_replaced_is_discarded() {
         );
         other
             .session()
-            .set_metadata(MetadataField::Name("Elsewhere".into()))
+            .set_metadata(MetadataField::Title("Elsewhere".into()))
             .unwrap();
         other.save().await.unwrap();
         other.close().await;
@@ -73,7 +73,7 @@ fn a_draft_of_a_version_that_was_replaced_is_discarded() {
 
         let opened = Arc::new(MediaPack::open(path.clone(), data.path()).await.unwrap());
         assert!(opened.discarded_stale_draft());
-        assert_eq!(opened.name(), "Elsewhere");
+        assert_eq!(opened.title(), "Elsewhere");
         assert!(opened.is_saved());
         opened.close().await;
         drop(opened);
@@ -97,7 +97,7 @@ fn the_same_seq_from_a_different_history_is_still_stale() {
         // The pack moves on by one commit here, and the fork by one commit of its own...
         let pack = Arc::new(MediaPack::open(path.clone(), data.path()).await.unwrap());
         pack.session()
-            .set_metadata(MetadataField::Name("Ours".into()))
+            .set_metadata(MetadataField::Title("Ours".into()))
             .unwrap();
         pack.save().await.unwrap();
         pack.close().await;
@@ -110,7 +110,7 @@ fn the_same_seq_from_a_different_history_is_still_stale() {
         );
         other
             .session()
-            .set_metadata(MetadataField::Name("Theirs".into()))
+            .set_metadata(MetadataField::Title("Theirs".into()))
             .unwrap();
         other.save().await.unwrap();
         other.close().await;
@@ -120,7 +120,7 @@ fn the_same_seq_from_a_different_history_is_still_stale() {
         fs::copy(&fork, &path).unwrap();
         let opened = Arc::new(MediaPack::open(path, data.path()).await.unwrap());
         assert!(opened.discarded_stale_draft());
-        assert_eq!(opened.name(), "Theirs");
+        assert_eq!(opened.title(), "Theirs");
         opened.close().await;
     })
 }
@@ -137,7 +137,7 @@ fn a_draft_follows_its_pack_when_it_moves() {
         fs::create_dir(moved.parent().unwrap()).unwrap();
         fs::rename(&path, &moved).unwrap();
         let opened = Arc::new(MediaPack::open(moved.clone(), data.path()).await.unwrap());
-        assert_eq!(opened.name(), "Draft");
+        assert_eq!(opened.title(), "Draft");
         assert!(!opened.is_saved());
         assert!(!opened.discarded_stale_draft());
         opened.save().await.unwrap();
@@ -150,11 +150,11 @@ fn a_draft_follows_its_pack_when_it_moves() {
         let copy = tmp.path().join("copy.lwpack");
         fs::copy(&moved, &copy).unwrap();
         let opened = Arc::new(MediaPack::open(copy, data.path()).await.unwrap());
-        assert_eq!(opened.name(), "Draft");
+        assert_eq!(opened.title(), "Draft");
         opened.close().await;
         drop(opened);
         let opened = Arc::new(MediaPack::open(moved, data.path()).await.unwrap());
-        assert_eq!(opened.name(), "Second draft");
+        assert_eq!(opened.title(), "Second draft");
         opened.close().await;
     })
 }
@@ -171,7 +171,7 @@ fn save_as_over_a_pack_with_a_draft_starts_clean() {
         saved_pack(&source, data.path(), "Source").await;
         let pack = Arc::new(MediaPack::open(source, data.path()).await.unwrap());
         let saved = pack.save_as(&target, |_, _| {}).await.unwrap().unwrap();
-        assert_eq!(saved.name(), "Source");
+        assert_eq!(saved.title(), "Source");
         assert!(saved.is_saved());
         assert!(!saved.discarded_stale_draft());
         saved.close().await;
@@ -184,7 +184,7 @@ fn an_untitled_drafts_first_save_leaves_no_draft_behind() {
     smol::block_on(async {
         let (tmp, data) = (tempdir().unwrap(), tempdir().unwrap());
         let draft = Arc::new(
-            MediaPack::new_unsaved(data.path(), "Untitled")
+            MediaPack::new_unsaved(data.path(), "Untitled", None)
                 .await
                 .unwrap(),
         );
@@ -238,7 +238,7 @@ fn a_working_copy_from_before_the_schema_squash_is_dropped() {
         drop(connection);
 
         let opened = Arc::new(MediaPack::open(path, data.path()).await.unwrap());
-        assert_eq!(opened.name(), "Saved");
+        assert_eq!(opened.title(), "Saved");
         assert!(opened.is_saved());
         assert!(!opened.discarded_stale_draft());
         opened.close().await;
@@ -251,21 +251,21 @@ fn a_drafts_first_save_keeps_its_new_name() {
     smol::block_on(async {
         let (tmp, data) = (tempdir().unwrap(), tempdir().unwrap());
         let draft = Arc::new(
-            MediaPack::new_unsaved(data.path(), "Untitled")
+            MediaPack::new_unsaved(data.path(), "Untitled", None)
                 .await
                 .unwrap(),
         );
         draft
             .session()
-            .set_metadata(MetadataField::Name("Renamed".into()))
+            .set_metadata(MetadataField::Title("Renamed".into()))
             .unwrap();
         let path = tmp.path().join("first.lwpack");
         let saved = draft.save_as(&path, |_, _| {}).await.unwrap().unwrap();
-        assert_eq!(saved.name(), "Renamed");
+        assert_eq!(saved.title(), "Renamed");
         draft.close().await;
         drop(draft);
         drop(saved);
         let reopened = MediaPack::open(path, data.path()).await.unwrap();
-        assert_eq!(reopened.name(), "Renamed");
+        assert_eq!(reopened.title(), "Renamed");
     })
 }

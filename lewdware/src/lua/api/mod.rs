@@ -161,8 +161,10 @@ pub fn create_api<T: EventPoster>(
     // constructor call site (`start_lua_thread`) for why.
     if let Some(pack_info) = pack_info {
         let pack_table = lua.create_table()?;
-        pack_table.set("id", pack_info.id.to_string())?;
-        pack_table.set("name", pack_info.metadata.name)?;
+        // `name` is the pack's identity (a slug), `title` what it's shown as. A pack saved
+        // before packs had names has no `name`.
+        pack_table.set("name", pack_info.metadata.name.map(|name| name.to_string()))?;
+        pack_table.set("title", pack_info.metadata.title)?;
         pack_table.set("author", pack_info.metadata.creator)?;
         pack_table.set("version", pack_info.metadata.version)?;
         api_table.set("pack", pack_table)?;

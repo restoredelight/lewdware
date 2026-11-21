@@ -22,7 +22,12 @@ const MIGRATION_1: &str = concat!(
 );
 
 /// The working copy's migrations, in order. `PRAGMA user_version` counts those applied.
-const MIGRATIONS: &[&str] = &[MIGRATION_1];
+const MIGRATIONS: &[&str] = &[MIGRATION_1, include_str!("migrations/0002_pack_name.sql")];
+
+/// `pack_metadata`'s columns, named rather than `*`: a column added by a migration goes at the
+/// end, so a fresh database and a migrated one don't agree on the order.
+const PACK_METADATA_COLUMNS: &str = "singleton, name, title, creator, description, version, \
+     recommended_mode_kind, recommended_mode_id";
 
 /// A working copy made by a development build from before the migrations were squashed (step
 /// 10b), recognised by the `editor_migrations` table those builds kept. Nothing migrates it:
@@ -238,7 +243,10 @@ pub fn import_runtime(pooled: &mut Connection, runtime_path: &Path) -> Result<()
             params![state, state],
         )?;
         tx.execute(
-            "INSERT INTO pack_metadata SELECT * FROM runtime.pack_metadata",
+            &format!(
+                "INSERT INTO pack_metadata ({PACK_METADATA_COLUMNS})
+                 SELECT {PACK_METADATA_COLUMNS} FROM runtime.pack_metadata"
+            ),
             [],
         )?;
         tx.execute(
@@ -304,7 +312,10 @@ pub fn copy_to_runtime(
     generation: &str,
 ) -> Result<()> {
     tx.execute(
-        &format!("INSERT INTO {dst}.pack_metadata SELECT * FROM {src}.pack_metadata"),
+        &format!(
+            "INSERT INTO {dst}.pack_metadata ({PACK_METADATA_COLUMNS})
+             SELECT {PACK_METADATA_COLUMNS} FROM {src}.pack_metadata"
+        ),
         [],
     )?;
     tx.execute(
@@ -442,7 +453,7 @@ mod tests {
         initialize_empty(
             &editor,
             &Metadata {
-                name: "Test pack".to_string(),
+                title: "Test pack".to_string(),
                 ..Default::default()
             },
         )

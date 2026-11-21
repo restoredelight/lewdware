@@ -168,7 +168,7 @@ impl Shell {
     pub fn new(editor: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let _changes = Self::subscribe(&editor, cx);
         cx.set_global(CurrentShell(cx.weak_entity()));
-        let name = editor.read(cx).pack().name();
+        let name = editor.read(cx).pack().title();
         let title = cx.new(|cx| InputState::new(window, cx).default_value(name));
         let _title_focus = ui::track_focus_of(&title, window, cx);
         let _title_events = cx.subscribe(&title, |this, _, event: &InputEvent, cx| {
@@ -197,12 +197,12 @@ impl Shell {
     /// the field takes the stored name back on the next render once it loses focus.
     fn commit_title(&mut self, cx: &mut Context<Self>) {
         let text = self.title.read(cx).value().trim().to_string();
-        if text.is_empty() || text == self.editor.read(cx).pack().name() {
+        if text.is_empty() || text == self.editor.read(cx).pack().title() {
             return;
         }
         self.editor.update(cx, |editor, cx| {
             editor.apply(cx, |session| {
-                session.set_metadata(MetadataField::Name(text))
+                session.set_metadata(MetadataField::Title(text))
             });
         });
     }
@@ -215,7 +215,7 @@ impl Shell {
     ) {
         match event.keystroke.key.as_str() {
             "escape" => {
-                let name = self.editor.read(cx).pack().name();
+                let name = self.editor.read(cx).pack().title();
                 self.title
                     .update(cx, |input, cx| input.set_value(name, window, cx));
                 crate::app::leave_field(window, cx);
@@ -609,7 +609,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The title follows the pack (undo, redo, the Metadata view, another editor after Save
         // As) whenever the author isn't typing in it.
-        let name = self.editor.read(cx).pack().name();
+        let name = self.editor.read(cx).pack().title();
         if !self.title.read(cx).focus_handle(cx).is_focused(window)
             && self.title.read(cx).value().as_ref() != name
         {

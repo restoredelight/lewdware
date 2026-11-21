@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use serde::Serialize;
 use shared::behaviour::{Behaviour, Content, MediaSlot};
 use shared::pack::{Metadata, RecommendedMode};
+use shared::slug::Slug;
 
 use crate::model::Warning;
 use crate::parse::{self, InfoJson};
@@ -157,14 +158,22 @@ fn prioritize_referenced_media(references: &[(MediaSlot, String)], media: &mut [
     media.sort_by_key(|item| !referenced.contains(item.suggested_name.as_str()));
 }
 
-/// `source_name` is what the zip or folder is called, the name when `info.json` gives none.
+/// `source_name` is what the zip or folder is called, the title when `info.json` gives none.
+///
+/// The name (`design/identity.md`) is derived from the title and the Edgeware author. With no
+/// author, its suffix is a hash of the source's name rather than random, so converting an updated
+/// version of the same Edgeware pack gives the same name, and players keep their settings.
 fn build_metadata(info: InfoJson, source_name: Option<String>, has_timeline: bool) -> Metadata {
+    let title = info
+        .name
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| source_name.clone())
+        .unwrap_or_else(|| "Unnamed Pack".to_string());
+    let seed = source_name.as_deref().unwrap_or(&title);
+    let name = Slug::derive_seeded(info.creator.as_deref(), &title, seed.as_bytes());
     Metadata {
-        name: info
-            .name
-            .filter(|name| !name.trim().is_empty())
-            .or(source_name)
-            .unwrap_or_else(|| "Unnamed Pack".to_string()),
+        name: Some(name),
+        title,
         creator: info.creator,
         description: info.description,
         version: info.version,

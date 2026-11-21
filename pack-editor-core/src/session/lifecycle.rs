@@ -22,7 +22,7 @@ use crate::changes::Scope;
 use crate::encode::{self, UploadErrorPayload};
 use crate::events::{Events, ImportEvent};
 use crate::import;
-use crate::pack::ops::lifecycle::{self as ops, EmbeddedMode, MetadataField};
+use crate::pack::ops::lifecycle::{self as ops, AddedMode, EmbeddedMode, MetadataField};
 use crate::pack::MediaPack;
 use crate::PackState;
 
@@ -43,7 +43,7 @@ impl Session {
         self.read(ops::modes)
     }
 
-    pub fn add_mode(&mut self, bytes: Vec<u8>) -> Result<Applied<EmbeddedMode>> {
+    pub fn add_mode(&mut self, bytes: Vec<u8>) -> Result<Applied<AddedMode>> {
         self.write(WriteKind::Edit, |c| ops::add_mode(c, bytes))
     }
 
@@ -321,7 +321,7 @@ pub async fn create_from_edgeware(source: &Path, data_dir: &Path) -> Result<Edge
         icon: _,
         warnings,
     } = output;
-    let pack = MediaPack::new_unsaved(data_dir, &metadata.name).await?;
+    let pack = MediaPack::new_unsaved(data_dir, &metadata.title, metadata.creator.clone()).await?;
     // Not an undo entry: this is where the draft starts.
     pack.initialize_from_conversion(behaviour, metadata).await?;
     Ok(EdgewareDraft {

@@ -16,6 +16,7 @@ pub use behaviour::behaviour_edit_on;
 pub use compact::{CompactWhen, Compacted};
 pub use labels::MediaUsage;
 pub use media::{read_files, RawMedia};
+pub use save::UNTITLED_TITLE;
 
 #[cfg(test)]
 use view::resolve_range;
@@ -42,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use shared::{
     encode::FileInfo,
     pack::{Header, Metadata, ReadError, HEADER_SIZE},
+    slug::Slug,
     tags,
 };
 use uuid::Uuid;
@@ -323,6 +325,9 @@ impl Drop for Lock {
 pub struct MediaPack {
     /// Where the author keeps the pack. `None` for an untitled draft.
     path: Option<PathBuf>,
+    /// An untitled draft's own id: its folder and lock in the data directory, and its entry in
+    /// recents. `None` for a saved pack, whose working copy is keyed by its path.
+    draft_id: Option<Uuid>,
     /// The pack file media is appended to and indexes are committed in: `path`, or for an
     /// untitled draft, a pack of its own in the draft's folder ([`draft_file`]).
     file: PathBuf,
@@ -373,7 +378,8 @@ pub struct MediaPackView {
 
 #[derive(Clone)]
 enum MetadataEdit {
-    Name(String),
+    Title(String),
+    Name(Slug),
     Creator(Option<String>),
     Description(Option<String>),
     Version(Option<String>),
@@ -383,9 +389,13 @@ enum MetadataEdit {
 impl MetadataEdit {
     fn write(&self, connection: &rusqlite::Connection) -> Result<bool> {
         let changed = match self {
+            Self::Title(value) => connection.execute(
+                "UPDATE pack_metadata SET title = ? WHERE singleton = 1 AND title IS NOT ?",
+                params![value, value],
+            )?,
             Self::Name(value) => connection.execute(
                 "UPDATE pack_metadata SET name = ? WHERE singleton = 1 AND name IS NOT ?",
-                params![value, value],
+                params![value.as_str(), value.as_str()],
             )?,
             Self::Creator(value) => connection.execute(
                 "UPDATE pack_metadata SET creator = ? WHERE singleton = 1 AND creator IS NOT ?",
@@ -543,13 +553,20 @@ impl MediaPack {
         }
     }
 
-    pub async fn new_unsaved(data_dir: &Path, name: &str) -> Result<Self> {
-        let header = Header::new();
+    /// An untitled draft, titled `title`. `creator` is the author it starts with (the
+    /// remembered one, `shared::user_config::default_author`). It has no name until its first
+    /// save (see `ensure_name`).
+    pub async fn new_unsaved(
+        data_dir: &Path,
+        title: &str,
+        creator: Option<String>,
+    ) -> Result<Self> {
         let metadata = Metadata {
-            name: name.to_string(),
+            title: title.to_string(),
+            creator,
             ..Metadata::default()
         };
-        Self::initialize(None, data_dir, header, metadata, None).await
+        Self::initialize(None, data_dir, Header::new(), metadata, None).await
     }
 
     pub async fn recover_unsaved(data_dir: &Path, id: Uuid) -> Result<Self> {
@@ -565,8 +582,7 @@ impl MediaPack {
             blocking::unblock(move || -> Result<Header> {
                 if !file.is_file() {
                     // A draft from a build before imports went into a pack of its own.
-                    let mut header = Header::new();
-                    header.id = id;
+                    let header = Header::new();
                     fs::write(&file, header.to_buf())?;
                     return Ok(header);
                 }
@@ -591,6 +607,7 @@ impl MediaPack {
         .await?;
         let pack = Self::assemble(Assembled {
             path: None,
+            draft_id: Some(id),
             file,
             data_dir: data_dir.to_path_buf(),
             header,
@@ -608,7 +625,14 @@ impl MediaPack {
         Ok(pack)
     }
 
-    pub async fn new(path: PathBuf, data_dir: &Path, name: &str) -> Result<Self> {
+    /// A new pack at `path`, titled `title`, starting with `creator` as its author. Named at its
+    /// first save, like an untitled draft.
+    pub async fn new(
+        path: PathBuf,
+        data_dir: &Path,
+        title: &str,
+        creator: Option<String>,
+    ) -> Result<Self> {
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -625,7 +649,8 @@ impl MediaPack {
         file.flush().await?;
 
         let metadata = Metadata {
-            name: name.to_string(),
+            title: title.to_string(),
+            creator,
             ..Metadata::default()
         };
 
@@ -639,23 +664,26 @@ impl MediaPack {
         metadata: Metadata,
         lock: Option<Lock>,
     ) -> Result<Self> {
-        let dir = match &path {
-            Some(path) => {
+        let draft_id = path.is_none().then(Uuid::new_v4);
+        let dir = match (&path, draft_id) {
+            (Some(path), _) => {
                 // The file was just created, so a working copy at its path is from whatever was
                 // there before.
                 let dir = working_copy::saved_dir(data_dir, path);
                 remove_dir_if_exists(&dir)?;
                 dir
             }
-            None => working_copy::editor_dir(data_dir).join(header.id.to_string()),
+            (None, Some(id)) => working_copy::editor_dir(data_dir).join(id.to_string()),
+            (None, None) => unreachable!("an untitled draft always has an id"),
         };
 
         create_dir_all(&dir)?;
         // Saved packs are protected by their adjacent pack-file lock. Drafts have no pack
         // path, so use a sibling lock keyed by their working directory identity.
-        let lock = match lock {
-            Some(lock) => Some(lock),
-            None => Some(Lock::new(draft_lock_path(data_dir, header.id))?),
+        let lock = match (lock, draft_id) {
+            (Some(lock), _) => Some(lock),
+            (None, Some(id)) => Some(Lock::new(draft_lock_path(data_dir, id))?),
+            (None, None) => unreachable!("a saved pack is created with its lock"),
         };
         let file = match &path {
             Some(path) => path.clone(),
@@ -672,7 +700,7 @@ impl MediaPack {
 
         let pool = db_pool.clone();
         let metadata_for_db = metadata.clone();
-        let (id, pack_path) = (header.id, path.clone());
+        let pack_path = path.clone();
         let base = Commit {
             seq: header.seq,
             generation: None,
@@ -681,12 +709,13 @@ impl MediaPack {
             let conn = pool.get()?;
             conn.pragma_update(None, "journal_mode", "WAL")?;
             editor_db::initialize_empty(&conn, &metadata_for_db)?;
-            working_copy::record_base(&conn, id, pack_path.as_deref(), &base)
+            working_copy::record_base(&conn, pack_path.as_deref(), &base)
         })
         .await?;
 
         let pack = Self::assemble(Assembled {
             path,
+            draft_id,
             file,
             data_dir: data_dir.to_path_buf(),
             header,
@@ -707,6 +736,7 @@ impl MediaPack {
     fn assemble(parts: Assembled) -> Self {
         Self {
             path: parts.path,
+            draft_id: parts.draft_id,
             file: parts.file,
             data_dir: parts.data_dir,
             archive_io: Arc::new(RwLock::new(())),
@@ -800,9 +830,7 @@ impl MediaPack {
         if fresh {
             remove_dir_if_exists(&dir)?;
         } else if !db_path.is_file() {
-            if let Some((moved, _old_lock)) =
-                working_copy::find_moved(data_dir, header.id, &on_disk, &dir)
-            {
+            if let Some((moved, _old_lock)) = working_copy::find_moved(data_dir, &on_disk, &dir) {
                 tracing::info!(
                     "{}: picking up the draft left when the pack was at another path",
                     path.display()
@@ -818,7 +846,7 @@ impl MediaPack {
         let mut discarded_stale_draft = false;
         let has_working_db = db_path.is_file()
             && match working_copy::Record::read_dir(&dir) {
-                Some(record) if record.is_draft_of(header.id, &on_disk) => true,
+                Some(record) if record.is_draft_of(&on_disk) => true,
                 record => {
                     if record.as_ref().is_some_and(|record| record.dirty) {
                         // Made against a version of the pack that no longer exists: applying
@@ -860,7 +888,7 @@ impl MediaPack {
 
         let pool = db_pool.clone();
         let runtime = has_archive_db.then_some(runtime_path.clone());
-        let (id, pack_path) = (header.id, path.clone());
+        let pack_path = path.clone();
         let committed_end = save::committed_end(&header);
         let (metadata, committed, tail, saved) = blocking::unblock(move || -> Result<_> {
             // What the committed index references, for clearing garbage. Unknown when the index
@@ -888,7 +916,7 @@ impl MediaPack {
                 editor_db::drop_history(&tx)?;
                 tx.commit()?;
             }
-            working_copy::record_base(&conn, id, Some(&pack_path), &on_disk)?;
+            working_copy::record_base(&conn, Some(&pack_path), &on_disk)?;
             let tail = working_tail(&conn, committed_end)?;
             let saved = !working_copy::Record::read(&conn)?.dirty;
             Ok((Metadata::read(&conn)?, committed, tail, saved))
@@ -899,6 +927,7 @@ impl MediaPack {
         let pack = Self::assemble(Assembled {
             file: path.clone(),
             path: Some(path),
+            draft_id: None,
             data_dir: data_dir.to_path_buf(),
             header,
             dir,
@@ -925,7 +954,13 @@ impl MediaPack {
         })
     }
 
-    pub fn name(&self) -> String {
+    /// What the pack is called where it's shown.
+    pub fn title(&self) -> String {
+        self.metadata.read().unwrap().title.clone()
+    }
+
+    /// The pack's identity: `None` until its first save.
+    pub fn name(&self) -> Option<Slug> {
         self.metadata.read().unwrap().name.clone()
     }
 
@@ -933,8 +968,9 @@ impl MediaPack {
         self.path.as_deref()
     }
 
-    pub fn id(&self) -> Uuid {
-        self.header.read().unwrap().id
+    /// An untitled draft's id (see `draft_id`'s field). `None` once it's saved.
+    pub fn draft_id(&self) -> Option<Uuid> {
+        self.draft_id
     }
 
     pub fn dir(&self) -> &Path {
@@ -1329,6 +1365,7 @@ fn sqlite_connection_manager(path: &Path) -> SqliteConnectionManager {
 /// Everything [`MediaPack::assemble`] puts together.
 struct Assembled {
     path: Option<PathBuf>,
+    draft_id: Option<Uuid>,
     file: PathBuf,
     data_dir: PathBuf,
     header: Header,

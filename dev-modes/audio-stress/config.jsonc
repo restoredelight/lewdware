@@ -1,6 +1,7 @@
 {
   "$schema": "../../docs/src/data/config.schema.json",
-  "id": "3e11f51f-7bfa-4ba7-a0f3-de472e9fed78",
+  // Players' settings and saved progress follow this id. Changing it starts them fresh.
+  "id": "lewdware-dev.audio-stress",
   "name": "Audio stress",
   "version": "0.1.0",
   "author": "restoredelight",

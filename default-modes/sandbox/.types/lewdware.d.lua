@@ -492,12 +492,19 @@ lewdware.media = {}
 ---@field all? string[] Match media with every one of these tags.
 ---@field none? string[] Exclude media with any of these tags.
 
+---@class MediaIdAdjust
+---@field add? integer[] Media ids that match whatever their tags say. `type` and `weights` still
+---  apply to them.
+---@field remove? integer[] Media ids that never match, whatever their tags say. An id in both
+---  lists matches.
+
 ---@class QueryMediaOpts
 ---@field type? MediaType | (MediaType)[] The type of media to include in the result. By default,
 ---  all media will be included (including audio).
 ---@field tags? string | string[] | TagFilter Filter media by tag; a single tag or a plain list
 ---  is shorthand for `{ any = ... }`. Tags the pack doesn't define never match: they are ignored
 ---  in `any` and `none`, while an unknown tag in `all` means nothing can satisfy the filter.
+---@field ids? MediaIdAdjust Adjusts the tag match by media id.
 ---@field weights? table<integer, number> Sparse weights keyed by media id. Missing ids have weight
 ---  1; zero excludes an id from the draw. Used only by the random query functions.
 
@@ -505,6 +512,7 @@ lewdware.media = {}
 ---@field tags? string | string[] | TagFilter Filter media by tag; a single tag or a plain list
 ---  is shorthand for `{ any = ... }`. Tags the pack doesn't define never match: they are ignored
 ---  in `any` and `none`, while an unknown tag in `all` means nothing can satisfy the filter.
+---@field ids? MediaIdAdjust Adjusts the tag match by media id.
 ---@field weights? table<integer, number> Sparse weights keyed by media id. Missing ids have weight
 ---  1; zero excludes an id from the draw. Used only by the random query functions.
 

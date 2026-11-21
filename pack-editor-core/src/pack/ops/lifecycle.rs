@@ -7,10 +7,11 @@
 
 use std::io::Cursor;
 
-use anyhow::{bail, Context as _, Result};
+use anyhow::{anyhow, bail, Context as _, Result};
 use rusqlite::{params, Connection, OptionalExtension};
+use shared::mode::Scope;
 use shared::pack::{Metadata, RecommendedMode};
-use uuid::Uuid;
+use shared::slug::{Slug, RESERVED_SEGMENT};
 
 use crate::history;
 use crate::pack::{MediaPack, MetadataEdit};
@@ -18,7 +19,9 @@ use crate::pack::{MediaPack, MetadataEdit};
 /// One field of the pack's metadata, as the Metadata and Modes views edit it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MetadataField {
-    /// Required: an empty name is refused.
+    /// What the pack is shown as. Required: an empty title is refused.
+    Title(String),
+    /// The pack's identity (`design/identity.md`): must be a valid slug, and not a reserved one.
     Name(String),
     /// `None`, or text that's only whitespace, clears the field.
     Creator(Option<String>),
@@ -30,7 +33,8 @@ pub enum MetadataField {
 impl MetadataField {
     fn label(&self) -> &'static str {
         match self {
-            Self::Name(_) => "Rename pack",
+            Self::Title(_) => "Rename pack",
+            Self::Name(_) => "Change pack name",
             Self::Creator(_) => "Edit pack creator",
             Self::Description(_) => "Edit pack description",
             Self::Version(_) => "Edit pack version",
@@ -38,7 +42,8 @@ impl MetadataField {
         }
     }
 
-    /// Trims text, turns blank optional text into `None`, and refuses a blank name.
+    /// Trims text, turns blank optional text into `None`, and refuses a blank title or an invalid
+    /// name.
     fn into_edit(self) -> Result<MetadataEdit> {
         fn optional(value: Option<String>) -> Option<String> {
             value
@@ -46,19 +51,49 @@ impl MetadataField {
                 .filter(|value| !value.is_empty())
         }
         Ok(match self {
-            Self::Name(name) => {
-                let name = name.trim();
-                if name.is_empty() {
-                    bail!("The pack needs a name.");
+            Self::Title(title) => {
+                let title = title.trim();
+                if title.is_empty() {
+                    bail!("The pack needs a title.");
                 }
-                MetadataEdit::Name(name.to_string())
+                MetadataEdit::Title(title.to_string())
             }
+            Self::Name(name) => MetadataEdit::Name(validate_pack_name(name.trim())?),
             Self::Creator(value) => MetadataEdit::Creator(optional(value)),
             Self::Description(value) => MetadataEdit::Description(optional(value)),
             Self::Version(value) => MetadataEdit::Version(optional(value)),
             Self::RecommendedMode(value) => MetadataEdit::RecommendedMode(value),
         })
     }
+}
+
+/// `name` as a pack name, or why it can't be one, as the details panel says it.
+pub fn validate_pack_name(name: &str) -> Result<Slug> {
+    let slug = Slug::parse(name).map_err(|error| anyhow!("The name {error}."))?;
+    if slug.is_reserved() {
+        bail!("Names starting with \"{RESERVED_SEGMENT}\" are kept for Lewdware's own.");
+    }
+    Ok(slug)
+}
+
+/// The name to offer in place of the pack's own, when its title or author has changed since the
+/// name was derived from them (or it was set by hand): `design/identity.md`, "In the editor".
+/// `None` when the name already fits, or when the pack has no name yet (it gets one at its first
+/// save).
+///
+/// Without an author the suggestion's suffix is seeded from the current name, so it stays the
+/// same from one render to the next.
+pub fn suggested_name(metadata: &Metadata) -> Option<Slug> {
+    let current = metadata.name.as_ref()?;
+    let author = metadata.creator.as_deref();
+    if current.is_derived_from(author, &metadata.title) {
+        return None;
+    }
+    Some(Slug::derive_seeded(
+        author,
+        &metadata.title,
+        current.as_str().as_bytes(),
+    ))
 }
 
 /// Sets one metadata field. `Ok(false)` when it already had that value (no undo entry).
@@ -80,8 +115,9 @@ pub fn sync_metadata(pack: &MediaPack, connection: &Connection) -> Result<()> {
 pub struct EmbeddedMode {
     /// The row in the pack (what `RecommendedMode::Pack` points at).
     pub id: u64,
-    /// The mode's own identity, the same across rebuilds of it.
-    pub stable_id: Uuid,
+    /// The mode's own identity, the same across rebuilds of it. Unique within the pack.
+    pub mode_id: Slug,
+    pub scope: Scope,
     pub name: String,
     pub author: Option<String>,
     pub version: Option<String>,
@@ -92,11 +128,12 @@ pub struct EmbeddedMode {
 
 /// Reads a `.lwmode` file's description. Fails for anything that isn't one.
 pub fn describe_mode(id: u64, bytes: &[u8]) -> Result<EmbeddedMode> {
-    let (header, metadata) = shared::mode::read_mode_metadata(Cursor::new(bytes))?;
+    let (_, metadata) = shared::mode::read_mode_metadata(Cursor::new(bytes))?;
     Ok(EmbeddedMode {
         id,
-        stable_id: header.id,
         option_count: metadata.all_options().len(),
+        mode_id: metadata.id,
+        scope: metadata.scope,
         name: metadata.name,
         author: metadata.author,
         version: metadata.version,
@@ -118,25 +155,74 @@ pub fn modes(connection: &Connection) -> Result<Vec<EmbeddedMode>> {
     Ok(modes)
 }
 
-/// Adds a built `.lwmode` file to the pack. Refuses one that isn't a mode, or a mode the pack
-/// already has (by its stable id, so a rebuild of the same mode counts).
-pub fn add_mode(connection: &Connection, bytes: Vec<u8>) -> Result<EmbeddedMode> {
+/// What [`add_mode`] did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AddedMode {
+    pub mode: EmbeddedMode,
+    /// The pack already had a mode with this id, and this replaced it: the cheap way to ship a
+    /// new version of a mode, since players keep its options and storage. The mode it replaced.
+    pub replaced: Option<EmbeddedMode>,
+}
+
+/// Adds a built `.lwmode` file to the pack. Mode ids are unique within a pack, so one with the id
+/// of a mode the pack already has is an update: it replaces that mode, in the same row (so a
+/// recommendation of it still holds). Refuses one that isn't a mode, one with a reserved id, and
+/// the very file the pack already has.
+pub fn add_mode(connection: &Connection, bytes: Vec<u8>) -> Result<AddedMode> {
     let candidate = describe_mode(0, &bytes).context("That file isn't a Lewdware mode")?;
-    if let Some(existing) = modes(connection)?
-        .into_iter()
-        .find(|mode| mode.stable_id == candidate.stable_id)
-    {
-        bail!("\"{}\" is already in this pack", existing.name);
+    if candidate.mode_id.is_reserved() {
+        bail!(
+            "\"{}\" has the id {}, which is kept for Lewdware's own modes",
+            candidate.name,
+            candidate.mode_id
+        );
     }
-    let label = format!("Add mode \"{}\"", candidate.name);
-    let id = history::record(connection, &label, candidate.size, &[], |tx| {
-        Ok(tx.query_row(
-            "INSERT INTO modes (file) VALUES (?) RETURNING id",
-            params![bytes],
+    let existing = modes(connection)?
+        .into_iter()
+        .find(|mode| mode.mode_id == candidate.mode_id);
+    if let Some(existing) = &existing {
+        let same: bool = connection.query_row(
+            "SELECT file = ? FROM modes WHERE id = ?",
+            params![bytes, existing.id],
             |row| row.get(0),
-        )?)
-    })?;
-    Ok(EmbeddedMode { id, ..candidate })
+        )?;
+        if same {
+            bail!("\"{}\" is already in this pack", existing.name);
+        }
+    }
+    match existing {
+        None => {
+            let label = format!("Add mode \"{}\"", candidate.name);
+            let id = history::record(connection, &label, candidate.size, &[], |tx| {
+                Ok(tx.query_row(
+                    "INSERT INTO modes (file) VALUES (?) RETURNING id",
+                    params![bytes],
+                    |row| row.get(0),
+                )?)
+            })?;
+            Ok(AddedMode {
+                mode: EmbeddedMode { id, ..candidate },
+                replaced: None,
+            })
+        }
+        Some(existing) => {
+            let label = format!("Update mode \"{}\"", candidate.name);
+            history::record(connection, &label, candidate.size, &[], |tx| {
+                tx.execute(
+                    "UPDATE modes SET file = ? WHERE id = ?",
+                    params![bytes, existing.id],
+                )?;
+                Ok(())
+            })?;
+            Ok(AddedMode {
+                mode: EmbeddedMode {
+                    id: existing.id,
+                    ..candidate
+                },
+                replaced: Some(existing),
+            })
+        }
+    }
 }
 
 /// Removes a mode. If it was the recommended mode, the recommendation goes back to automatic in

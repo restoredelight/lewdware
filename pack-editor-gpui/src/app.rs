@@ -21,7 +21,7 @@ use gpui_kit::{
     actions, div, px, App, AsyncApp, Context, Entity, FocusHandle, FontWeight, Global,
     SharedString, Task, WeakEntity, Window,
 };
-use pack_editor_core::pack::{CompactWhen, Compacted, MediaPack};
+use pack_editor_core::pack::{CompactWhen, Compacted, MediaPack, UNTITLED_TITLE};
 use pack_editor_core::recents::{self, RecentPack};
 use pack_editor_core::session::lifecycle::{
     create_from_edgeware, ConversionWarning, EdgewareMedia, HeldImports,
@@ -290,7 +290,7 @@ impl Root {
     fn show_editor(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
         let stale_draft_notice = opened
             .discarded_stale_draft
-            .then(|| opened.session.pack().name());
+            .then(|| opened.session.pack().title());
         let editor = self.new_editor(opened.session, cx);
         if let Some((media, warnings)) = opened.edgeware {
             editor.update(cx, |editor, cx| editor.import_edgeware(media, warnings, cx));
@@ -508,6 +508,9 @@ impl Root {
             editor.committing = true;
             cx.notify();
         });
+        // A save can name the pack (its first, or the first since packs had names), which no edit
+        // reports.
+        let metadata_before = pack.metadata();
         cx.spawn(async move |this, cx| {
             let committed = {
                 let pack = pack.clone();
@@ -515,7 +518,7 @@ impl Root {
                     let _awake = keep_awake::acquire("Saving a pack").await;
                     pack.save().await?;
                     if let Some(path) = pack.path() {
-                        recents::remember_pack(path, pack.name())?;
+                        recents::remember_pack(path, pack.title())?;
                     }
                     anyhow::Ok(())
                 })
@@ -523,6 +526,9 @@ impl Root {
                 .and_then(|result| result)
             };
             let _ = this.update(cx, |this, cx| {
+                if pack.metadata() != metadata_before {
+                    editor.update(cx, |editor, cx| editor.metadata_changed(cx));
+                }
                 this.committed(&pack, committed, &editor, cx);
             });
         })
@@ -736,7 +742,7 @@ impl Root {
                 let pack = pack.clone();
                 async move {
                     imports_closed.await;
-                    let draft = pack.is_untitled().then(|| pack.id());
+                    let draft = pack.draft_id();
                     let saved = pack.is_saved();
                     if discard {
                         pack.close_and_discard().await;
@@ -986,7 +992,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         let dialog = self.confirm_close.as_ref()?;
-        let name = self.editor()?.read(cx).pack().name();
+        let name = self.editor()?.read(cx).pack().title();
         let dismiss = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.confirm_close = None;
             window.focus(&this.focus, cx);
@@ -1071,7 +1077,7 @@ impl Root {
             }
             return None;
         };
-        let name = editor.read(cx).pack().name();
+        let name = editor.read(cx).pack().title();
         if !self.save_modal_focused {
             self.save_modal_focused = true;
             window.focus(&self.dialog_focus, cx);
@@ -1093,7 +1099,7 @@ impl Root {
     /// "Name - Lewdware pack editor". No unsaved marker: autosave keeps the file current.
     fn update_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = match self.editor() {
-            Some(editor) => window_title(&editor.read(cx).pack().name()),
+            Some(editor) => window_title(&editor.read(cx).pack().title()),
             None => APP_TITLE.to_string(),
         };
         if title != self.title {
@@ -1253,7 +1259,12 @@ async fn open_session(
     let (pack, edgeware) = runtime::run(async move {
         let (pack, edgeware) = match source {
             Source::New => (
-                MediaPack::new_unsaved(&data_dir, "Untitled Pack").await?,
+                MediaPack::new_unsaved(
+                    &data_dir,
+                    UNTITLED_TITLE,
+                    shared::user_config::default_author(),
+                )
+                .await?,
                 None,
             ),
             Source::Path(path) => (MediaPack::open(path, &data_dir).await?, None),
@@ -1267,8 +1278,11 @@ async fn open_session(
             Source::Pick | Source::PickEdgeware => unreachable!("resolved to a path above"),
         };
         match pack.path() {
-            Some(path) => recents::remember_pack(path, pack.name())?,
-            None => recents::remember_draft(pack.id(), pack.name())?,
+            Some(path) => recents::remember_pack(path, pack.title())?,
+            None => recents::remember_draft(
+                pack.draft_id().expect("an untitled pack is a draft"),
+                pack.title(),
+            )?,
         }
         anyhow::Ok((pack, edgeware))
     })
@@ -1303,7 +1317,7 @@ async fn save_to_new_file(
     cx: &mut AsyncApp,
 ) -> anyhow::Result<Saved> {
     let destination = {
-        let suggested = format!("{}.lwpack", sanitize_file_name(&pack.name()));
+        let suggested = format!("{}.lwpack", sanitize_file_name(&pack.title()));
         let title = if save_as { "Save pack as" } else { "Save pack" };
         let picked = runtime::run(async move {
             rfd::AsyncFileDialog::new()
@@ -1367,17 +1381,17 @@ async fn save_to_new_file(
     let Some(new_pack) = saved?? else {
         // Saving to the file it already is: that's a commit.
         if let Some(path) = pack.path() {
-            recents::remember_pack(path, pack.name())?;
+            recents::remember_pack(path, pack.title())?;
         }
         return Ok(Saved::Cancelled);
     };
 
     let was_untitled = pack.is_untitled();
-    if was_untitled {
-        recents::forget_draft(pack.id())?;
+    if let Some(id) = pack.draft_id() {
+        recents::forget_draft(id)?;
     }
     if let Some(path) = new_pack.path() {
-        recents::remember_pack(path, new_pack.name())?;
+        recents::remember_pack(path, new_pack.title())?;
     }
     let new_pack = Arc::new(new_pack);
     imports.retarget(new_pack.clone());
@@ -1403,7 +1417,7 @@ fn sanitize_file_name(name: &str) -> String {
         })
         .collect();
     match cleaned.trim() {
-        "" => "Untitled Pack".to_string(),
+        "" => UNTITLED_TITLE.to_string(),
         trimmed => trimmed.to_string(),
     }
 }

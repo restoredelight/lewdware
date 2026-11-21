@@ -70,7 +70,7 @@ Check-LastExitCode
 Write-Host "Building default modes..."
 foreach ($mode in @("sandbox", "experience")) {
     Push-Location "default-modes\$mode"
-    & "..\..\target\release\lw.exe" mode build
+    & "..\..\target\release\lw.exe" mode build --builtin
     Check-LastExitCode
     Pop-Location
 }

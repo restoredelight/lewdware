@@ -1,6 +1,7 @@
 {
   "$schema": "../../docs/src/data/config.schema.json",
-  "id": "44629ae5-6d9f-4de2-8b01-75ab5fea9ae3",
+  // Players' settings and saved progress follow this id. Changing it starts them fresh.
+  "id": "lewdware-dev.video-stress",
   "name": "Video stress",
   "version": "0.1.0",
   "author": "restoredelight",

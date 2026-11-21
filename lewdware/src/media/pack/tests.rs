@@ -43,8 +43,7 @@ fn deserializes_a_vacuumed_on_disk_file_copy_like_pack_editor_produces() {
 fn write_pack(db: &mut Connection, media: &[u8]) -> NamedTempFile {
     let index = db.serialize(MAIN_DB).unwrap();
     let mut file = NamedTempFile::new().unwrap();
-    file.write_all(&build_pack(uuid::Uuid::new_v4(), media, &index))
-        .unwrap();
+    file.write_all(&build_pack(media, &index)).unwrap();
     file.flush().unwrap();
     file
 }
@@ -63,7 +62,7 @@ fn pack_with_image_bytes(image: &[u8]) -> (NamedTempFile, MediaPack) {
     .unwrap();
 
     let metadata = Metadata {
-        name: "test-pack".to_string(),
+        title: "test-pack".to_string(),
         ..Default::default()
     };
     metadata.insert(&db).unwrap();
@@ -164,7 +163,7 @@ fn open_reads_deserialized_index() {
     .unwrap();
 
     let metadata = Metadata {
-        name: "test-pack".to_string(),
+        title: "test-pack".to_string(),
         ..Default::default()
     };
     metadata.insert(&db).unwrap();
@@ -172,7 +171,7 @@ fn open_reads_deserialized_index() {
     let file = write_pack(&mut db, &[]);
     let pack = MediaPack::open(file.path()).unwrap();
 
-    assert_eq!(pack.metadata().name, "test-pack");
+    assert_eq!(pack.metadata().title, "test-pack");
 
     let results = pack
         .list_media(
@@ -353,7 +352,7 @@ fn a_real_pack_file_yields_its_behaviour_and_the_recommended_mode_hint() {
     migrate(&mut db).unwrap();
 
     let metadata = Metadata {
-        name: "test-pack".to_string(),
+        title: "test-pack".to_string(),
         recommended_mode: Some(RecommendedMode::Experience),
         ..Default::default()
     };
@@ -393,7 +392,7 @@ fn get_video_data_opens_embedded_clip() {
     .unwrap();
 
     let metadata = Metadata {
-        name: "test-pack".to_string(),
+        title: "test-pack".to_string(),
         ..Default::default()
     };
     metadata.insert(&db).unwrap();

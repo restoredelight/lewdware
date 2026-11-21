@@ -1,12 +1,12 @@
 use std::{collections::HashMap, fs, path::PathBuf};
 
 use anyhow::{Result, anyhow};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_with::serde_as;
-use uuid::Uuid;
 
-use crate::mode::StoredValue;
+use crate::mode::{Scope, StoredValue};
 use crate::schedule::ScheduleConfig;
+use crate::slug::Slug;
 use crate::theme::{AppearanceChoice, ThemeChoice};
 
 pub use crate::theme::{AppearanceChoice as ConfigAppearance, ThemeChoice as ConfigTheme};
@@ -16,9 +16,16 @@ pub use crate::theme::{AppearanceChoice as ConfigAppearance, ThemeChoice as Conf
 pub struct AppConfig {
     pub pack_path: Option<PathBuf>,
     pub uploaded_modes: Vec<PathBuf>,
+    /// Which mode runs. Lenient: a selection in an older shape (or naming a mode id that's no
+    /// longer valid) falls back to the default rather than failing the whole config.
+    #[serde(default, deserialize_with = "lenient")]
     pub mode: Mode,
+    /// Each mode's options, by [`StateKey`]. Called `mode_options` before modes had ids; that
+    /// key is ignored now, so options saved under the old scheme are orphaned, as
+    /// `design/identity.md` intends.
     #[serde_as(as = "Vec<(_, _)>")]
-    pub mode_options: HashMap<Mode, HashMap<String, StoredValue>>,
+    #[serde(default)]
+    pub options: HashMap<StateKey, HashMap<String, StoredValue>>,
     #[serde(default)]
     pub theme: ThemeChoice,
     #[serde(default)]
@@ -115,19 +122,70 @@ pub struct AudioDeviceChoice {
     pub name: String,
 }
 
+/// Which mode runs. A selection only: what the mode's options and storage are kept under is its
+/// [`StateKey`].
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash, Default)]
 pub enum Mode {
     #[default]
     Sandbox,
-    Experience {
-        pack: Option<Uuid>,
-    },
-    Pack {
-        id: u64,
-    },
-    File {
-        path: PathBuf,
-    },
+    /// The built-in timeline mode, shown as "Sequence".
+    Experience,
+    /// A mode embedded in the loaded pack, by its mode id.
+    Pack { id: Slug },
+    /// A standalone `.lwmode`, by path, since that's how it's found.
+    File { path: PathBuf },
+}
+
+/// What a mode's options and `lewdware.storage` are kept under: its id, plus the pack's name for a
+/// mode whose [`Scope`] is per pack. See `design/identity.md`, "Keys".
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
+pub struct StateKey {
+    pub mode: Slug,
+    /// `None` for a global mode. Also `None` for a per-pack mode with no pack loaded, which only
+    /// config ever sees (the engine always has a pack).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<Slug>,
+}
+
+impl StateKey {
+    pub fn new(mode: Slug, scope: Scope, pack: Option<&Slug>) -> Self {
+        let pack = match scope {
+            Scope::Pack => pack.cloned(),
+            Scope::Global => None,
+        };
+        Self { mode, pack }
+    }
+
+    /// Where this key's `lewdware.storage` lives, relative to the storage directory:
+    /// `mode-<id>/pack-<name>.db`, or `mode-<id>/global.db`. Prefixed, since a bare slug can be
+    /// a reserved Windows name (`con`); `global` can't collide with a pack for the same reason.
+    pub fn storage_path(&self) -> PathBuf {
+        let mut path = PathBuf::from(format!("mode-{}", self.mode));
+        match &self.pack {
+            Some(pack) => path.push(format!("pack-{pack}.db")),
+            None => path.push("global.db"),
+        }
+        path
+    }
+}
+
+/// `T`, or its default if what's there doesn't decode as one.
+fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+pub(crate) fn lenient_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
@@ -171,7 +229,7 @@ impl Default for AppConfig {
             pack_path: None,
             uploaded_modes: Vec::new(),
             mode: Mode::default(),
-            mode_options: HashMap::new(),
+            options: HashMap::new(),
             theme: ThemeChoice::default(),
             appearance: AppearanceChoice::default(),
             stop_button: Key {
@@ -210,16 +268,56 @@ pub fn save_config(config: &AppConfig) -> Result<()> {
 }
 
 fn config_path() -> Result<PathBuf> {
-    let mut config_path = dirs::config_dir()
+    Ok(config_dir()?.join("config.json"))
+}
+
+fn config_dir() -> Result<PathBuf> {
+    let mut dir = dirs::config_dir()
         .ok_or_else(|| anyhow!("Could not find a valid config dir for this OS"))?;
+    dir.push("lewdware");
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
 
-    config_path.push("lewdware");
+/// What the authoring tools (the pack editor, `lw`) remember between runs. Its own file rather than
+/// part of [`AppConfig`]: the config app holds the whole `AppConfig` and writes it back, which
+/// would undo a change made by another app in the meantime.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuthoringConfig {
+    /// The author a new pack or mode starts with. Updated whenever an author field is changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_author: Option<String>,
+}
 
-    fs::create_dir_all(&config_path)?;
+fn authoring_path() -> Result<PathBuf> {
+    Ok(config_dir()?.join("authoring.json"))
+}
 
-    config_path.push("config.json");
+/// The remembered author, or `None` if there isn't one (or the file can't be read: it's only a
+/// default).
+pub fn default_author() -> Option<String> {
+    let text = fs::read_to_string(authoring_path().ok()?).ok()?;
+    let config: AuthoringConfig = serde_json::from_str(&text).ok()?;
+    config.default_author.filter(|a| !a.trim().is_empty())
+}
 
-    Ok(config_path)
+/// Remembers `author` as the default for new packs and modes. A blank author is ignored, so
+/// clearing a field doesn't forget the default.
+pub fn set_default_author(author: &str) -> Result<()> {
+    let author = author.trim();
+    if author.is_empty() || default_author().as_deref() == Some(author) {
+        return Ok(());
+    }
+    let path = authoring_path()?;
+    let mut config: AuthoringConfig = fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    config.default_author = Some(author.to_owned());
+    let temp = path.with_added_extension("tmp");
+    fs::write(&temp, serde_json::to_string_pretty(&config)?)?;
+    fs::rename(temp, path)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -275,6 +373,65 @@ mod tests {
         assert_eq!(key.to_string(), "Ctrl + Alt + Shift + Meta + F1");
     }
 
+    /// Configs written before modes had ids select modes in shapes that no longer decode. They
+    /// must still load, with the default mode and none of the old options.
+    #[test]
+    fn a_config_with_an_old_mode_selection_still_loads() {
+        let json = serde_json::json!({
+            "pack_path": null, "uploaded_modes": [],
+            "mode": { "Pack": { "id": 3 } },
+            "mode_options": [[{ "Pack": { "id": 3 } }, { "x": { "Bool": true } }]],
+            "stop_button": {
+                "name": "Escape", "code": "Escape",
+                "modifiers": { "alt": false, "ctrl": false, "shift": true, "meta": false }
+            },
+            "disabled_monitors": [],
+            "capabilities": { "set_wallpaper": true, "open_links": true, "send_notifications": true },
+            "volume": { "video": 1.0, "audio": 1.0 }
+        });
+        let config: AppConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(config.mode, Mode::Sandbox);
+        assert!(config.options.is_empty());
+    }
+
+    #[test]
+    fn options_round_trip_by_state_key() {
+        let mut config = AppConfig::default();
+        config.mode = Mode::Pack {
+            id: Slug::parse("me.mode").unwrap(),
+        };
+        let key = StateKey::new(
+            Slug::parse("me.mode").unwrap(),
+            Scope::Pack,
+            Some(&Slug::parse("me.pack").unwrap()),
+        );
+        config
+            .options
+            .entry(key.clone())
+            .or_default()
+            .insert("x".into(), StoredValue::Bool(true));
+        let decoded: AppConfig =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(decoded.mode, config.mode);
+        assert_eq!(decoded.options.get(&key), config.options.get(&key));
+    }
+
+    #[test]
+    fn a_global_key_ignores_the_pack() {
+        let pack = Slug::parse("me.pack").unwrap();
+        let global = StateKey::new(Slug::sandbox(), Scope::Global, Some(&pack));
+        assert_eq!(global.pack, None);
+        assert_eq!(
+            global.storage_path(),
+            PathBuf::from("mode-lewdware.sandbox/global.db")
+        );
+        let per_pack = StateKey::new(Slug::sequence(), Scope::Pack, Some(&pack));
+        assert_eq!(
+            per_pack.storage_path(),
+            PathBuf::from("mode-lewdware.sequence/pack-me.pack.db")
+        );
+    }
+
     #[test]
     fn default_volume_is_unattenuated() {
         let config = AppConfig::default();
@@ -313,7 +470,7 @@ mod tests {
     fn an_existing_config_keeps_its_own_open_link_answer() {
         let json = serde_json::json!({
             "pack_path": null, "uploaded_modes": [], "mode": "Sandbox",
-            "mode_options": [],
+            "options": [],
             "stop_button": {
                 "name": "Escape", "code": "Escape",
                 "modifiers": { "alt": false, "ctrl": false, "shift": true, "meta": false }
@@ -333,7 +490,7 @@ mod tests {
     fn config_json_without_monitor_regions_still_loads() {
         let json = serde_json::json!({
             "pack_path": null, "uploaded_modes": [], "mode": "Sandbox",
-            "mode_options": [],
+            "options": [],
             "stop_button": {
                 "name": "Escape", "code": "Escape",
                 "modifiers": { "alt": false, "ctrl": false, "shift": true, "meta": false }
@@ -396,7 +553,7 @@ mod tests {
             "pack_path": null,
             "uploaded_modes": [],
             "mode": "Sandbox",
-            "mode_options": [],
+            "options": [],
             "stop_button": {
                 "name": "Escape",
                 "code": "Escape",
@@ -423,7 +580,7 @@ mod wallpaper_config_tests {
     fn config_without_a_wallpaper_key_still_loads() {
         let json = r#"{
             "pack_path": null, "uploaded_modes": [], "mode": "Sandbox",
-            "mode_options": [], "stop_button": {"name":"Escape","code":"Escape",
+            "options": [], "stop_button": {"name":"Escape","code":"Escape",
             "modifiers":{"alt":false,"ctrl":false,"shift":false,"meta":false}},
             "disabled_monitors": [],
             "capabilities": {"set_wallpaper": true, "open_links": true, "send_notifications": true},

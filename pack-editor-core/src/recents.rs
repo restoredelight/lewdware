@@ -101,7 +101,7 @@ pub fn forget_draft(id: uuid::Uuid) -> Result<()> {
 }
 
 /// The list, minus entries whose pack or draft no longer exists (which are also dropped from the
-/// file). A draft shows the name its working copy has now, not the one it was remembered under.
+/// file). A draft shows the title its working copy has now, not the one it was remembered under.
 pub fn list() -> Vec<RecentPack> {
     let base = editor_data_dir().ok();
     let recents: Vec<_> = load()
@@ -119,7 +119,7 @@ pub fn list() -> Vec<RecentPack> {
                 if let Some(name) = draft_dir
                     .and_then(|d| rusqlite::Connection::open(d.join("index.db")).ok())
                     .and_then(|connection| Metadata::read(&connection).ok())
-                    .map(|m| m.name)
+                    .map(|m| m.title)
                 {
                     r.name = name;
                 }

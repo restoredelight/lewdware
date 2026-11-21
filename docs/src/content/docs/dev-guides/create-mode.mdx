@@ -8,13 +8,16 @@ import { FileTree } from '@astrojs/starlight/components';
 To create a mode, you will need the `lw` command line tool. This is automatically
 installed when you install Lewdware; type `lw` in a terminal to verify.
 
-To create a new mode, run (replacing `<name-of-mode>` with a name for your mode):
+To create a new mode, run:
 
 ```bash frame="none"
-lw mode new <name-of-mode>
+lw mode new
 ```
 
-This will create a new mode in a new folder.
+You'll be asked for the mode's name, your name as its author, and its id. The
+id is what players' settings and saved progress follow, so keep the suggested
+one unless you have a reason not to. This will create a new mode in a new
+folder named after it.
 
 ``` bash frame="none"
 cd <name-of-mode>
@@ -112,7 +115,7 @@ Let's give the user some options to configure the mode. Take a look at `config.j
 // config.jsonc
 {
   "$schema": "https://lewdware.net/reference/config.schema.json",
-  "id": "<generated-by-lw-mode-new>",
+  "id": "your-name.my-mode",
   "name": "<your-mode>",
   "version": "0.1.0",
   "author": "",
@@ -134,7 +137,7 @@ Let's add an option to change the frequency at which popups are spawned:
 // config.jsonc
 {
   "$schema": "https://lewdware.net/reference/config.schema.json",
-  "id": "<generated-by-lw-mode-new>",
+  "id": "your-name.my-mode",
   "name": "<your-mode>",
   "version": "0.1.0",
   "author": "",

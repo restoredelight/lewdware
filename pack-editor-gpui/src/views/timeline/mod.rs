@@ -6,7 +6,7 @@
 //! | Module | What |
 //! | --- | --- |
 //! | this one | the view: header, the stage list and its structural edits (add, duplicate, move, remove) |
-//! | `stage` | one stage's own fields: its Settings and Content tabs |
+//! | `stage` | one stage's own fields, in tabs: Content, Start, Events, Windows, Duration |
 //! | `content` | a stage's Content tab: its files as a grid, and changing them by hand |
 //! | `transition` | one transition |
 //! | `widgets` | cards, toggle rows, tag lists, media slots |
@@ -86,12 +86,31 @@ impl Snapshot {
     }
 }
 
-/// The half of a stage's page that's shown.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+/// The part of a stage's page that's shown. Kept when another stage is selected, so an author
+/// can walk the stages comparing one thing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum StageTab {
+    /// Which files it shows.
     #[default]
-    Settings,
     Content,
+    /// Wallpaper and audio, and what fires once when it starts.
+    Start,
+    /// What it spawns, and how often.
+    Events,
+    /// Moving windows and mitosis.
+    Windows,
+    /// How long it lasts, and what comes after.
+    Duration,
+}
+
+impl StageTab {
+    const ALL: [(StageTab, &'static str); 5] = [
+        (StageTab::Content, "Content"),
+        (StageTab::Start, "Start"),
+        (StageTab::Events, "Events"),
+        (StageTab::Windows, "Windows"),
+        (StageTab::Duration, "Duration"),
+    ];
 }
 
 /// A stage the author asked to remove, waiting on the confirmation.

@@ -1,13 +1,15 @@
 //! One stage's own fields: what it shows, what it fires, and how long it lasts. Ported from
 //! `StageEditor.svelte` and `EventScheduleEditor.svelte`.
 //!
-//! Two tabs: Settings (everything but the content) and Content (the tag rule over the stage's
-//! files, `content::StageContent`).
+//! Five tabs (`StageTab`): Content (the tag rule over the stage's files, `content::StageContent`),
+//! Start (wallpaper, audio and what fires when the stage starts), Events, Windows (moving windows
+//! and mitosis) and Duration.
 //!
 //! Every control writes one field of this stage, addressed by its id. Values that depend on the
 //! stage's current state (an event schedule's other fields, the end condition's count) are read
 //! from the pack when the edit commits, not from what this render saw.
 
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, AnyElement, Context, Entity, Focusable, FontWeight, SharedString, Window};
 use pack_editor_core::pack::ops::timeline::{self as ops, StageAudioMode};
@@ -17,7 +19,7 @@ use shared::behaviour::{EndStrategy, EventKind, EventSchedule, Interval, MediaSl
 use super::content::{Counts, StageContent};
 use super::fields::{labelled, number_text, parse_number, Spec};
 use super::widgets::{field_grid, listen_bool, note, section, toggle_row, SlotSpec};
-use super::{editor_panel, Snapshot, StageTab, TimelineView};
+use super::{Snapshot, StageTab, TimelineView};
 use crate::theme::{self, c};
 use crate::ui::{self, Button, Select, SelectOption, Size, Toggle, Variant};
 
@@ -91,37 +93,21 @@ impl TimelineView {
             .cloned();
         let heading = self.stage_heading(&stage, index, snapshot.stages.len(), window, cx);
         let tabs = self.stage_tabs(&stage.id, cx);
-        match self.stage_tab {
-            StageTab::Settings => {
-                let children = vec![
-                    heading,
-                    tabs,
-                    self.scenery_card(snapshot, index, &stage, window, cx),
-                    self.entry_card(&stage, window, cx),
-                    self.events_card(&stage, previous.as_ref(), window, cx),
-                    self.movement_card(&stage, previous.as_ref(), window, cx),
-                    self.mitosis_card(&stage, previous.as_ref(), window, cx),
-                    self.duration_card(snapshot, index, &stage, window, cx),
-                ];
-                editor_panel(&stage.id, children)
-            }
+        let previous = previous.as_ref();
+        let tab = self.stage_tab;
+        let body = match tab {
             StageTab::Content => {
                 let content = self.stage_content(&stage.id, window, cx);
                 let counts = content.read(cx).counts();
-                let rule = self.rule_card(&stage, previous.as_ref(), counts, &content, window, cx);
+                let rule = self.rule_card(&stage, previous, counts, &content, window, cx);
                 div()
-                    .id(SharedString::from(format!("timeline-content-{}", stage.id)))
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
+                    .min_h_0()
                     .px_6()
-                    .pt_6()
                     .pb_4()
                     .flex()
                     .flex_col()
                     .gap(px(14.))
-                    .child(heading)
-                    .child(tabs)
                     .child(rule)
                     .child(
                         ui::card()
@@ -132,7 +118,54 @@ impl TimelineView {
                     )
                     .into_any_element()
             }
-        }
+            StageTab::Start => settings_panel(
+                &stage.id,
+                tab,
+                vec![
+                    self.scenery_card(snapshot, index, &stage, window, cx),
+                    self.entry_card(&stage, window, cx),
+                ],
+            ),
+            StageTab::Events => {
+                let cards = self.event_cards(&stage, previous, window, cx);
+                settings_panel(&stage.id, tab, cards)
+            }
+            StageTab::Windows => settings_panel(
+                &stage.id,
+                tab,
+                vec![
+                    self.movement_card(&stage, previous, window, cx),
+                    self.mitosis_card(&stage, previous, window, cx),
+                ],
+            ),
+            StageTab::Duration => settings_panel(
+                &stage.id,
+                tab,
+                vec![self.duration_card(snapshot, index, &stage, window, cx)],
+            ),
+        };
+        // The heading and the tabs stay put; only what's under them scrolls.
+        div()
+            .id(SharedString::from(format!("timeline-stage-{}", stage.id)))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .px_6()
+                    .pt_6()
+                    .pb(px(14.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .child(heading)
+                    .child(tabs),
+            )
+            .child(body)
+            .into_any_element()
     }
 
     /// The Content tab's view, kept across renders and pointed at `stage`.
@@ -153,8 +186,8 @@ impl TimelineView {
         content
     }
 
-    /// Settings | Content: which half of the stage is shown. Navigation rather than a choice, so
-    /// the accent stays in an edge, as on the toggle strips.
+    /// Which part of the stage is shown. Navigation rather than a choice, so the accent stays in an
+    /// edge, as on the toggle strips.
     fn stage_tabs(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
         let tab = |tab: StageTab, label: &'static str| {
             let active = self.stage_tab == tab;
@@ -173,10 +206,11 @@ impl TimelineView {
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c(if active { theme::TEXT } else { theme::MUTED }))
-                .when(!active, |this| {
-                    this.cursor_pointer()
-                        .hover(|style| style.text_color(c(theme::TEXT)))
-                })
+                // Hover is tracked on the active tab too: gpui only follows the pointer for an
+                // element with a hover style, so a tab that gained one on being left would keep
+                // the hover it had when it was clicked.
+                .hover(|style| style.text_color(c(theme::TEXT)))
+                .when(!active, |this| this.cursor_pointer())
                 .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.commit_focused(window, cx);
@@ -189,8 +223,7 @@ impl TimelineView {
             .gap_5()
             .border_b_1()
             .border_color(c(theme::BORDER))
-            .child(tab(StageTab::Settings, "Settings"))
-            .child(tab(StageTab::Content, "Content"))
+            .children(StageTab::ALL.map(|(stage_tab, label)| tab(stage_tab, label)))
             .into_any_element()
     }
 
@@ -654,13 +687,14 @@ impl TimelineView {
         });
     }
 
-    /// A small number field inline in a row of controls.
+    /// A bare number field, for a schedule's fields. `suffix` is a unit.
     #[allow(clippy::too_many_arguments)]
-    fn inline_number(
+    fn number_box(
         &mut self,
         key: String,
         current: Option<f64>,
         placeholder: &'static str,
+        suffix: Option<&'static str>,
         apply: impl Fn(&mut Self, Option<f64>, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -676,99 +710,95 @@ impl TimelineView {
             window,
             cx,
         );
-        self.field_box(&key, &input, None, window, cx).w(px(84.))
+        self.field_box(&key, &input, suffix, window, cx)
     }
 
-    fn schedule_editor(
+    /// One event kind's card: on or off in its title bar, and when it's on, how often it fires.
+    fn schedule_card(
         &mut self,
         stage: &Stage,
         previous: Option<&Stage>,
         (kind, name, default): (EventKind, &'static str, f64),
-        seam: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let id = stage.id.clone();
         let schedule = stage.events.get(kind).cloned();
+        // What the stage before did, so a ramp can be built without flicking between stages.
         let previous_note = previous
-            .and_then(|previous| previous.events.get(kind))
-            .map(|schedule| format!("Previous stage: {}", schedule_text(schedule)).into());
+            .map(|previous| match previous.events.get(kind) {
+                Some(schedule) => format!("Previous stage: {}", schedule_text(schedule)),
+                None => "Previous stage: off".to_string(),
+            })
+            .unwrap_or_default();
         let toggle_id = id.clone();
-        let mut row = div().flex().flex_col().gap(px(9.)).child(toggle_row(
-            name,
-            previous_note,
-            Toggle::new(
-                SharedString::from(format!("{id}-event-{kind:?}")),
-                schedule.is_some(),
-            )
-            .on_change(listen_bool(cx, move |this, on: &bool, _, cx| {
-                let schedule = on.then_some(EventSchedule {
-                    interval: Interval::Fixed { seconds: default },
-                    initial_delay_seconds: None,
-                    max_concurrent: None,
-                });
-                this.apply(cx, |session| {
-                    session.set_stage_event(&toggle_id, kind, schedule)
-                });
-            })),
-            seam,
-        ));
+        let toggle = Toggle::new(
+            SharedString::from(format!("{id}-event-{kind:?}")),
+            schedule.is_some(),
+        )
+        .on_change(listen_bool(cx, move |this, on: &bool, _, cx| {
+            let schedule = on.then_some(EventSchedule {
+                interval: Interval::Fixed { seconds: default },
+                initial_delay_seconds: None,
+                max_concurrent: None,
+            });
+            this.apply(cx, |session| {
+                session.set_stage_event(&toggle_id, kind, schedule)
+            });
+        }));
+        let card = section(name, previous_note, Some(toggle.into_any_element()));
         let Some(schedule) = schedule else {
-            return row;
+            return card;
         };
 
-        let label = |text: &'static str| ui::hint(text).text_size(px(11.));
         let interval_kind = match schedule.interval {
             Interval::Fixed { .. } => IntervalKind::Fixed,
             Interval::Random { .. } => IntervalKind::Random,
         };
         let select_id = id.clone();
         let view = cx.entity();
-        let mut controls = div()
-            .pl_4()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                div().flex_none().flex().mr_2().child(
-                    Select::new(
-                        SharedString::from(format!("{id}-event-{kind:?}-interval")),
-                        interval_kind,
-                        vec![
-                            SelectOption::new(IntervalKind::Fixed, "Fixed interval"),
-                            SelectOption::new(IntervalKind::Random, "Random range"),
-                        ],
-                    )
-                    .on_change(move |picked, _, cx| {
-                        let id = select_id.clone();
-                        view.update(cx, |this, cx| {
-                            this.edit_schedule(
-                                &id,
-                                kind,
-                                |schedule| {
-                                    schedule.interval = match picked {
-                                        IntervalKind::Fixed => Interval::Fixed { seconds: default },
-                                        IntervalKind::Random => Interval::Random {
-                                            minimum_seconds: default * 0.75,
-                                            maximum_seconds: default * 1.25,
-                                        },
-                                    }
-                                },
-                                cx,
-                            )
-                        })
-                    }),
-                ),
-            );
+        let interval = labelled(
+            "Interval",
+            None,
+            div().flex().child(
+                Select::new(
+                    SharedString::from(format!("{id}-event-{kind:?}-interval")),
+                    interval_kind,
+                    vec![
+                        SelectOption::new(IntervalKind::Fixed, "Fixed interval"),
+                        SelectOption::new(IntervalKind::Random, "Random range"),
+                    ],
+                )
+                .on_change(move |picked, _, cx| {
+                    let id = select_id.clone();
+                    view.update(cx, |this, cx| {
+                        this.edit_schedule(
+                            &id,
+                            kind,
+                            |schedule| {
+                                schedule.interval = match picked {
+                                    IntervalKind::Fixed => Interval::Fixed { seconds: default },
+                                    IntervalKind::Random => Interval::Random {
+                                        minimum_seconds: default * 0.75,
+                                        maximum_seconds: default * 1.25,
+                                    },
+                                }
+                            },
+                            cx,
+                        )
+                    })
+                }),
+            ),
+        );
         let prefix = format!("{id}-event-{kind:?}");
-        match schedule.interval {
+        let timing = match schedule.interval {
             Interval::Fixed { seconds } => {
                 let edit_id = id.clone();
-                let every = self.inline_number(
+                let every = self.number_box(
                     format!("{prefix}-every"),
                     Some(seconds),
                     "",
+                    Some("s"),
                     move |this, value, cx| {
                         if let Some(seconds) = value {
                             this.edit_schedule(
@@ -782,20 +812,18 @@ impl TimelineView {
                     window,
                     cx,
                 );
-                controls = controls
-                    .child(label("Every"))
-                    .child(every)
-                    .child(label("seconds"));
+                labelled("Every", None, every)
             }
             Interval::Random {
                 minimum_seconds,
                 maximum_seconds,
             } => {
                 let (min_id, max_id) = (id.clone(), id.clone());
-                let minimum = self.inline_number(
+                let minimum = self.number_box(
                     format!("{prefix}-min"),
                     Some(minimum_seconds),
                     "",
+                    Some("s"),
                     move |this, value, cx| {
                         if let Some(value) = value {
                             this.edit_schedule(
@@ -816,10 +844,11 @@ impl TimelineView {
                     window,
                     cx,
                 );
-                let maximum = self.inline_number(
+                let maximum = self.number_box(
                     format!("{prefix}-max"),
                     Some(maximum_seconds),
                     "",
+                    Some("s"),
                     move |this, value, cx| {
                         if let Some(value) = value {
                             this.edit_schedule(
@@ -840,19 +869,25 @@ impl TimelineView {
                     window,
                     cx,
                 );
-                controls = controls
-                    .child(label("Between"))
-                    .child(minimum)
-                    .child(label("and"))
-                    .child(maximum)
-                    .child(label("seconds"));
+                labelled(
+                    "Between",
+                    None,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(minimum.flex_1())
+                        .child(note("and"))
+                        .child(maximum.flex_1()),
+                )
             }
-        }
+        };
         let (delay_id, active_id) = (id.clone(), id.clone());
-        let delay = self.inline_number(
+        let delay = self.number_box(
             format!("{prefix}-delay"),
             schedule.initial_delay_seconds,
             "None",
+            Some("s"),
             move |this, value, cx| {
                 this.edit_schedule(
                     &delay_id,
@@ -864,10 +899,11 @@ impl TimelineView {
             window,
             cx,
         );
-        let active = self.inline_number(
+        let active = self.number_box(
             format!("{prefix}-active"),
             schedule.max_concurrent.map(f64::from),
             "No limit",
+            None,
             move |this, value, cx| {
                 let value = value.map(|value| value.round().max(1.0) as u32);
                 this.edit_schedule(
@@ -880,32 +916,31 @@ impl TimelineView {
             window,
             cx,
         );
-        controls = controls
-            .child(label("Initial delay"))
-            .child(delay)
-            .child(label("Maximum active"))
-            .child(active);
-        row = row.child(controls);
-        row
+        card.child(field_grid(vec![
+            interval.into_any_element(),
+            timing.into_any_element(),
+            labelled("Initial delay", None, delay).into_any_element(),
+            labelled("Maximum active", None, active).into_any_element(),
+        ]))
     }
 
-    fn events_card(
+    /// The Events tab: a card per event kind, prompts with their deadlines and penalties.
+    fn event_cards(
         &mut self,
         stage: &Stage,
         previous: Option<&Stage>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut card = section("Events", "", None);
-        for (index, event) in EVENTS.into_iter().enumerate() {
-            let mut row = self.schedule_editor(stage, previous, event, true, window, cx);
+    ) -> Vec<AnyElement> {
+        let mut cards = Vec::new();
+        for event in EVENTS {
+            let mut card = self.schedule_card(stage, previous, event, window, cx);
             if event.0 == EventKind::Prompt && stage.events.prompt.is_some() {
-                row = row.child(self.prompt_settings(stage, window, cx));
+                card = card.child(self.prompt_settings(stage, window, cx));
             }
-            let _ = index;
-            card = card.child(row);
+            cards.push(card.into_any_element());
         }
-        card.into_any_element()
+        cards
     }
 
     fn prompt_settings(
@@ -917,27 +952,21 @@ impl TimelineView {
         let id = stage.id.clone();
         let prompt = &stage.prompt;
         let deadline_id = id.clone();
-        let mut settings = div()
-            .pl_4()
-            .pt_1()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(toggle_row(
-                "Enforce prompt deadlines",
-                None,
-                Toggle::new(
-                    SharedString::from(format!("{id}-prompt-deadlines")),
-                    prompt.timeouts_enabled,
-                )
-                .on_change(listen_bool(cx, move |this, on: &bool, _, cx| {
-                    let on = *on;
-                    this.apply(cx, |session| {
-                        session.set_stage_prompt_timeouts_enabled(&deadline_id, on)
-                    });
-                })),
-                false,
-            ));
+        let mut settings = div().flex().flex_col().gap_3().child(toggle_row(
+            "Enforce prompt deadlines",
+            None,
+            Toggle::new(
+                SharedString::from(format!("{id}-prompt-deadlines")),
+                prompt.timeouts_enabled,
+            )
+            .on_change(listen_bool(cx, move |this, on: &bool, _, cx| {
+                let on = *on;
+                this.apply(cx, |session| {
+                    session.set_stage_prompt_timeouts_enabled(&deadline_id, on)
+                });
+            })),
+            true,
+        ));
         if prompt.timeouts_enabled {
             let multiplier_id = id.clone();
             settings = settings.child(
@@ -965,8 +994,15 @@ impl TimelineView {
         }
         let burst = prompt.popup_burst;
         let burst_id = id.clone();
-        settings = settings
-            .child(ui::section_title("On wrong answer or expired prompt").text_size(px(13.)));
+        settings = settings.child(
+            div()
+                .pt(px(10.))
+                .border_t_1()
+                .border_color(c(theme::BORDER))
+                .child(
+                    ui::section_title("On a wrong answer or an expired prompt").text_size(px(13.)),
+                ),
+        );
         settings = settings.child(toggle_row(
             "Spawn extra popups",
             None,
@@ -980,7 +1016,7 @@ impl TimelineView {
                     session.set_stage_prompt_popup_burst(&burst_id, count)
                 });
             })),
-            true,
+            false,
         ));
         if let Some(count) = burst {
             let count_id = id.clone();
@@ -1009,21 +1045,13 @@ impl TimelineView {
                 slot: MediaSlot::StagePromptSound { stage: id.clone() },
                 title: "Sound",
                 description: None,
-                empty_note: "No sound played.".into(),
+                empty_note: "No sound is played.".into(),
             },
             prompt.sound,
             window,
             cx,
         );
-        settings
-            .child(
-                div()
-                    .pt(px(10.))
-                    .border_t_1()
-                    .border_color(c(theme::BORDER))
-                    .child(sound),
-            )
-            .into_any_element()
+        settings.child(sound).into_any_element()
     }
 
     fn movement_card(
@@ -1116,29 +1144,31 @@ impl TimelineView {
         }));
         let mut card = section(
             "Mitosis",
-            "Closing windows will have a chance of spawning more.",
+            "Closing a window has a chance of spawning more.",
             Some(toggle.into_any_element()),
         );
         if let Some(mitosis) = &stage.mitosis {
             let previous_mitosis = previous.and_then(|previous| previous.mitosis.as_ref());
             let previous_chance = previous_mitosis
                 .and_then(|mitosis| mitosis.chance)
-                .map_or("off".to_string(), number_text);
+                .map_or("off".to_string(), |chance| {
+                    format!("{}%", percent_text(chance))
+                });
             let previous_count = previous_mitosis
                 .and_then(|mitosis| mitosis.count)
                 .map_or("off".to_string(), |count| count.to_string());
             let (chance_id, count_id) = (id.clone(), id.clone());
             let chance = self.number_field(
-                "Chance (0 to 1)",
+                "Chance",
                 Some(format!("Previous: {previous_chance}").into()),
                 Spec::new(
                     format!("{id}-mitosis-chance"),
-                    optional_text(mitosis.chance),
+                    mitosis.chance.map(percent_text).unwrap_or_default(),
                 ),
-                None,
+                Some("%"),
                 move |this, value, cx| {
                     if let Some(value) = value {
-                        let value = value.clamp(0.0, 1.0);
+                        let value = value.clamp(0.0, 100.0) / 100.0;
                         this.apply(cx, |session| {
                             session.set_stage_mitosis_values(&chance_id, Some(value), None)
                         });
@@ -1203,7 +1233,7 @@ impl TimelineView {
 
         let minutes_id = id.clone();
         let minutes = self.number_field(
-            "Keep these settings for (minutes)",
+            "Duration",
             (end.duration_seconds == Some(0.0))
                 .then(|| "The transition begins as soon as this stage is reached.".into()),
             Spec::new(
@@ -1385,4 +1415,33 @@ impl TimelineView {
         }
         card.into_any_element()
     }
+}
+
+/// A settings tab's cards: scrolls under the pinned heading, capped at 800px and lined up with the
+/// heading. Keyed by stage and tab, so each starts at the top.
+fn settings_panel(stage: &str, tab: StageTab, cards: Vec<AnyElement>) -> AnyElement {
+    div()
+        .id(SharedString::from(format!(
+            "timeline-stage-{stage}-{tab:?}"
+        )))
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scrollbar()
+        .child(
+            div()
+                .w_full()
+                .max_w(px(800.))
+                .px_6()
+                .pb_6()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .children(cards),
+        )
+        .into_any_element()
+}
+
+/// A 0-1 chance as a percentage field shows it: `25`, `7.5`.
+fn percent_text(chance: f64) -> String {
+    number_text((chance * 100.0 * 1e4).round() / 1e4)
 }

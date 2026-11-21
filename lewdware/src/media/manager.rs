@@ -10,7 +10,6 @@ use std::{
     sync::{Arc, atomic::AtomicBool, mpsc as std_mpsc},
     thread,
 };
-use uuid::Uuid;
 
 use crate::{
     audio::AudioPlayer,
@@ -92,8 +91,8 @@ impl MediaManager {
         pack_path: &Path,
         event_poster: T,
         wgpu_device: Option<Arc<wgpu::Device>>,
-    ) -> anyhow::Result<(Self, Metadata, Uuid)> {
-        let (tx, metadata, pack_id, handle) = spawn_media_manager_thread(pack_path, event_poster)?;
+    ) -> anyhow::Result<(Self, Metadata)> {
+        let (tx, metadata, handle) = spawn_media_manager_thread(pack_path, event_poster)?;
 
         Ok((
             Self {
@@ -104,7 +103,6 @@ impl MediaManager {
                 wgpu_device,
             },
             metadata,
-            pack_id,
         ))
     }
 
@@ -210,7 +208,9 @@ impl MediaManager {
         })?
     }
 
-    pub fn get_mode(&self, id: u64) -> anyhow::Result<Vec<u8>> {
+    /// The embedded mode with mode id `id`.
+    pub fn get_mode(&self, id: &shared::slug::Slug) -> anyhow::Result<Vec<u8>> {
+        let id = id.clone();
         self.send(|tx| MediaRequest::GetModeData {
             id,
             response_tx: tx,
@@ -232,14 +232,12 @@ fn spawn_media_manager_thread<T: EventPoster>(
 ) -> anyhow::Result<(
     async_channel::Sender<MediaRequest>,
     Metadata,
-    Uuid,
     thread::JoinHandle<()>,
 )> {
     let (req_tx, req_rx) = async_channel::unbounded();
 
     let file = MediaPack::open(pack_path)?;
     let metadata = file.metadata().clone();
-    let pack_id = file.header().id;
 
     let handle = thread::spawn(move || {
         // The synchronous query path replies over `std::sync::mpsc`, so it can block the Lua
@@ -271,7 +269,7 @@ fn spawn_media_manager_thread<T: EventPoster>(
         drop(executor);
     });
 
-    Ok((req_tx, metadata, pack_id, handle))
+    Ok((req_tx, metadata, handle))
 }
 
 async fn handle_request<T: EventPoster>(
@@ -370,7 +368,7 @@ async fn handle_request<T: EventPoster>(
             response_tx.send(pack.get_image_file(id).await).is_ok()
         }
         MediaRequest::GetModeData { id, response_tx } => {
-            response_tx.send(pack.get_mode(id)).is_ok()
+            response_tx.send(pack.get_mode(&id)).is_ok()
         }
         MediaRequest::GetBehaviour { response_tx } => {
             response_tx.send(pack.get_behaviour()).is_ok()
@@ -503,7 +501,7 @@ enum MediaRequest {
         response_tx: std_mpsc::Sender<Result<ExtractedFile>>,
     },
     GetModeData {
-        id: u64,
+        id: shared::slug::Slug,
         response_tx: std_mpsc::Sender<anyhow::Result<Vec<u8>>>,
     },
     GetBehaviour {

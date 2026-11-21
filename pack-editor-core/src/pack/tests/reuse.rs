@@ -23,7 +23,6 @@ fn header(index_offset: u64, index_length: u64) -> Header {
         seq: 3,
         index_offset,
         index_length,
-        id: Uuid::nil(),
     }
 }
 
@@ -81,13 +80,13 @@ impl Scenario {
         pack.save().await.unwrap();
         assert_eq!(pack.header.read().unwrap().index_offset, MEDIA_END);
         pack.session()
-            .set_metadata(MetadataField::Name("Two".into()))
+            .set_metadata(MetadataField::Title("Two".into()))
             .unwrap();
         pack.save().await.unwrap();
         let header = pack.header.read().unwrap().clone();
         assert!(header.index_offset > MEDIA_END, "the second commit appends");
         pack.session()
-            .set_metadata(MetadataField::Name("Three".into()))
+            .set_metadata(MetadataField::Title("Three".into()))
             .unwrap();
         Self {
             _tmp: tmp,
@@ -107,7 +106,7 @@ impl Scenario {
 fn name_in(path: &Path) -> String {
     let (_, index) = read_index(fs::File::open(path).unwrap()).unwrap();
     runtime_index(&index)
-        .query_row("SELECT name FROM pack_metadata", [], |row| row.get(0))
+        .query_row("SELECT title FROM pack_metadata", [], |row| row.get(0))
         .unwrap()
 }
 
@@ -324,7 +323,7 @@ async fn crash_at(step: Step, expect: Expect) {
             .await
             .unwrap(),
     );
-    assert_eq!(reopened.name(), "Three", "{label}");
+    assert_eq!(reopened.title(), "Three", "{label}");
     let view = reopened.get_view().unwrap();
     assert_eq!(
         view.get_file_data(scenario.a).await.unwrap().0,
@@ -340,7 +339,7 @@ async fn crash_at(step: Step, expect: Expect) {
     for name in ["Four", "Five"] {
         reopened
             .session()
-            .set_metadata(MetadataField::Name(name.into()))
+            .set_metadata(MetadataField::Title(name.into()))
             .unwrap();
         reopened.save().await.unwrap();
         assert_eq!(name_in(&crashed), name, "{label}: saving after reopening");
@@ -362,7 +361,7 @@ async fn crash_at(step: Step, expect: Expect) {
         scenario
             .pack
             .session()
-            .set_metadata(MetadataField::Name(name.into()))
+            .set_metadata(MetadataField::Title(name.into()))
             .unwrap();
         scenario.pack.save().await.unwrap();
         assert_eq!(name_in(&scenario.path), name, "{label}: saving again");
@@ -432,7 +431,7 @@ fn a_reader_of_the_previous_header_retries_when_its_index_is_cut_off() {
         let (header, index) = read_index(racing).unwrap();
         assert_eq!(header.seq, 3);
         let name: String = runtime_index(&index)
-            .query_row("SELECT name FROM pack_metadata", [], |row| row.get(0))
+            .query_row("SELECT title FROM pack_metadata", [], |row| row.get(0))
             .unwrap();
         assert_eq!(name, "Three");
     })

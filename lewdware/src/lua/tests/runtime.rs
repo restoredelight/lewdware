@@ -248,16 +248,16 @@ fn lewdware_pack_reflects_pack_metadata_for_standalone_modes() {
         let pack_file = pack_fixture(false);
         let event_poster = EmptyPoster();
 
-        let (media_manager, _metadata, pack_id) =
+        let (media_manager, _metadata) =
             MediaManager::open(pack_file.path(), event_poster.clone(), None).unwrap();
 
         let (request_tx, _request_rx) = std::sync::mpsc::sync_channel(20);
         let request_sender = RequestSender::new(request_tx, event_poster);
 
         let pack_info = PackInfo {
-            id: pack_id,
             metadata: shared::pack::Metadata {
-                name: "Test Pack".to_string(),
+                name: Some(shared::slug::Slug::parse("tester.test-pack").unwrap()),
+                title: "Test Pack".to_string(),
                 creator: Some("tester".to_string()),
                 description: None,
                 version: Some("2.0.0".to_string()),
@@ -268,10 +268,11 @@ fn lewdware_pack_reflects_pack_metadata_for_standalone_modes() {
         let mode = make_mode(&[(
             "main.lua",
             r#"
-                    assert(lewdware.pack.name == "Test Pack", "wrong name")
+                    assert(lewdware.pack.name == "tester.test-pack", "wrong name")
+                    assert(lewdware.pack.title == "Test Pack", "wrong title")
                     assert(lewdware.pack.author == "tester", "wrong author")
                     assert(lewdware.pack.version == "2.0.0", "wrong version")
-                    assert(type(lewdware.pack.id) == "string", "id should be a string")
+                    assert(lewdware.pack.id == nil, "the old id is gone")
                 "#,
         )]);
 
@@ -297,19 +298,6 @@ fn lewdware_pack_reflects_pack_metadata_for_standalone_modes() {
         .unwrap();
 
         runtime.run_entrypoint("main.lua".to_string()).unwrap();
-
-        assert_eq!(
-            runtime
-                .lua
-                .globals()
-                .get::<mlua::Table>("lewdware")
-                .unwrap()
-                .get::<mlua::Table>("pack")
-                .unwrap()
-                .get::<String>("id")
-                .unwrap(),
-            pack_id.to_string()
-        );
     });
 }
 
@@ -325,7 +313,7 @@ fn dev_mode_no_op_logging_does_not_break_the_call() {
         let pack_file = pack_fixture(false);
         let event_poster = EmptyPoster();
 
-        let (media_manager, _metadata, _pack_id) =
+        let (media_manager, _metadata) =
             MediaManager::open(pack_file.path(), event_poster.clone(), None).unwrap();
 
         // Timer:stop() never touches the request sender, so this can go nowhere -- no

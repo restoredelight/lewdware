@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use mlua::{Lua, LuaSerdeExt, Value as LuaValue};
 use rusqlite::Connection;
 use serde_json::Value as JsonValue;
+use shared::user_config::StateKey;
 use smol::Task;
 
 /// Total bytes a mode's storage may hold. Deliberately generous -- this is meant to catch modes
@@ -36,14 +37,17 @@ struct Inner {
     flush_task: Option<Task<()>>,
 }
 
-fn storage_path(scope_key: &str) -> anyhow::Result<PathBuf> {
+/// `storage/mode-<id>/pack-<name>.db`, or `storage/mode-<id>/global.db`, in the data directory
+/// (see [`StateKey::storage_path`]).
+fn storage_path(key: &StateKey) -> anyhow::Result<PathBuf> {
     let mut path = dirs::data_local_dir().context("Could not find a valid data dir for this OS")?;
 
     path.push("lewdware");
-    path.push("mode-storage");
-    std::fs::create_dir_all(&path)?;
-
-    path.push(format!("{scope_key}.db"));
+    path.push("storage");
+    path.push(key.storage_path());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
 
     Ok(path)
 }
@@ -53,11 +57,10 @@ fn byte_size(key: &str, value: &JsonValue) -> usize {
 }
 
 impl Storage {
-    /// Opens (creating if necessary) the storage file for `scope_key` -- a mode's own stable
-    /// UUID for a standalone mode, or that UUID combined with the pack's UUID for a mode embedded
-    /// in a pack (see `start_lua_thread`, the only caller, for exactly how `scope_key` is built).
-    pub fn open(scope_key: &str) -> anyhow::Result<Self> {
-        Self::open_at(storage_path(scope_key)?)
+    /// Opens (creating if necessary) the storage kept under `key`: the mode's id, plus the
+    /// pack's name for a per-pack mode (see `start_lua_thread`, the only caller).
+    pub fn open(key: &StateKey) -> anyhow::Result<Self> {
+        Self::open_at(storage_path(key)?)
     }
 
     /// The actual implementation behind `open`, taking a file path directly so tests don't need

@@ -16,14 +16,14 @@ use crate::mode::{
     build::{BuildArgs, build},
     config::Config,
     dev::{DevArgs, dev},
-    new::create_new_mode,
+    new::{NewArgs, create_new_mode},
     types::types,
 };
 
 #[derive(Subcommand)]
 pub enum ModeCommand {
     /// Create a new lewdware mode
-    New,
+    New(NewArgs),
     Build(BuildArgs),
     Dev(DevArgs),
     /// Update .types/lewdware.d.lua to match the installed lw version
@@ -32,7 +32,7 @@ pub enum ModeCommand {
 
 pub fn handle_mode_command(command: ModeCommand) -> Result<()> {
     match command {
-        ModeCommand::New => create_new_mode(),
+        ModeCommand::New(args) => create_new_mode(args),
         ModeCommand::Build(args) => build(args),
         ModeCommand::Dev(args) => dev(args),
         ModeCommand::Types => types(),

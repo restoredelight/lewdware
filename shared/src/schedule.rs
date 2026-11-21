@@ -91,7 +91,9 @@ pub enum SessionLength {
 
 #[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
 pub struct SessionOverrides {
-    #[serde(default)]
+    /// Lenient, like `AppConfig::mode`: a rule saved before modes had ids keeps the rest of the
+    /// config loading and just stops overriding the mode.
+    #[serde(default, deserialize_with = "crate::user_config::lenient_option")]
     pub mode: Option<Mode>,
     #[serde(default)]
     pub pack_path: Option<PathBuf>,
@@ -897,7 +899,9 @@ mod tests {
     #[test]
     fn session_overrides_round_trip_through_the_environment() {
         let overrides = SessionOverrides {
-            mode: Some(Mode::Pack { id: 7 }),
+            mode: Some(Mode::Pack {
+                id: crate::slug::Slug::parse("me.mode").unwrap(),
+            }),
             pack_path: Some(PathBuf::from("/home/someone/a pack.lwpack")),
         };
 

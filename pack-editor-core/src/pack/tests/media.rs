@@ -15,10 +15,15 @@ fn embedded_modes_roundtrip_through_database_history() {
         let output = tempdir().unwrap();
         let data = tempdir().unwrap();
         let pack = new_test_pack(&output.path().join("modes.lwpack"), data.path(), "Modes").await;
-        let bytes =
-            include_bytes!("../../../../default-modes/sandbox/build/Sandbox.lwmode").to_vec();
+        let bytes = test_mode("me.mode", "Mode", "1");
 
-        let id = pack.session().add_mode(bytes.clone()).unwrap().value.id;
+        let id = pack
+            .session()
+            .add_mode(bytes.clone())
+            .unwrap()
+            .value
+            .mode
+            .id;
         assert_eq!(pack.get_modes().await.unwrap(), vec![(id, bytes.clone())]);
 
         pack.session().remove_mode(id).unwrap();
@@ -291,7 +296,7 @@ fn undo_does_not_resurrect_garbage_from_a_discarded_redo_branch() {
         pack.session().undo().unwrap();
 
         pack.set_metadata(&Metadata {
-            name: "A new branch".into(),
+            title: "A new branch".into(),
             ..Default::default()
         })
         .unwrap();

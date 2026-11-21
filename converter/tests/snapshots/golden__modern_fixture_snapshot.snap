@@ -3,7 +3,8 @@ source: converter/tests/golden.rs
 expression: output
 ---
 metadata:
-  name: Modern Fixture Pack
+  name: test-author.modern-fixture-pack
+  title: Modern Fixture Pack
   creator: Test Author
   description: A small synthetic pack for converter golden tests (modern index.json layout).
   version: "1.0"

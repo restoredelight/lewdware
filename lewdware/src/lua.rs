@@ -20,9 +20,8 @@ use shared::{
     mode::{
         Metadata, OptionValue, StoredValue, VERSION_MAJOR, read_mode_metadata, resolve_options,
     },
-    user_config::AppConfig,
+    user_config::{AppConfig, StateKey},
 };
-use uuid::Uuid;
 
 use crate::{
     app::EventPoster,
@@ -156,37 +155,30 @@ impl Drop for LuaThreadHandle {
     }
 }
 
-/// The currently loaded pack's identity and metadata, exposed to standalone modes as
-/// `lewdware.pack` (see `start_lua_thread` for why pack-embedded modes don't get one).
+/// The currently loaded pack's metadata, exposed to standalone modes as `lewdware.pack` (see
+/// `start_lua_thread` for why pack-embedded modes don't get one).
 pub struct PackInfo {
-    pub id: Uuid,
     pub metadata: shared::pack::Metadata,
 }
 
+/// The mode's options (resolved against what's stored under `key`) and the behaviour sections
+/// the built-in modes read.
 fn resolve_mode_config(
     metadata: &Metadata,
     mode: &shared::user_config::Mode,
-    mode_options: &HashMap<shared::user_config::Mode, HashMap<String, StoredValue>>,
-    pack_id: Uuid,
+    options: &HashMap<StateKey, HashMap<String, StoredValue>>,
+    key: &StateKey,
     media_manager: &MediaManager,
 ) -> (
     HashMap<String, OptionValue>,
     serde_json::Value,
     serde_json::Value,
 ) {
-    let stored = match mode {
-        shared::user_config::Mode::Experience { pack } => {
-            let key = shared::user_config::Mode::Experience {
-                pack: Some(pack.unwrap_or(pack_id)),
-            };
-            mode_options.get(&key).cloned().unwrap_or_default()
-        }
-        _ => mode_options.get(mode).cloned().unwrap_or_default(),
-    };
+    let stored = options.get(key).cloned().unwrap_or_default();
 
     if !matches!(
         mode,
-        shared::user_config::Mode::Sandbox | shared::user_config::Mode::Experience { .. }
+        shared::user_config::Mode::Sandbox | shared::user_config::Mode::Experience
     ) {
         let mode_config = resolve_options(&metadata.entries, &stored);
 
@@ -328,14 +320,14 @@ pub fn start_lua_thread<T: EventPoster>(
 
                 Box::new(Cursor::new(mode_data))
             }
-            shared::user_config::Mode::Experience { .. } => {
+            shared::user_config::Mode::Experience => {
                 let mode_data =
                     include_bytes!("../../default-modes/experience/build/Sequence.lwmode");
 
                 Box::new(Cursor::new(mode_data))
             }
             shared::user_config::Mode::Pack { id } => {
-                let mode_data = match media_manager.get_mode(id) {
+                let mode_data = match media_manager.get_mode(&id) {
                     Ok(data) => data,
                     Err(err) => {
                         report_fatal_startup_error(err);
@@ -384,27 +376,27 @@ pub fn start_lua_thread<T: EventPoster>(
 
         let entrypoint = metadata.entrypoint.clone();
 
+        // What the mode's options and storage are kept under: its id, plus the pack's name unless
+        // its scope is global (`design/identity.md`, "Keys"). The same for every kind of mode,
+        // the built-ins included, so config computes the same key from the same metadata. A pack
+        // saved before packs had names has none, and a per-pack mode then keys as a global one.
+        let key = StateKey::new(
+            metadata.id.clone(),
+            metadata.scope,
+            pack_info.metadata.name.as_ref(),
+        );
+
         let (mode_config, content, timeline) = resolve_mode_config(
             &metadata,
             &config.mode,
-            &config.mode_options,
-            pack_info.id,
+            &config.options,
+            &key,
             &media_manager,
         );
 
         let mode = Mode::new(file, metadata.files);
 
-        // A mode embedded in a pack only ever runs against that one pack, so its storage is
-        // scoped by pack UUID + mode UUID combined (so the same mode embedded in two different
-        // packs gets independent storage); a standalone mode's storage is scoped by its own UUID
-        // alone, shared across whichever pack it happens to run against.
-        let scope_key = if matches!(config.mode, shared::user_config::Mode::Pack { .. }) {
-            format!("{}-{}", pack_info.id, header.id)
-        } else {
-            header.id.to_string()
-        };
-
-        let storage = match storage::Storage::open(&scope_key) {
+        let storage = match storage::Storage::open(&key) {
             Ok(x) => x,
             Err(err) => {
                 report_fatal_startup_error(err);
@@ -413,8 +405,7 @@ pub fn start_lua_thread<T: EventPoster>(
         };
 
         // A mode embedded in a pack only ever runs against that one pack, so `lewdware.pack`
-        // wouldn't tell it anything it doesn't already know -- and (see above) its storage is
-        // already scoped per-pack, so it doesn't need `pack.id` to compose keys either.
+        // wouldn't tell it anything it doesn't already know.
         let pack_info = if matches!(config.mode, shared::user_config::Mode::Pack { .. }) {
             None
         } else {

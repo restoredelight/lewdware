@@ -2,7 +2,10 @@
   "$schema": "../../docs/src/data/config.schema.json",
   // "$schema": "https://lewdware.github.com/mode.schema.json",
   "include": ["../shared", "src"],
-  "id": "db090a6a-51af-42cb-9af9-639f554f48a2",
+  // Players' settings and saved progress follow this id. Changing it starts them fresh.
+  "id": "lewdware.sequence",
+  // Each pack keeps its own settings and progress.
+  "scope": "pack",
   "name": "Sequence",
   "description": "Run the progression designed by the pack author, from beginning to end.",
   "version": "0.1.0",

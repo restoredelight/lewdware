@@ -155,6 +155,8 @@ mod tests {
 
     fn empty_mode_schema() -> Metadata {
         Metadata {
+            id: crate::slug::Slug::sandbox(),
+            scope: Default::default(),
             name: "test-mode".to_string(),
             description: None,
             version: None,
@@ -190,6 +192,8 @@ mod tests {
             }),
         );
         Metadata {
+            id: crate::slug::Slug::sandbox(),
+            scope: Default::default(),
             name: "test-mode".to_string(),
             description: None,
             version: None,

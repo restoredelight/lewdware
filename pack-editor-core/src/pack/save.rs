@@ -33,7 +33,52 @@ use uuid::Uuid;
 use super::working_copy::{self, Commit};
 use crate::editor_db;
 
+/// The title an untitled draft starts with. A pack still titled this at its first save is
+/// titled after its file instead (see [`MediaPack::ensure_name`]).
+pub const UNTITLED_TITLE: &str = "Untitled Pack";
+
 impl MediaPack {
+    /// Gives a pack with no name its name (`design/identity.md`, "When the name is set"): derived
+    /// from its title and author, after first titling it after the file at `path` if its title is
+    /// still [`UNTITLED_TITLE`]. Called before every commit, so it takes effect at the first save,
+    /// and for a pack from before names, at its next one.
+    ///
+    /// Not an undo entry: the name is stored once and never derived again. Undo restores only the
+    /// columns an entry changed, so undoing an edit to the title or author leaves it alone.
+    ///
+    /// Returns whether it named the pack, so the caller can tell the views.
+    pub(super) async fn ensure_name(&self, path: &Path) -> Result<bool> {
+        let mut metadata = self.metadata();
+        if metadata.name.is_some() {
+            return Ok(false);
+        }
+        if metadata.title == UNTITLED_TITLE {
+            if let Some(stem) = path.file_stem().map(|stem| stem.to_string_lossy()) {
+                if !stem.trim().is_empty() {
+                    metadata.title = stem.trim().to_string();
+                }
+            }
+        }
+        let name = Slug::derive(metadata.creator.as_deref(), &metadata.title).to_string();
+        let pool = self.db_pool.clone();
+        let title = metadata.title;
+        // Conditional, since edits carry on during a save: a title changed since the snapshot
+        // above is kept, and so is a name set meanwhile.
+        let metadata = blocking::unblock(move || -> Result<Metadata> {
+            let connection = pool.get()?;
+            connection.execute(
+                "UPDATE pack_metadata
+                 SET title = CASE WHEN title = ? THEN ? ELSE title END, name = ?
+                 WHERE singleton = 1 AND name IS NULL",
+                params![UNTITLED_TITLE, title, name],
+            )?;
+            Ok(Metadata::read(&connection)?)
+        })
+        .await?;
+        *self.metadata.write().unwrap() = metadata;
+        Ok(true)
+    }
+
     /// Notes in the working copy that `pending` is about to be committed (see
     /// [`working_copy::record_pending`]). Must succeed before the commit's header is written.
     pub(super) async fn record_pending(&self, pending: Commit) -> Result<()> {
@@ -311,6 +356,8 @@ impl MediaPack {
         if self.is_saved() {
             return Ok(());
         }
+        let path = self.path.clone().expect("checked above");
+        self.ensure_name(&path).await?;
         let save_started = Instant::now();
         let result = self.append().await;
         if result.is_ok() {
@@ -329,6 +376,7 @@ impl MediaPack {
     /// holds its media, clears what the draft let go of, and moves that pack to `path` (a rename
     /// where it can, a copy across filesystems). The caller holds `save_serial`.
     async fn first_save(&self, path: &Path) -> Result<()> {
+        self.ensure_name(path).await?;
         self.append().await?;
         // Media the draft imported and then let go of would otherwise leave with the pack.
         self.clear_garbage().await;
@@ -337,7 +385,7 @@ impl MediaPack {
         Ok(())
     }
 
-    /// Writes the working copy, as it is now, to a fresh pack at `path` with an `id` of its own:
+    /// Writes the working copy, as it is now, to a fresh pack at `path`, its own `seq` from 1:
     /// exports its index in a pinned read (as a save does), copies the media that index has into
     /// the new file back to back, and commits the index there with the media's new offsets. The
     /// pack this one is of isn't touched. `on_progress` gets bytes copied and bytes to copy. The
@@ -352,6 +400,9 @@ impl MediaPack {
             .tempdir_in(&self.dir)?;
         let runtime_path = staging.path().join("runtime.db");
         let generation = Uuid::new_v4().to_string();
+        // A pack from before names gets one here, so the copy has the same one. (A plain copy:
+        // `design/identity.md`, "Save as".)
+        self.ensure_name(path).await?;
         self.export_pinned(&generation, &runtime_path).await?;
 
         let (from, to) = (self.file.clone(), path.to_path_buf());
@@ -369,7 +420,7 @@ impl MediaPack {
             Ok((file, index, index_offset))
         })
         .await?;
-        // A pack of its own: a new `id`, and its own `seq` from 1.
+        // Its own `seq` from 1. The same name: "Save as" is a plain copy.
         let mut out = File::from(fs::OpenOptions::new().write(true).open(file.path())?);
         commit_index(&mut out, &Header::new(), index_offset, &index, path, true).await?;
         drop(out);

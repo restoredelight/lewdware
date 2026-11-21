@@ -5,16 +5,19 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use shared::mode;
-use uuid::Uuid;
+use shared::slug::{RESERVED_SEGMENT, Slug};
 
 /// A mode project's `config.jsonc` -- one project is one mode (see
 /// `shared::mode::Metadata`'s doc comment for why).
 #[derive(Serialize, Deserialize)]
 pub struct Config {
     pub include: Vec<PathBuf>,
-    /// Stable identity, used to scope `lewdware.storage`. Minted once by `lw mode new`; `lw mode
-    /// build` just copies it into the compiled `.lwmode` header on every build.
-    pub id: Uuid,
+    /// The mode's identity: what players' options and saved progress follow. Set by `lw mode
+    /// new`; `lw mode build` checks it (see [`parse_mode_id`]) and copies it into the `.lwmode`.
+    pub id: String,
+    /// Whether players' options and saved progress are kept per pack or shared across packs.
+    #[serde(default)]
+    pub scope: mode::Scope,
     pub name: String,
     pub description: Option<String>,
     pub version: Option<String>,
@@ -27,6 +30,18 @@ pub struct Config {
     /// capability unconditionally, with no option governing it.
     #[serde(default)]
     pub needs_permissions: Vec<mode::Permission>,
+}
+
+/// `id` as a mode id: a valid slug, and not a reserved one unless `builtin` (the modes that ship
+/// with Lewdware).
+pub fn parse_mode_id(id: &str, builtin: bool) -> Result<Slug> {
+    // A project from before ids were slugs has a UUID here, which is a valid (if unhelpful) slug,
+    // so it keeps building with the id it had.
+    let slug = Slug::parse(id).map_err(|error| anyhow::anyhow!("The id {error}."))?;
+    if slug.is_reserved() && !builtin {
+        bail!("Ids starting with \"{RESERVED_SEGMENT}\" are kept for Lewdware's own modes.");
+    }
+    Ok(slug)
 }
 
 /// A flat option entry as parsed from JSONC.
@@ -627,5 +642,18 @@ mod tests {
         assert_eq!(config.name, "my-mode");
         assert_eq!(config.entrypoint, "src/main.lua");
         assert_eq!(config.options.len(), 1);
+    }
+
+    #[test]
+    fn mode_ids_are_slugs_and_lewdware_is_reserved() {
+        assert_eq!(
+            parse_mode_id("me.my-mode", false).unwrap().as_str(),
+            "me.my-mode"
+        );
+        assert!(parse_mode_id("My Mode", false).is_err());
+        assert!(parse_mode_id("lewdware.sandbox", false).is_err());
+        assert!(parse_mode_id("lewdware.sandbox", true).is_ok());
+        // What `lw mode new` used to write: still a valid id.
+        assert!(parse_mode_id("3f6c9b1a-2b4a-4e3a-9c9b-1a2b4a4e3a9c", false).is_ok());
     }
 }

@@ -11,7 +11,7 @@ use image::{ImageFormat, ImageReader};
 use rusqlite::{Connection, MAIN_DB, Row, named_params, params, types::Value, vtab::array::Array};
 use shared::{
     db::migrate,
-    pack::{Header, Metadata, read_index},
+    pack::{Metadata, read_index},
 };
 use tempfile::NamedTempFile;
 
@@ -35,7 +35,6 @@ use crate::{
 pub struct MediaPack {
     file: Arc<fs::File>,
     db: Connection,
-    header: Header,
     metadata: Metadata,
     tag_map: HashMap<String, u64>,
 }
@@ -82,7 +81,7 @@ impl MediaPack {
         let file = fs::File::open(path.as_ref())?;
         // Seeks the handle, which is fine: nothing else uses it yet, and every read after this
         // one is positional.
-        let (header, db_data) = read_index(&file)?;
+        let (_, db_data) = read_index(&file)?;
 
         // Load the SQLite database straight into memory (no temp file: `deserialize_read_exact`
         // hands the bytes we just read directly to SQLite's own in-memory representation via
@@ -109,7 +108,6 @@ impl MediaPack {
         Ok(MediaPack {
             file: Arc::new(file),
             db: connection,
-            header,
             metadata,
             tag_map,
         })
@@ -369,11 +367,21 @@ impl MediaPack {
         .map_err(|err| err.into())
     }
 
-    pub fn get_mode(&self, id: u64) -> anyhow::Result<Vec<u8>> {
-        let mut stmt = self.db.prepare("SELECT file FROM modes WHERE id = ?")?;
-
-        stmt.query_row(params![id], |row| row.get("file"))
-            .map_err(|err| err.into())
+    /// The embedded mode whose id (in its metadata) is `id`. Mode ids are unique within a pack
+    /// (the editor sees to it). A mode that can't be read is skipped here: it's only an error if
+    /// it was the one asked for, which then isn't found.
+    pub fn get_mode(&self, id: &shared::slug::Slug) -> anyhow::Result<Vec<u8>> {
+        let mut stmt = self.db.prepare("SELECT file FROM modes ORDER BY id")?;
+        let files = stmt.query_map([], |row| row.get::<_, Vec<u8>>("file"))?;
+        for file in files {
+            let file = file?;
+            let matches = shared::mode::read_mode_metadata(std::io::Cursor::new(&file))
+                .is_ok_and(|(_, metadata)| &metadata.id == id);
+            if matches {
+                return Ok(file);
+            }
+        }
+        anyhow::bail!("The pack has no mode with the id {id}")
     }
 
     /// Reads a named blob from the pack's `pack_data` table (e.g. behaviour.json). `None` if the
@@ -460,10 +468,6 @@ impl MediaPack {
 
     pub fn metadata(&self) -> &Metadata {
         &self.metadata
-    }
-
-    pub fn header(&self) -> &Header {
-        &self.header
     }
 }
 

@@ -33,7 +33,7 @@ async fn run() -> Result<()> {
         .unwrap_or_else(|| scratch.path().to_path_buf());
     let data_dir = dirs::data_dir().expect("a data directory");
 
-    let pack = Arc::new(MediaPack::new(path.clone(), &data_dir, "Stale draft pack").await?);
+    let pack = Arc::new(MediaPack::new(path.clone(), &data_dir, "Stale draft pack", None).await?);
     set_creator(&pack, "Saved")?;
     pack.save().await?;
     pack.close().await;

@@ -15,7 +15,9 @@ comments and trailing commas are allowed).
 ```jsonc
 {
   "$schema": "https://lewdware.github.com/config.schema.json",
-  "id": "5e8f9e0a-6b1c-4d2e-8f3a-9b0c1d2e3f4a",
+  // Players' settings and saved progress follow this id. Changing it starts them fresh.
+  "id": "your-name.my-mode",
+  "scope": "pack",
   "name": "My Mode",
   "version": "1.0.0",
   "author": "your-name",
@@ -41,7 +43,8 @@ comments and trailing commas are allowed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string` (UUID) | Yes | Stable identity for this mode, used to scope `lewdware.storage` across restarts and rebuilds. Generated once by `lw mode new` — don't edit this by hand. |
+| `id` | `string` | Yes | The mode's identity. See [the id](#the-id). |
+| `scope` | `"pack"` or `"global"` | No | Whether players' settings and saved progress are kept separately for each pack the mode runs with (`"pack"`, the default), or shared across all of them (`"global"`). See [scope](#scope). |
 | `name` | `string` | Yes | The display name shown to the user in the config app. |
 | `version` | `string` | No | Version string, e.g. `"1.0.0"`. |
 | `author` | `string` | No | Author name. |
@@ -49,6 +52,32 @@ comments and trailing commas are allowed).
 | `entrypoint` | `string` | Yes | Path to the main Lua file, relative to the config file. |
 | `needs_permissions` | `string[]` | No | [Permissions](#permissions) the mode uses no matter how it is configured. |
 | `options` | `object` | No | Map of option keys to [option definitions](#options). |
+
+
+## The id
+
+A mode's `id` is what players' settings and saved progress (`lewdware.storage`)
+follow. `lw mode new` suggests one made from the author and the mode's name,
+like `your-name.my-mode`:
+
+- Lowercase letters, digits and hyphens, in parts separated by dots. At most 64
+  characters.
+- Ids starting with `lewdware.` are kept for the modes that ship with Lewdware.
+- Set it once and leave it. Rebuilding the mode, moving the `.lwmode` file or
+  releasing a new version keeps players' settings, as long as the id stays the
+  same. Changing it starts everyone afresh.
+- It's unique within a pack. Adding a mode to a pack that already has one with
+  the same id replaces that mode, keeping players' settings: that's how to ship
+  a new version of an embedded mode.
+
+## Scope
+
+By default (`"scope": "pack"`), a mode's settings and saved progress are kept
+separately for each pack it runs with. That's what you want when the same mode
+is embedded in several packs, or run as a standalone file with different packs.
+With `"scope": "global"`, they're shared across every pack instead: Lewdware's
+own Sandbox mode does this, since its settings are the player's preferences
+rather than anything about a pack.
 
 ## Options
 

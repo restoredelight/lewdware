@@ -70,7 +70,7 @@ impl Scenario {
         let c = insert_staged_audio(&pack, C).await;
         pack.session().remove_files(&[b]).unwrap();
         pack.session()
-            .set_metadata(MetadataField::Name("After".into()))
+            .set_metadata(MetadataField::Title("After".into()))
             .unwrap();
         Self {
             _tmp: tmp,
@@ -208,7 +208,7 @@ async fn crash_at(step: Step, expect: Expect) {
             .await
             .unwrap(),
     );
-    assert_eq!(reopened.name(), "After", "{label}");
+    assert_eq!(reopened.title(), "After", "{label}");
     assert!(!reopened.is_saved(), "{label}");
     let view = reopened.get_view().unwrap();
     assert_eq!(
@@ -253,7 +253,7 @@ async fn compaction_crash_at(step: Step, expect: Expect) {
     scenario
         .pack
         .session()
-        .set_metadata(MetadataField::Name("Draft".into()))
+        .set_metadata(MetadataField::Title("Draft".into()))
         .unwrap();
     let image = tempdir().unwrap();
     failpoints::arm(&scenario.path, step, {
@@ -296,7 +296,7 @@ async fn compaction_crash_at(step: Step, expect: Expect) {
             .await
             .unwrap(),
     );
-    assert_eq!(reopened.name(), "Draft", "{label}");
+    assert_eq!(reopened.title(), "Draft", "{label}");
     assert!(!reopened.is_saved(), "{label}");
     let view = reopened.get_view().unwrap();
     assert_eq!(
@@ -315,7 +315,7 @@ async fn compaction_crash_at(step: Step, expect: Expect) {
         scenario.new_state(),
         "{label}: saving after reopening"
     );
-    assert_eq!(reopened.metadata().name, "Draft");
+    assert_eq!(reopened.metadata().title, "Draft");
     reopened.close().await;
 
     // After the rename, only a failpoint can fail: the sync's result is reported at the end.
@@ -585,7 +585,7 @@ fn a_repaired_header_still_saves_by_appending() {
         scenario
             .pack
             .session()
-            .set_metadata(MetadataField::Name("Draft".into()))
+            .set_metadata(MetadataField::Title("Draft".into()))
             .unwrap();
         scenario.pack.close().await;
         let Scenario {
@@ -655,7 +655,7 @@ fn a_save_cancels_a_running_compaction() {
         scenario
             .pack
             .session()
-            .set_metadata(MetadataField::Name("Later".into()))
+            .set_metadata(MetadataField::Title("Later".into()))
             .unwrap();
 
         let (started_tx, started_rx) = futures::channel::oneshot::channel::<()>();
@@ -710,11 +710,11 @@ fn compaction_leaves_unsaved_edits_unsaved() {
         scenario
             .pack
             .session()
-            .set_metadata(MetadataField::Name("Draft".into()))
+            .set_metadata(MetadataField::Title("Draft".into()))
             .unwrap();
         compact(&scenario.pack).await;
         assert!(!scenario.pack.is_saved());
-        assert_eq!(scenario.pack.name(), "Draft");
+        assert_eq!(scenario.pack.title(), "Draft");
         assert_eq!(engine_view(&scenario.path).unwrap().1, scenario.new_state());
         // Undo can still bring C back from where the compaction moved it.
         scenario.pack.session().undo().unwrap();
@@ -864,7 +864,7 @@ fn each_commit_clears_the_index_it_replaced() {
             scenario
                 .pack
                 .session()
-                .set_metadata(MetadataField::Name(format!("Round {round}")))
+                .set_metadata(MetadataField::Title(format!("Round {round}")))
                 .unwrap();
             scenario.pack.save().await.unwrap();
             assert!(
@@ -996,7 +996,7 @@ fn the_first_commit_of_a_session_clears_older_garbage() {
         );
         reopened
             .session()
-            .set_metadata(MetadataField::Name("Later".into()))
+            .set_metadata(MetadataField::Title("Later".into()))
             .unwrap();
         reopened.save().await.unwrap();
         assert!(zeroed(&scenario.path, b_offset, b_offset + B.len() as u64));
@@ -1201,7 +1201,7 @@ fn an_import_made_during_a_save_survives_a_crash_after_its_header() {
         let a = import(&pack, "a.opus", A).await.unwrap();
         pack.save().await.unwrap();
         pack.session()
-            .set_metadata(MetadataField::Name("Renamed".into()))
+            .set_metadata(MetadataField::Title("Renamed".into()))
             .unwrap();
 
         let (exported_tx, exported_rx) = std::sync::mpsc::channel::<()>();
@@ -1270,11 +1270,11 @@ fn an_untitled_draft_imports_into_its_own_pack_and_its_first_save_moves_it() {
     smol::block_on(async {
         let (tmp, data) = (tempdir().unwrap(), tempdir().unwrap());
         let draft = Arc::new(
-            MediaPack::new_unsaved(data.path(), "Untitled")
+            MediaPack::new_unsaved(data.path(), "Untitled", None)
                 .await
                 .unwrap(),
         );
-        let id = draft.id();
+        let id = draft.draft_id().unwrap();
         let d = import(&draft, "d.opus", D).await.unwrap();
         assert_eq!(place(&draft, d).await, (HEADER_SIZE as u64, D.len() as u64));
         let draft_file = draft.dir().join("draft.lwpack");
@@ -1297,7 +1297,7 @@ fn an_untitled_draft_imports_into_its_own_pack_and_its_first_save_moves_it() {
         drop(recovered);
         assert!(!draft_file.exists(), "moved, not copied");
         let (header, media) = engine_view(&path).unwrap();
-        assert_eq!((header.seq, header.id), (1, id));
+        assert_eq!(header.seq, 1);
         assert_eq!(offsets(&path)[&d], HEADER_SIZE as u64, "nothing moved");
         assert_eq!(media[&d], D);
         assert_eq!(media[&e], E);

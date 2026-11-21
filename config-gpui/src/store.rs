@@ -15,7 +15,7 @@ use shared::mode::{self, resolve_options, Metadata, OptionValue, StoredValue};
 use shared::monitor::{MonitorInfo, MonitorRegion};
 use shared::theme::{AppearanceChoice, ThemeChoice};
 use shared::user_config::{
-    self, AppConfig, AudioDeviceChoice, Key, Mode, Permissions, Volume, WallpaperRestore,
+    self, AppConfig, AudioDeviceChoice, Key, Mode, Permissions, StateKey, Volume, WallpaperRestore,
 };
 
 use crate::backend::hardware;
@@ -406,7 +406,7 @@ impl Store {
         let config = self.config.as_ref()?;
         self.mode_choices()
             .into_iter()
-            .find(|choice| modes::same_mode(&choice.mode, &config.mode))
+            .find(|choice| choice.mode == config.mode)
             .map(|choice| choice.name)
     }
 
@@ -434,14 +434,30 @@ impl Store {
         };
     }
 
+    /// What the selected mode's options are kept under, or `None` if the mode isn't on offer
+    /// (an uploaded file that's gone, a pack mode with no pack).
+    fn state_key(&self) -> Option<StateKey> {
+        let config = self.config.as_ref()?;
+        let metadata = modes::metadata_for(
+            &config.mode,
+            self.pack.as_ref(),
+            &self.uploaded,
+            &self.builtin.sandbox,
+            &self.builtin.experience,
+        )?;
+        Some(modes::state_key(metadata, self.pack.as_ref()))
+    }
+
     /// Every option's current value (the stored one read against the schema, or its default),
     /// plus the pack facts a `show_when` can test.
     pub fn option_values(&self) -> HashMap<String, OptionValue> {
         let empty = HashMap::new();
+        let key = self.state_key();
         let stored = self
             .config
             .as_ref()
-            .and_then(|c| modes::stored_options(c, self.pack.as_ref()))
+            .zip(key.as_ref())
+            .and_then(|(c, key)| modes::stored_options(c, key))
             .unwrap_or(&empty);
         let mut values = resolve_options(&self.schema.entries, stored);
         values.extend(
@@ -454,31 +470,20 @@ impl Store {
     }
 
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        let pack_id = self.pack.as_ref().map(|p| p.id);
-        self.edit_config(cx, |config| {
-            config.mode = match mode {
-                Mode::Experience { .. } => Mode::Experience { pack: pack_id },
-                other => other,
-            }
-        });
+        self.edit_config(cx, |config| config.mode = mode);
         self.refresh_schema();
     }
 
-    /// Stores one option for the selected mode. A Sequence mode not yet scoped to a pack is pinned
-    /// to the loaded one first, since that's where its options live.
+    /// Stores one option for the selected mode, under its [`StateKey`]: per pack for a per-pack
+    /// mode, so the pack loaded now is the one it's for.
     pub fn set_mode_option(&mut self, key: String, value: StoredValue, cx: &mut Context<Self>) {
-        let pack_id = self.pack.as_ref().map(|p| p.id);
+        let Some(state_key) = self.state_key() else {
+            return;
+        };
         self.edit_config(cx, |config| {
-            if let Mode::Experience {
-                pack: ref mut scoped @ None,
-            } = config.mode
-            {
-                *scoped = pack_id;
-            }
-            let scope = config.mode.clone();
             config
-                .mode_options
-                .entry(scope)
+                .options
+                .entry(state_key)
                 .or_default()
                 .insert(key, value);
         });
@@ -550,10 +555,8 @@ impl Store {
         self.pack = None;
         self.edit_config(cx, |config| {
             config.pack_path = None;
-            match config.mode {
-                Mode::Pack { .. } => config.mode = Mode::default(),
-                Mode::Experience { ref mut pack } => *pack = None,
-                _ => {}
+            if matches!(config.mode, Mode::Pack { .. }) {
+                config.mode = Mode::default();
             }
         });
         self.refresh_schema();
@@ -620,16 +623,10 @@ impl Store {
         self.refresh_schema();
     }
 
-    /// Writes the config to disk, with the uploaded mode list it implies. A Sequence mode that
-    /// names no pack is pinned to the loaded one, as the Tauri `save_config` does.
+    /// Writes the config to disk, with the uploaded mode list it implies.
     fn config_to_save(&self) -> Option<AppConfig> {
         let mut config = self.config.clone()?;
         config.uploaded_modes = self.uploaded.iter().map(|u| u.path.clone()).collect();
-        if let Mode::Experience { ref mut pack } = config.mode {
-            if pack.is_none() {
-                *pack = self.pack.as_ref().map(|p| p.id);
-            }
-        }
         Some(config)
     }
 

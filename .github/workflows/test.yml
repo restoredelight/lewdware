@@ -66,7 +66,7 @@ jobs:
       - name: Build the default modes
         run: |
           for mode in sandbox experience; do
-            (cd "default-modes/$mode" && cargo run -p lw -- mode build)
+            (cd "default-modes/$mode" && cargo run -p lw -- mode build --builtin)
           done
 
       - name: Run tests
@@ -131,7 +131,7 @@ jobs:
       - name: Build the default modes
         run: |
           for mode in sandbox experience; do
-            (cd "default-modes/$mode" && cargo run -p lw -- mode build)
+            (cd "default-modes/$mode" && cargo run -p lw -- mode build --builtin)
           done
 
       - name: Run tests
@@ -183,7 +183,7 @@ jobs:
       - name: Build the default modes
         run: |
           for mode in sandbox experience; do
-            (cd "default-modes/$mode" && cargo run -p lw -- mode build)
+            (cd "default-modes/$mode" && cargo run -p lw -- mode build --builtin)
           done
 
       - name: Run tests

@@ -3,7 +3,8 @@ source: converter/tests/golden.rs
 expression: output
 ---
 metadata:
-  name: Legacy Fixture Pack
+  name: test-author.legacy-fixture-pack
+  title: Legacy Fixture Pack
   creator: Test Author
   description: A small synthetic pack for converter golden tests (legacy captions/media/prompt/web.json layout).
   version: "1.0"

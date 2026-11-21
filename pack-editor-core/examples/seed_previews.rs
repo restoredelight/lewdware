@@ -28,8 +28,8 @@ async fn run() -> Result<()> {
     let data = dirs::data_dir().expect("data directory");
     let destination = std::env::args().nth(2).map(PathBuf::from);
     let pack = match &destination {
-        Some(path) => MediaPack::new(path.clone(), &data, "Preview fixtures").await?,
-        None => MediaPack::new_unsaved(&data, "Preview fixtures").await?,
+        Some(path) => MediaPack::new(path.clone(), &data, "Preview fixtures", None).await?,
+        None => MediaPack::new_unsaved(&data, "Preview fixtures", None).await?,
     };
     for (n, fixture) in fixtures.iter().enumerate() {
         let bytes = std::fs::read(&fixture.path)?;
@@ -49,9 +49,9 @@ async fn run() -> Result<()> {
     }
     if let Some(path) = destination {
         pack.save().await?;
-        recents::remember_pack(&path, pack.name())?;
+        recents::remember_pack(&path, pack.title())?;
     } else {
-        recents::remember_draft(pack.id(), pack.name())?;
+        recents::remember_draft(pack.draft_id().expect("an untitled draft"), pack.title())?;
     }
     println!("{}", pack.dir().display());
     pack.close().await;

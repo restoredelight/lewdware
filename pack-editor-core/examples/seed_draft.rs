@@ -26,7 +26,7 @@ async fn run() -> Result<()> {
     let name = args.next().unwrap_or_else(|| "Seeded pack".to_string());
 
     let data_dir = dirs::data_dir().expect("a data directory");
-    let pack = MediaPack::new_unsaved(&data_dir, &name).await?;
+    let pack = MediaPack::new_unsaved(&data_dir, &name, None).await?;
     let mut tagged = Vec::with_capacity(count);
     for n in 0..count {
         let bytes = format!("placeholder {n}");
@@ -78,11 +78,11 @@ async fn run() -> Result<()> {
     tx.commit()?;
     drop(connection);
 
-    recents::remember_draft(pack.id(), pack.name())?;
+    recents::remember_draft(pack.draft_id().expect("an untitled draft"), pack.title())?;
     pack.close().await;
     println!(
         "seeded draft {} with {count} files in {}",
-        pack.id(),
+        pack.draft_id().expect("an untitled draft"),
         pack.dir().display()
     );
     Ok(())

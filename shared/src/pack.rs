@@ -21,7 +21,8 @@ use std::{
 
 use rusqlite::{Connection, params, types::Type};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+
+use crate::slug::Slug;
 
 pub const MAGIC: &[u8; 6] = b"LWPACK";
 pub const VERSION: u8 = 3;
@@ -39,7 +40,7 @@ pub const TRAILER_SIZE: usize = 48;
 /// | 8–15 | `seq` |
 /// | 16–23 | `index_offset` |
 /// | 24–31 | `index_length` |
-/// | 32–47 | `id` |
+/// | 32–47 | reserved, zero (a UUID before packs had names) |
 /// | 48–51 | CRC-32 of bytes 0–47 |
 /// | 52–63 | reserved, zero |
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,8 +51,6 @@ pub struct Header {
     pub seq: u64,
     pub index_offset: u64,
     pub index_length: u64,
-    /// "This pack, across versions": kept through edits and rewrites, new for "Save as".
-    pub id: Uuid,
 }
 
 /// The bytes straight after each index. It lets a writer find and check the newest index
@@ -62,14 +61,13 @@ pub struct Header {
 /// | 0–7 | magic `LWINDEX\0` |
 /// | 8–15 | `seq` the index was written for |
 /// | 16–23 | `index_length`: the index starts that many bytes before the trailer |
-/// | 24–39 | `id` |
+/// | 24–39 | reserved, zero (a UUID before packs had names) |
 /// | 40–43 | CRC-32 of the index |
 /// | 44–47 | CRC-32 of bytes 0–43 |
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trailer {
     pub seq: u64,
     pub index_length: u64,
-    pub id: Uuid,
     pub index_crc: u32,
 }
 
@@ -77,9 +75,16 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     crc32fast::hash(bytes)
 }
 
+/// The `pack_metadata` row. See `design/identity.md`.
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
 pub struct Metadata {
-    pub name: String,
+    /// The pack's identity: what players' settings and saved progress follow. Set at the first
+    /// save and never derived again. `None` for a pack that hasn't been saved yet, or was last
+    /// saved before packs had names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Slug>,
+    /// What config, the tray and the editor show.
+    pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub creator: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,7 +105,7 @@ pub enum RecommendedMode {
 impl Metadata {
     pub fn read(connection: &Connection) -> rusqlite::Result<Self> {
         connection.query_row(
-            "SELECT name, creator, description, version,
+            "SELECT name, title, creator, description, version,
                     recommended_mode_kind, recommended_mode_id
              FROM pack_metadata WHERE singleton = 1",
             [],
@@ -123,8 +128,21 @@ impl Metadata {
                         ));
                     }
                 };
+                let name: Option<String> = row.get("name")?;
+                let name = name
+                    .map(|name| {
+                        Slug::try_from(name).map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                0,
+                                Type::Text,
+                                Box::new(error),
+                            )
+                        })
+                    })
+                    .transpose()?;
                 Ok(Self {
-                    name: row.get("name")?,
+                    name,
+                    title: row.get("title")?,
                     creator: row.get("creator")?,
                     description: row.get("description")?,
                     version: row.get("version")?,
@@ -138,11 +156,12 @@ impl Metadata {
         let (kind, id) = self.recommended_mode_parts();
         connection.execute(
             "INSERT INTO pack_metadata
-             (singleton, name, creator, description, version,
+             (singleton, name, title, creator, description, version,
               recommended_mode_kind, recommended_mode_id)
-             VALUES (1, ?, ?, ?, ?, ?, ?)",
+             VALUES (1, ?, ?, ?, ?, ?, ?, ?)",
             params![
-                self.name,
+                self.name.as_ref().map(Slug::as_str),
+                self.title,
                 self.creator,
                 self.description,
                 self.version,
@@ -156,10 +175,12 @@ impl Metadata {
     pub fn update(&self, connection: &Connection) -> rusqlite::Result<()> {
         let (kind, id) = self.recommended_mode_parts();
         connection.execute(
-            "UPDATE pack_metadata SET name = ?, creator = ?, description = ?, version = ?,
-             recommended_mode_kind = ?, recommended_mode_id = ? WHERE singleton = 1",
+            "UPDATE pack_metadata SET name = ?, title = ?, creator = ?, description = ?,
+             version = ?, recommended_mode_kind = ?, recommended_mode_id = ?
+             WHERE singleton = 1",
             params![
-                self.name,
+                self.name.as_ref().map(Slug::as_str),
+                self.title,
                 self.creator,
                 self.description,
                 self.version,
@@ -247,10 +268,6 @@ fn u32_at(buf: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(buf[at..at + 4].try_into().unwrap())
 }
 
-fn uuid_at(buf: &[u8], at: usize) -> Uuid {
-    Uuid::from_bytes(buf[at..at + 16].try_into().unwrap())
-}
-
 impl Header {
     /// A header for a pack with nothing committed yet: `seq` 0 and no index.
     pub fn new() -> Self {
@@ -258,24 +275,16 @@ impl Header {
             seq: 0,
             index_offset: 0,
             index_length: 0,
-            id: Uuid::new_v4(),
         }
     }
 
-    pub fn make_clone(&self) -> Header {
-        let mut header = self.clone();
-        header.id = Uuid::new_v4();
-        header
-    }
-
     /// The header that commits an index of `index_length` bytes at `index_offset`: the next
-    /// `seq`, same `id`.
+    /// `seq`.
     pub fn next(&self, index_offset: u64, index_length: u64) -> Header {
         Header {
             seq: self.seq + 1,
             index_offset,
             index_length,
-            id: self.id,
         }
     }
 
@@ -286,7 +295,6 @@ impl Header {
         buf[8..16].copy_from_slice(&self.seq.to_le_bytes());
         buf[16..24].copy_from_slice(&self.index_offset.to_le_bytes());
         buf[24..32].copy_from_slice(&self.index_length.to_le_bytes());
-        buf[32..48].copy_from_slice(self.id.as_bytes());
         let crc = crc32(&buf[0..48]);
         buf[48..52].copy_from_slice(&crc.to_le_bytes());
         buf
@@ -307,7 +315,6 @@ impl Header {
             seq: u64_at(&buf, 8),
             index_offset: u64_at(&buf, 16),
             index_length: u64_at(&buf, 24),
-            id: uuid_at(&buf, 32),
         })
     }
 
@@ -322,7 +329,6 @@ impl Header {
         Trailer {
             seq: self.seq,
             index_length: self.index_length,
-            id: self.id,
             index_crc: crc32(index),
         }
     }
@@ -340,7 +346,6 @@ impl Trailer {
         buf[0..8].copy_from_slice(TRAILER_MAGIC);
         buf[8..16].copy_from_slice(&self.seq.to_le_bytes());
         buf[16..24].copy_from_slice(&self.index_length.to_le_bytes());
-        buf[24..40].copy_from_slice(self.id.as_bytes());
         buf[40..44].copy_from_slice(&self.index_crc.to_le_bytes());
         let crc = crc32(&buf[0..44]);
         buf[44..48].copy_from_slice(&crc.to_le_bytes());
@@ -355,7 +360,6 @@ impl Trailer {
         Some(Self {
             seq: u64_at(buf, 8),
             index_length: u64_at(buf, 16),
-            id: uuid_at(buf, 24),
             index_crc: u32_at(buf, 40),
         })
     }
@@ -364,7 +368,6 @@ impl Trailer {
     fn matches(&self, header: &Header, index: &[u8]) -> bool {
         self.seq == header.seq
             && self.index_length == header.index_length
-            && self.id == header.id
             && self.index_crc == crc32(index)
     }
 }
@@ -460,7 +463,7 @@ pub struct Opened {
     /// The committed index, checked against its trailer. [`ReadError::NeverSaved`] for a pack
     /// that has no index yet, or [`ReadError::DamagedIndex`]. Kept apart from the header, which
     /// is good either way, because a writer can still use that (the editor recovers a damaged
-    /// index from its own working copy, which it finds by the header's `id`).
+    /// index from its own working copy).
     pub index: Result<Vec<u8>, ReadError>,
     /// The header was torn and has been rebuilt from the trailer at the end of the file. Garbage
     /// accounting can't be trusted after that, so the next save should rewrite the pack.
@@ -525,7 +528,6 @@ fn recover_header(file: &mut File, file_len: u64) -> Result<Option<Header>, Read
         seq: trailer.seq,
         index_offset,
         index_length: trailer.index_length,
-        id: trailer.id,
     }))
 }
 
@@ -551,12 +553,11 @@ pub fn write_header(file: &mut (impl Write + Seek), header: &Header) -> io::Resu
 /// A complete pack with one commit, in memory: header, `media` from offset [`HEADER_SIZE`], then
 /// the index and its trailer. For fixtures and tools that build a pack in one go: media goes
 /// first, so its offsets are known before the index recording them is built.
-pub fn build_pack(id: Uuid, media: &[u8], index: &[u8]) -> Vec<u8> {
+pub fn build_pack(media: &[u8], index: &[u8]) -> Vec<u8> {
     let header = Header {
         seq: 1,
         index_offset: (HEADER_SIZE + media.len()) as u64,
         index_length: index.len() as u64,
-        id,
     };
     let mut out = Vec::with_capacity(header.index_end() as usize);
     out.extend_from_slice(&header.to_buf());
@@ -575,7 +576,6 @@ mod tests {
             seq: 3,
             index_offset,
             index_length,
-            id: Uuid::nil(),
         }
     }
 
@@ -605,7 +605,7 @@ mod tests {
     /// A pack with two commits the way an append save makes them: the first index, more media,
     /// then a second index whose header has replaced the first.
     fn two_commit_pack() -> (Vec<u8>, Header) {
-        let mut file = pack_file(&build_pack(Uuid::new_v4(), MEDIA, INDEX));
+        let mut file = pack_file(&build_pack(MEDIA, INDEX));
         let first = read_index(&mut file).unwrap().0;
         let mut bytes = file_bytes(&mut file);
         bytes.extend_from_slice(b"appended media");
@@ -629,24 +629,33 @@ mod tests {
             seq: 0x0102,
             index_offset: 0x0304,
             index_length: 0x0506,
-            id: Uuid::from_bytes([9; 16]),
         };
         let buf = header.to_buf();
         assert_eq!(&buf[0..8], b"LWPACK\x03\0");
         assert_eq!(u64_at(&buf, 8), 0x0102);
         assert_eq!(u64_at(&buf, 16), 0x0304);
         assert_eq!(u64_at(&buf, 24), 0x0506);
-        assert_eq!(&buf[32..48], &[9; 16]);
+        assert_eq!(&buf[32..48], &[0; 16]);
         assert_eq!(u32_at(&buf, 48), crc32fast::hash(&buf[0..48]));
         assert_eq!(&buf[52..64], &[0; 12]);
     }
 
     #[test]
-    fn header_new_generates_unique_ids() {
-        let a = Header::new();
-        let b = Header::new();
-        assert_ne!(a.id, b.id);
-        assert_eq!(a.seq, 0);
+    fn header_new_has_nothing_committed() {
+        let header = Header::new();
+        assert_eq!(header.seq, 0);
+        assert!(header.is_default());
+    }
+
+    /// Packs written before names had a UUID in the reserved bytes. They're still covered by the
+    /// checksum, so such a header still reads.
+    #[test]
+    fn a_header_with_the_old_id_bytes_still_reads() {
+        let mut buf = make_header(64, 512).to_buf();
+        buf[32..48].fill(9);
+        let crc = crc32(&buf[0..48]);
+        buf[48..52].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(Header::from_buf(buf).unwrap(), make_header(64, 512));
     }
 
     #[test]
@@ -662,20 +671,10 @@ mod tests {
     }
 
     #[test]
-    fn header_make_clone_assigns_new_id() {
-        let original = Header::new();
-        let cloned = original.make_clone();
-        assert_ne!(original.id, cloned.id);
-        assert_eq!(original.index_offset, cloned.index_offset);
-        assert_eq!(original.index_length, cloned.index_length);
-    }
-
-    #[test]
-    fn header_next_advances_seq_and_keeps_id() {
+    fn header_next_advances_seq() {
         let first = make_header(64, 10);
         let next = first.next(200, 20);
         assert_eq!(next.seq, first.seq + 1);
-        assert_eq!(next.id, first.id);
         assert_eq!((next.index_offset, next.index_length), (200, 20));
     }
 
@@ -726,11 +725,9 @@ mod tests {
 
     #[test]
     fn read_index_roundtrips_a_built_pack() {
-        let id = Uuid::new_v4();
-        let bytes = build_pack(id, MEDIA, INDEX);
+        let bytes = build_pack(MEDIA, INDEX);
         let (header, index) = read_index(pack_file(&bytes)).unwrap();
         assert_eq!(header.seq, 1);
-        assert_eq!(header.id, id);
         assert_eq!(header.index_offset, (HEADER_SIZE + MEDIA.len()) as u64);
         assert_eq!(index, INDEX);
         assert_eq!(header.index_end(), bytes.len() as u64);
@@ -739,7 +736,7 @@ mod tests {
 
     #[test]
     fn readers_reject_a_damaged_header_rather_than_repairing_it() {
-        let mut bytes = build_pack(Uuid::new_v4(), MEDIA, INDEX);
+        let mut bytes = build_pack(MEDIA, INDEX);
         bytes[20] ^= 1;
         let mut file = pack_file(&bytes);
         assert!(matches!(
@@ -751,7 +748,7 @@ mod tests {
 
     #[test]
     fn readers_reject_an_index_that_does_not_match_its_trailer() {
-        let mut bytes = build_pack(Uuid::new_v4(), MEDIA, INDEX);
+        let mut bytes = build_pack(MEDIA, INDEX);
         bytes[HEADER_SIZE + MEDIA.len() + 3] ^= 1;
         assert!(matches!(
             read_index(pack_file(&bytes)),
@@ -809,12 +806,11 @@ mod tests {
         after[first_index..first_index + INDEX.len() + TRAILER_SIZE].fill(0);
         let mut before = after.clone();
         before.truncate(first_index);
-        before.extend_from_slice(&build_pack(Uuid::nil(), MEDIA, INDEX)[first_index..]);
+        before.extend_from_slice(&build_pack(MEDIA, INDEX)[first_index..]);
         let first = Header {
             seq: second.seq - 1,
             index_offset: first_index as u64,
             index_length: INDEX.len() as u64,
-            id: second.id,
         };
         before[..HEADER_SIZE].copy_from_slice(&first.to_buf());
         before[first_index + INDEX.len()..first_index + INDEX.len() + TRAILER_SIZE]
@@ -832,7 +828,7 @@ mod tests {
 
     #[test]
     fn readers_reject_a_header_naming_bytes_past_the_end() {
-        let mut bytes = build_pack(Uuid::new_v4(), MEDIA, INDEX);
+        let mut bytes = build_pack(MEDIA, INDEX);
         let (header, _) = read_index(pack_file(&bytes)).unwrap();
         let header = Header {
             index_length: u64::MAX - 10,
@@ -886,7 +882,6 @@ mod tests {
             seq: second.seq - 1,
             index_offset: (HEADER_SIZE + MEDIA.len()) as u64,
             index_length: INDEX.len() as u64,
-            id: second.id,
         };
         torn[32..HEADER_SIZE].copy_from_slice(&first.to_buf()[32..]);
         let mut file = pack_file(&torn);
@@ -943,7 +938,7 @@ mod tests {
 
     #[test]
     fn write_index_and_header_commit_a_new_index() {
-        let mut file = pack_file(&build_pack(Uuid::new_v4(), MEDIA, INDEX));
+        let mut file = pack_file(&build_pack(MEDIA, INDEX));
         let opened = open_for_writing(&mut file).unwrap();
         let end = file.seek(SeekFrom::End(0)).unwrap();
         let next = opened.header.next(end, 9);
@@ -959,7 +954,8 @@ mod tests {
     #[test]
     fn metadata_roundtrip() {
         let original = Metadata {
-            name: "test-pack".to_string(),
+            name: Some(Slug::parse("alice.test-pack").unwrap()),
+            title: "Test pack".to_string(),
             creator: Some("Alice".to_string()),
             description: Some("A test pack".to_string()),
             version: Some("1.0.0".to_string()),
@@ -972,7 +968,7 @@ mod tests {
     #[test]
     fn metadata_roundtrip_recommends_a_pack_embedded_mode() {
         let original = Metadata {
-            name: "test-pack".to_string(),
+            title: "Test pack".to_string(),
             recommended_mode: Some(RecommendedMode::Pack { id: 7 }),
             ..Default::default()
         };
@@ -983,7 +979,7 @@ mod tests {
     #[test]
     fn metadata_roundtrip_with_absent_optionals() {
         let original = Metadata {
-            name: "minimal".to_string(),
+            title: "minimal".to_string(),
             ..Default::default()
         };
         let decoded = roundtrip_metadata(&original);

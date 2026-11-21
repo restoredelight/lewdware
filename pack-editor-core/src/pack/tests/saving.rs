@@ -17,11 +17,11 @@ fn draft_lock_blocks_concurrent_recovery_and_normal_close_preserves_the_draft() 
     smol::block_on(async {
         let data = tempdir().unwrap();
         let pack = Arc::new(
-            MediaPack::new_unsaved(data.path(), "Locked draft")
+            MediaPack::new_unsaved(data.path(), "Locked draft", None)
                 .await
                 .unwrap(),
         );
-        let id = pack.id();
+        let id = pack.draft_id().unwrap();
         let dir = pack.dir().to_path_buf();
         let lock_path = draft_lock_path(data.path(), id);
 
@@ -47,18 +47,19 @@ fn draft_lock_blocks_concurrent_recovery_and_normal_close_preserves_the_draft() 
 }
 
 #[test]
-fn destinationless_pack_uses_its_generated_id_on_first_save() {
+fn an_untitled_draft_is_titled_after_its_file_at_the_first_save() {
     smol::block_on(async {
         let output = tempdir().unwrap();
         let data = tempdir().unwrap();
         let pack = Arc::new(
-            MediaPack::new_unsaved(data.path(), "Untitled Pack")
+            MediaPack::new_unsaved(data.path(), UNTITLED_TITLE, None)
                 .await
                 .unwrap(),
         );
-        let id = pack.header.read().unwrap().id;
+        let id = pack.draft_id().unwrap();
         assert!(pack.path().is_none());
         assert!(pack.dir().ends_with(id.to_string()));
+        assert_eq!(pack.name(), None);
 
         let destination = output.path().join("first-save.lwpack");
         let opened = pack
@@ -66,7 +67,10 @@ fn destinationless_pack_uses_its_generated_id_on_first_save() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(opened.header.read().unwrap().id, id);
+        assert_eq!(opened.draft_id(), None);
+        assert_eq!(opened.title(), "first-save");
+        let name = opened.name().expect("named at the first save");
+        assert!(name.as_str().starts_with("first-save-"), "{name}");
         assert_eq!(opened.path(), Some(destination.as_path()));
         assert!(destination.is_file());
     })
@@ -77,17 +81,17 @@ fn destinationless_pack_can_be_recovered_from_its_working_directory() {
     smol::block_on(async {
         let data = tempdir().unwrap();
         let pack = Arc::new(
-            MediaPack::new_unsaved(data.path(), "Crash draft")
+            MediaPack::new_unsaved(data.path(), "Crash draft", None)
                 .await
                 .unwrap(),
         );
-        let id = pack.id();
+        let id = pack.draft_id().unwrap();
         pack.close().await;
         drop(pack);
 
         let recovered = Arc::new(MediaPack::recover_unsaved(data.path(), id).await.unwrap());
-        assert_eq!(recovered.name(), "Crash draft");
-        assert_eq!(recovered.id(), id);
+        assert_eq!(recovered.title(), "Crash draft");
+        assert_eq!(recovered.draft_id().unwrap(), id);
         assert!(recovered.path().is_none());
         assert!(!recovered.is_saved());
     })
@@ -106,7 +110,7 @@ fn save_and_reopen_preserves_metadata() {
         drop(pack);
 
         let pack2 = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
-        assert_eq!(pack2.name(), "My Pack");
+        assert_eq!(pack2.title(), "My Pack");
         assert!(pack2.is_saved());
     })
 }
@@ -120,20 +124,20 @@ fn granular_metadata_edits_are_independent_undo_entries() {
         let pack = new_test_pack(&pack_path, data_dir.path(), "Original").await;
 
         pack.session()
-            .set_metadata(MetadataField::Name("Renamed".into()))
+            .set_metadata(MetadataField::Title("Renamed".into()))
             .unwrap();
         pack.session()
             .set_metadata(MetadataField::Creator(Some("Creator".into())))
             .unwrap();
-        assert_eq!(pack.metadata().name, "Renamed");
+        assert_eq!(pack.metadata().title, "Renamed");
         assert_eq!(pack.metadata().creator.as_deref(), Some("Creator"));
 
         pack.session().undo().unwrap();
-        assert_eq!(pack.metadata().name, "Renamed");
+        assert_eq!(pack.metadata().title, "Renamed");
         assert_eq!(pack.metadata().creator, None);
 
         pack.session().undo().unwrap();
-        assert_eq!(pack.metadata().name, "Original");
+        assert_eq!(pack.metadata().title, "Original");
     })
 }
 
@@ -186,7 +190,7 @@ fn an_edit_after_the_export_stays_out_of_that_commit_and_dirty() {
         edit_after_export(&pack, &pack_path, || async {
             // Never refused or held up: a save holds nothing an edit needs.
             pack.set_metadata(&Metadata {
-                name: "Edited while saving".into(),
+                title: "Edited while saving".into(),
                 ..Default::default()
             })
             .unwrap();
@@ -197,12 +201,15 @@ fn an_edit_after_the_export_stays_out_of_that_commit_and_dirty() {
             !pack.is_saved(),
             "an edit after the export must remain dirty"
         );
-        assert_eq!(pack.name(), "Edited while saving");
+        assert_eq!(pack.title(), "Edited while saving");
         let (_, db_buf) = read_index(fs::File::open(&pack_path).unwrap()).unwrap();
         let db_file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(db_file.path(), db_buf).unwrap();
         let connection = rusqlite::Connection::open(db_file.path()).unwrap();
-        assert_eq!(Metadata::read(&connection).unwrap().name, "Before snapshot");
+        assert_eq!(
+            Metadata::read(&connection).unwrap().title,
+            "Before snapshot"
+        );
 
         // The next save commits it.
         pack.save().await.unwrap();
@@ -212,7 +219,7 @@ fn an_edit_after_the_export_stays_out_of_that_commit_and_dirty() {
         std::fs::write(db_file.path(), db_buf).unwrap();
         let connection = rusqlite::Connection::open(db_file.path()).unwrap();
         assert_eq!(
-            Metadata::read(&connection).unwrap().name,
+            Metadata::read(&connection).unwrap().title,
             "Edited while saving"
         );
     })
@@ -443,7 +450,7 @@ fn unsaved_recovery_reads_metadata_from_the_working_database() {
 
         let pack = new_test_pack(&pack_path, data_dir.path(), "Original Name").await;
         pack.set_metadata(&Metadata {
-            name: "Modified Name".to_string(),
+            title: "Modified Name".to_string(),
             ..Default::default()
         })
         .unwrap();
@@ -452,7 +459,7 @@ fn unsaved_recovery_reads_metadata_from_the_working_database() {
         drop(pack);
 
         let pack2 = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
-        assert_eq!(pack2.name(), "Modified Name");
+        assert_eq!(pack2.title(), "Modified Name");
         assert!(!pack2.is_saved());
     })
 }
@@ -544,7 +551,7 @@ fn metadata_needs_no_separate_recovery_file() {
         let pack = new_test_pack(&pack_path, data_dir.path(), "Original Name").await;
         pack.save().await.unwrap();
         pack.set_metadata(&Metadata {
-            name: "Modified Name".to_string(),
+            title: "Modified Name".to_string(),
             ..Default::default()
         })
         .unwrap();
@@ -553,7 +560,7 @@ fn metadata_needs_no_separate_recovery_file() {
         drop(pack);
 
         let recovered = Arc::new(MediaPack::open(pack_path, data_dir.path()).await.unwrap());
-        assert_eq!(recovered.name(), "Modified Name");
+        assert_eq!(recovered.title(), "Modified Name");
         assert!(!recovered.is_saved());
     })
 }

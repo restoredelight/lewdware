@@ -22,7 +22,6 @@ use shared::mode::{
 };
 use shared::user_config::Mode;
 
-use crate::backend::modes::same_mode;
 use crate::store::{Store, Tab};
 use crate::theme::{self, c};
 use crate::ui::{self, Button, DialogAction, SelectOption, Size, Toggle, Variant};
@@ -824,7 +823,7 @@ impl PackModePage {
             Some(path) => {
                 let metadata = store.pack.as_ref().map(|p| &p.metadata);
                 let name = metadata
-                    .map(|m| m.name.clone())
+                    .map(|m| m.title.clone())
                     .filter(|n| !n.is_empty())
                     .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .unwrap_or_default();
@@ -979,7 +978,7 @@ impl PackModePage {
                 );
                 group = Some(choice.source);
             }
-            let selected = current.as_ref().is_some_and(|m| same_mode(m, &choice.mode));
+            let selected = current.as_ref() == Some(&choice.mode);
             let entity = self.store.clone();
             let mode = choice.mode.clone();
             let removable = match &choice.mode {

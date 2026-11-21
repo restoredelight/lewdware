@@ -46,7 +46,7 @@ $outDir = Join-Path $root ("target\" + $(if ($Release) { "release" } else { "deb
 if (-not $SkipModes) {
     foreach ($m in "sandbox", "experience") {
         Push-Location "default-modes\$m"
-        try { Run cargo @("run", "-q", "-p", "lw", "--", "mode", "build") } finally { Pop-Location }
+        try { Run cargo @("run", "-q", "-p", "lw", "--", "mode", "build", "--builtin") } finally { Pop-Location }
     }
 }
 

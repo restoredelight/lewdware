@@ -4,6 +4,8 @@ use ciborium::{from_reader, into_writer};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use crate::slug::Slug;
+
 pub type ShowWhen = IndexMap<String, ConditionValue>;
 
 /// A user-owned permission (`shared::user_config::Capabilities`) that a mode's entry says it
@@ -24,11 +26,25 @@ pub enum Permission {
     SendNotifications,
 }
 
-/// A single mode's metadata -- one `.lwmode` file is exactly one mode (see `Header::id`'s doc
-/// comment for why: a stable per-mode identity, used for `lewdware.storage`, wouldn't have a
-/// clean meaning if one file could contain several).
+/// Whether a mode's options and `lewdware.storage` are kept separately for each pack it runs with,
+/// or shared across all of them. See `design/identity.md`, "Scope".
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    #[default]
+    Pack,
+    Global,
+}
+
+/// A single mode's metadata -- one `.lwmode` file is exactly one mode, so that `id` has a clean
+/// meaning.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Metadata {
+    /// The mode's identity, from `config.jsonc`: what players' options and saved progress follow.
+    /// Unique within a pack.
+    pub id: Slug,
+    #[serde(default)]
+    pub scope: Scope,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -572,6 +588,8 @@ mod tests {
         );
 
         Metadata {
+            id: Slug::parse("me.sample").unwrap(),
+            scope: Scope::default(),
             name: "test-mode".to_string(),
             description: Some("A mode used in metadata tests".to_string()),
             version: Some("1.0.0".to_string()),
@@ -594,6 +612,8 @@ mod tests {
     #[test]
     fn metadata_minimal_roundtrip() {
         let original = Metadata {
+            id: Slug::parse("me.sample").unwrap(),
+            scope: Scope::default(),
             name: "min".to_string(),
             description: None,
             version: None,
@@ -630,6 +650,7 @@ mod tests {
 
         #[derive(Serialize)]
         struct OldMetadata {
+            id: String,
             name: String,
             description: Option<String>,
             version: Option<String>,
@@ -655,6 +676,7 @@ mod tests {
         let mut buf = Vec::new();
         into_writer(
             &OldMetadata {
+                id: "me.old".to_string(),
                 name: "old".to_string(),
                 description: None,
                 version: None,

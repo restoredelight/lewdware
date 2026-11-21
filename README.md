@@ -76,7 +76,7 @@ modes, so they have to be built first -- once per mode project:
 
 ```bash
 for mode in sandbox experience; do
-  (cd "default-modes/$mode" && cargo run -p lw -- mode build)
+  (cd "default-modes/$mode" && cargo run -p lw -- mode build --builtin)
 done
 ```
 

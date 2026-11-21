@@ -1,5 +1,8 @@
 use shared::behaviour::Behaviour;
 
+use shared::slug::Slug;
+use shared::user_config::StateKey;
+
 use super::{harness::*, *};
 
 /// The engine reads the document through the media manager, and the document is assembled
@@ -10,7 +13,7 @@ fn media_manager_reads_the_assembled_behaviour_document() {
     let behaviour = behaviour_with_one_content_group();
     let pack_file = pack_fixture_with_data(&[], Some(&behaviour));
     let event_poster = EmptyPoster();
-    let (media_manager, _metadata, _pack_id) =
+    let (media_manager, _metadata) =
         MediaManager::open(pack_file.path(), event_poster, None).unwrap();
 
     assert_eq!(media_manager.get_behaviour().unwrap(), behaviour);
@@ -21,7 +24,7 @@ fn media_manager_reads_the_assembled_behaviour_document() {
 fn media_manager_reads_a_default_document_when_the_pack_has_none() {
     let pack_file = pack_fixture_with_data(&[], None);
     let event_poster = EmptyPoster();
-    let (media_manager, _metadata, _pack_id) =
+    let (media_manager, _metadata) =
         MediaManager::open(pack_file.path(), event_poster, None).unwrap();
 
     assert_eq!(media_manager.get_behaviour().unwrap(), Behaviour::new());
@@ -29,6 +32,8 @@ fn media_manager_reads_a_default_document_when_the_pack_has_none() {
 
 fn empty_default_mode_metadata() -> Metadata {
     Metadata {
+        id: Slug::sandbox(),
+        scope: shared::mode::Scope::Global,
         name: "test-mode".to_string(),
         description: None,
         version: None,
@@ -38,6 +43,15 @@ fn empty_default_mode_metadata() -> Metadata {
         files: HashMap::new(),
         needs_permissions: Vec::new(),
     }
+}
+
+fn pack_name() -> Slug {
+    Slug::parse("tester.test-pack").unwrap()
+}
+
+/// What `start_lua_thread` keys `metadata`'s options by, against the test pack.
+fn key_for(metadata: &Metadata) -> StateKey {
+    StateKey::new(metadata.id.clone(), metadata.scope, Some(&pack_name()))
 }
 
 fn behaviour_with_one_content_group() -> Behaviour {
@@ -66,7 +80,7 @@ fn resolve_mode_config_synthesizes_content_group_toggle_for_sandbox_mode() {
     let pack_file = pack_fixture_with_data(&[], Some(&behaviour));
 
     let event_poster = EmptyPoster();
-    let (media_manager, _metadata, pack_id) =
+    let (media_manager, _metadata) =
         MediaManager::open(pack_file.path(), event_poster, None).unwrap();
 
     let metadata = empty_default_mode_metadata();
@@ -77,7 +91,7 @@ fn resolve_mode_config_synthesizes_content_group_toggle_for_sandbox_mode() {
         &metadata,
         &shared::user_config::Mode::Sandbox,
         &HashMap::new(),
-        pack_id,
+        &key_for(&metadata),
         &media_manager,
     );
     assert_eq!(config.get(&key), Some(&OptionValue::Boolean(true)));
@@ -89,13 +103,13 @@ fn resolve_mode_config_synthesizes_content_group_toggle_for_sandbox_mode() {
     let mut stored = HashMap::new();
     stored.insert(key.clone(), StoredValue::Bool(false));
     let mut mode_options = HashMap::new();
-    mode_options.insert(shared::user_config::Mode::Sandbox, stored);
+    mode_options.insert(key_for(&metadata), stored);
 
     let (config, _, _experience) = resolve_mode_config(
         &metadata,
         &shared::user_config::Mode::Sandbox,
         &mode_options,
-        pack_id,
+        &key_for(&metadata),
         &media_manager,
     );
     assert_eq!(config.get(&key), Some(&OptionValue::Boolean(false)));
@@ -111,20 +125,27 @@ fn resolve_mode_config_hides_content_groups_from_custom_modes() {
     let pack_file = pack_fixture_with_data(&[], Some(&behaviour));
 
     let event_poster = EmptyPoster();
-    let (media_manager, _metadata, pack_id) =
+    let (media_manager, _metadata) =
         MediaManager::open(pack_file.path(), event_poster, None).unwrap();
 
     let metadata = empty_default_mode_metadata();
     let key = format!("{}kinky", shared::behaviour::CONTENT_GROUP_KEY_PREFIX);
 
     for mode in [
-        shared::user_config::Mode::Pack { id: 1 },
+        shared::user_config::Mode::Pack {
+            id: Slug::parse("me.mode").unwrap(),
+        },
         shared::user_config::Mode::File {
             path: "some/mode.lwmode".into(),
         },
     ] {
-        let (config, content, _experience) =
-            resolve_mode_config(&metadata, &mode, &HashMap::new(), pack_id, &media_manager);
+        let (config, content, _experience) = resolve_mode_config(
+            &metadata,
+            &mode,
+            &HashMap::new(),
+            &key_for(&metadata),
+            &media_manager,
+        );
 
         assert_eq!(config.get(&key), None);
         assert_eq!(content, lua_view(&Content::default(), |_| None));
@@ -138,7 +159,7 @@ fn resolve_mode_config_sandbox_mode_with_no_behaviour_data() {
     let pack_file = pack_fixture_with_data(&[], None);
 
     let event_poster = EmptyPoster();
-    let (media_manager, _metadata, pack_id) =
+    let (media_manager, _metadata) =
         MediaManager::open(pack_file.path(), event_poster, None).unwrap();
 
     let metadata = empty_default_mode_metadata();
@@ -147,7 +168,7 @@ fn resolve_mode_config_sandbox_mode_with_no_behaviour_data() {
         &metadata,
         &shared::user_config::Mode::Sandbox,
         &HashMap::new(),
-        pack_id,
+        &key_for(&metadata),
         &media_manager,
     );
 
@@ -155,16 +176,14 @@ fn resolve_mode_config_sandbox_mode_with_no_behaviour_data() {
     assert_eq!(content, lua_view(&Content::default(), |_| None));
 }
 
-/// `Mode::Experience`'s stored options are scoped per pack (`Mode::Experience { pack: Some(id) }`),
-/// unlike every other mode's global `mode_options` -- see `behaviour-design/default-mode.md`,
-/// Ownership. A stored value under a *different* pack's UUID must never leak into this one's
-/// resolved config.
+/// Sequence's options are kept per pack (its scope is "pack"): a stored value under a *different*
+/// pack's name must never leak into this one's resolved config.
 #[test]
 fn resolve_mode_config_experience_mode_reads_scoped_experience_options() {
     let pack_file = pack_fixture_with_data(&[], None);
 
     let event_poster = EmptyPoster();
-    let (media_manager, _metadata, pack_id) =
+    let (media_manager, _metadata) =
         MediaManager::open(pack_file.path(), event_poster, None).unwrap();
 
     let mut entries = indexmap::IndexMap::new();
@@ -190,6 +209,8 @@ fn resolve_mode_config_experience_mode_reads_scoped_experience_options() {
         }),
     );
     let metadata = Metadata {
+        id: Slug::sequence(),
+        scope: shared::mode::Scope::Pack,
         name: "Experience".to_string(),
         description: None,
         version: None,
@@ -206,26 +227,21 @@ fn resolve_mode_config_experience_mode_reads_scoped_experience_options() {
     other_pack_options.insert("pace".to_string(), StoredValue::Float(9.0));
 
     let mut mode_options = HashMap::new();
+    mode_options.insert(key_for(&metadata), this_pack_options);
     mode_options.insert(
-        shared::user_config::Mode::Experience {
-            pack: Some(pack_id),
-        },
-        this_pack_options,
-    );
-    mode_options.insert(
-        shared::user_config::Mode::Experience {
-            pack: Some(Uuid::new_v4()),
-        },
+        StateKey::new(
+            Slug::sequence(),
+            shared::mode::Scope::Pack,
+            Some(&Slug::parse("someone.else").unwrap()),
+        ),
         other_pack_options,
     );
 
     let (config, _content, _experience) = resolve_mode_config(
         &metadata,
-        &shared::user_config::Mode::Experience {
-            pack: Some(pack_id),
-        },
+        &shared::user_config::Mode::Experience,
         &mode_options,
-        pack_id,
+        &key_for(&metadata),
         &media_manager,
     );
 
@@ -241,7 +257,7 @@ fn resolve_mode_config_experience_mode_synthesizes_content_group_toggle() {
     let pack_file = pack_fixture_with_data(&[], Some(&behaviour));
 
     let event_poster = EmptyPoster();
-    let (media_manager, _metadata, pack_id) =
+    let (media_manager, _metadata) =
         MediaManager::open(pack_file.path(), event_poster, None).unwrap();
 
     let metadata = empty_default_mode_metadata();
@@ -249,11 +265,9 @@ fn resolve_mode_config_experience_mode_synthesizes_content_group_toggle() {
 
     let (config, content, _experience) = resolve_mode_config(
         &metadata,
-        &shared::user_config::Mode::Experience {
-            pack: Some(pack_id),
-        },
+        &shared::user_config::Mode::Experience,
         &HashMap::new(),
-        pack_id,
+        &key_for(&metadata),
         &media_manager,
     );
     assert_eq!(config.get(&key), Some(&OptionValue::Boolean(true)));

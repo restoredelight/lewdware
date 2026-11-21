@@ -133,8 +133,9 @@ pub fn run() -> Result<u8> {
         .unwrap_or_default();
 
     // Applied after `load_config` so an override beats the stored setting, and before anything
-    // reads either. A pack override changes which `Mode::Experience` options apply, since those are
-    // scoped by the pack's own UUID -- which is the intended behaviour, not a side effect.
+    // reads either. A pack override changes which options a per-pack mode (Sequence among them)
+    // gets, since those are kept under the pack's name -- which is the intended behaviour, not a
+    // side effect.
     if let Some(path) = overrides.pack_path {
         config.pack_path = Some(path);
     }

@@ -72,7 +72,7 @@ pub(super) fn pack_fixture(with_image: bool) -> NamedTempFile {
     }
 
     let metadata = shared::pack::Metadata {
-        name: "test-pack".to_string(),
+        title: "test-pack".to_string(),
         ..Default::default()
     };
     metadata.insert(&db).unwrap();
@@ -96,12 +96,8 @@ const MEDIA_OFFSET: u64 = shared::pack::HEADER_SIZE as u64;
 fn write_pack(db: &mut rusqlite::Connection, media: &[u8]) -> NamedTempFile {
     let index = db.serialize(rusqlite::MAIN_DB).unwrap();
     let mut file = NamedTempFile::new().unwrap();
-    file.write_all(&shared::pack::build_pack(
-        uuid::Uuid::new_v4(),
-        media,
-        &index,
-    ))
-    .unwrap();
+    file.write_all(&shared::pack::build_pack(media, &index))
+        .unwrap();
     file.flush().unwrap();
     file
 }
@@ -135,7 +131,7 @@ pub(super) fn pack_fixture_with_tagged_video(tags: &[&str]) -> NamedTempFile {
     }
 
     let metadata = shared::pack::Metadata {
-        name: "test-pack".to_string(),
+        title: "test-pack".to_string(),
         ..Default::default()
     };
     metadata.insert(&db).unwrap();
@@ -198,7 +194,7 @@ pub(super) fn pack_fixture_with_data(
     }
 
     let metadata = shared::pack::Metadata {
-        name: "test-pack".to_string(),
+        title: "test-pack".to_string(),
         ..Default::default()
     };
     metadata.insert(&db).unwrap();
@@ -606,7 +602,7 @@ impl Harness {
 
         let event_poster = EmptyPoster();
 
-        let (media_manager, _metadata, _pack_id) =
+        let (media_manager, _metadata) =
             MediaManager::open(pack_file.path(), event_poster.clone(), None).unwrap();
         let name_of = {
             let media_manager = media_manager.clone();

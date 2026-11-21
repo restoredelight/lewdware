@@ -15,23 +15,27 @@ StageTabs, StageEditor, TransitionEditor and EventScheduleEditor, apart from wha
     header.
   - Duplicate.
   - Remove: shows the Tauri confirmation dialog, which says what slots it clears.
-- **Stage editor:** a rename field and two tabs, Settings and Content (`design/stage-content.md`).
-  - Settings → Wallpaper and audio: a wallpaper slot that names the inherited wallpaper; background
-    audio (keep / random / a specific track slot).
-  - Content (`content.rs`): the rule (Include: "All content" or "Files with tags", which starts from
-    the previous stage's tags; Exclude), a readout "12 of 30 files · 2 added by hand · 1 removed"
-    whose links show the by-hand files, and the stage's files in the library's grid
-    (`library/grid.rs`). Show: In stage / Not in stage / Changed by hand / All; in the last two,
-    files outside the stage are dimmed. By-hand files get a "+" or "−" corner mark. Add to stage,
-    Remove from stage and Reset to tags act on the selection; Space toggles it; double-click or
-    Enter opens the viewer. Per-file membership is stored as overrides, never as tags.
-  - On entry: splash, sound, notification, popup burst.
-  - Events: each kind on or off, with a fixed or random interval, initial delay and maximum active,
-    plus "Previous stage: every 30s".
-  - Prompts: deadlines, time allowance, prompt popups, prompt sound.
-  - Moving windows and mitosis.
-  - Stage duration: the duration, an additional event condition with its event count, "Advance
-    when", and "Then change to <next>" with a link to the transition.
+- **Stage editor:** a rename field, Move up/down, Duplicate and Remove over five tabs. The heading
+  and the tab strip stay put and only the tab's body scrolls; the tab is kept when another stage
+  is selected, so the stages can be compared one aspect at a time.
+  - Content (`content.rs`, `design/stage-content.md`): the rule (Include: "All content" or "Files
+    with tags", which starts from the previous stage's tags; Exclude), a readout "12 of 30 files ·
+    2 added by hand · 1 removed" whose links show the by-hand files, and the stage's files in the
+    library's grid (`library/grid.rs`). Show: In stage / Not in stage / Changed by hand / All; in
+    the last two, files outside the stage are dimmed. By-hand files get a "+" or "−" corner mark.
+    Add to stage, Remove from stage and Reset to tags act on the selection; Space toggles it;
+    double-click or Enter opens the viewer. Per-file membership is stored as overrides, never as
+    tags.
+  - Start: wallpaper (the slot names the inherited wallpaper) and background audio (keep / random
+    / a specific track slot); then what fires once on entry: splash, sound, notification, popup
+    burst.
+  - Events: a card per kind, switched on in its title bar, with "Previous stage: every 30s" (or
+    "off") under the title. When on: Interval (fixed or random range), Every / Between, Initial
+    delay and Maximum active as labelled fields. The Prompts card adds deadlines, the deadline
+    multiplier, and what a wrong answer or expired prompt does (popups, sound).
+  - Windows: moving windows (speeds) and mitosis (chance as a percentage, copies).
+  - Duration: the duration, an additional event condition with its event count, "Advance when",
+    and "Then change to <next>" with a link to the transition.
 - **Transition editor:** duration, easing (disabled at 0 s), gradual changes for each value, and
   links back to both stages. Legacy broad categories are expanded by the core op.
 - **Media slots:**

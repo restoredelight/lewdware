@@ -63,13 +63,36 @@ fn metadata_falls_back_to_the_source_name() {
     let root = dir.path().join("My_Edgeware Pack");
     std::fs::create_dir(&root).unwrap();
     let output = convert(&DirSource::new(&root));
-    assert_eq!(output.metadata.name, "My Edgeware Pack");
+    assert_eq!(output.metadata.title, "My Edgeware Pack");
 }
 
 #[test]
 fn metadata_prefers_info_json_name() {
     let (_dir, source) = source_with(&[("info.json", r#"{"name": "Real Name"}"#)]);
-    assert_eq!(convert(&source).metadata.name, "Real Name");
+    assert_eq!(convert(&source).metadata.title, "Real Name");
+}
+
+#[test]
+fn the_name_comes_from_the_author_and_title() {
+    let (_dir, source) = source_with(&[(
+        "info.json",
+        r#"{"name": "Feet Paradise", "creator": "Some One"}"#,
+    )]);
+    let name = convert(&source).metadata.name.unwrap();
+    assert_eq!(name.as_str(), "some-one.feet-paradise");
+}
+
+/// Without an author, re-converting the same source (an updated version of the pack) must give
+/// the same name, or players would lose their settings.
+#[test]
+fn without_an_author_the_name_is_the_same_each_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Some Pack");
+    std::fs::create_dir(&root).unwrap();
+    let first = convert(&DirSource::new(&root)).metadata.name.unwrap();
+    let second = convert(&DirSource::new(&root)).metadata.name.unwrap();
+    assert_eq!(first, second);
+    assert!(first.as_str().starts_with("some-pack-"), "{first}");
 }
 
 #[test]
@@ -123,10 +146,12 @@ fn missing_referenced_media_file_warns() {
         r#"{"moods": [{"mood": "vanilla", "media": ["missing.png"]}]}"#,
     )]);
     let output = convert(&source);
-    assert!(output
-        .warnings
-        .iter()
-        .any(|w| w.kind == WarningKind::UnreadableMediaFile));
+    assert!(
+        output
+            .warnings
+            .iter()
+            .any(|w| w.kind == WarningKind::UnreadableMediaFile)
+    );
 }
 
 /// Packs drive Edgeware's wallpaper rotation by giving the wallpapers a mood of their own, so
@@ -220,10 +245,12 @@ fn wallpaper_and_splash_fill_their_slots_and_are_kept_out_of_popups() {
         slot_source(&output, MediaSlot::Splash),
         Some("loading_splash.gif")
     );
-    assert!(output
-        .media
-        .iter()
-        .any(|m| m.source_path == "wallpaper.png" && m.tags == vec![NON_POPUP_TAG.to_string()]));
+    assert!(
+        output
+            .media
+            .iter()
+            .any(|m| m.source_path == "wallpaper.png" && m.tags == vec![NON_POPUP_TAG.to_string()])
+    );
     assert!(output.media.iter().any(
         |m| m.source_path == "loading_splash.gif" && m.tags == vec![NON_POPUP_TAG.to_string()]
     ));
@@ -243,10 +270,12 @@ fn wallpaper_slot_tolerates_casing_and_extension() {
         Some("Wallpaper.jpg")
     );
     // The spares aren't the pick and aren't imported -- there is one slot.
-    assert!(!output
-        .media
-        .iter()
-        .any(|m| m.source_path.starts_with("Wallpaper (")));
+    assert!(
+        !output
+            .media
+            .iter()
+            .any(|m| m.source_path.starts_with("Wallpaper ("))
+    );
 }
 
 #[test]
@@ -479,10 +508,12 @@ fn script_discord_corruption_config_presence_warn() {
 fn empty_config_json_does_not_warn() {
     let (_dir, source) = source_with(&[("config.json", "{}")]);
     let output = convert(&source);
-    assert!(!output
-        .warnings
-        .iter()
-        .any(|w| w.kind == WarningKind::ConfigNotConverted));
+    assert!(
+        !output
+            .warnings
+            .iter()
+            .any(|w| w.kind == WarningKind::ConfigNotConverted)
+    );
 }
 
 #[test]
@@ -665,10 +696,12 @@ fn timed_trigger_never_sets_at_popups() {
     )]);
     let output = convert(&source);
     let timeline = output.behaviour.timeline.unwrap();
-    assert!(timeline
-        .stages
-        .iter()
-        .all(|s| s.end.as_ref().is_none_or(|end| end.event_count.is_none())));
+    assert!(
+        timeline
+            .stages
+            .iter()
+            .all(|s| s.end.as_ref().is_none_or(|end| end.event_count.is_none()))
+    );
 }
 
 #[test]
@@ -681,10 +714,12 @@ fn launch_trigger_warns_and_still_produces_a_time_based_timeline() {
         ("config.json", r#"{"corruptionTrigger": "Launch"}"#),
     ]);
     let output = convert(&source);
-    assert!(output
-        .warnings
-        .iter()
-        .any(|w| w.kind == WarningKind::UnsupportedFeatureDropped));
+    assert!(
+        output
+            .warnings
+            .iter()
+            .any(|w| w.kind == WarningKind::UnsupportedFeatureDropped)
+    );
     assert!(!output.behaviour.timeline.unwrap().stages.is_empty());
 }
 
@@ -710,11 +745,13 @@ fn per_level_config_override_of_an_unrecognized_key_still_warns_and_is_dropped()
         r#"{"moods": {}, "wallpapers": {}, "config": {"1": {"promptMistakes": 10}}}"#,
     )]);
     let output = convert(&source);
-    assert!(output
-        .warnings
-        .iter()
-        .any(|w| w.kind == WarningKind::UnsupportedFeatureDropped
-            && w.message.contains("promptMistakes")));
+    assert!(
+        output
+            .warnings
+            .iter()
+            .any(|w| w.kind == WarningKind::UnsupportedFeatureDropped
+                && w.message.contains("promptMistakes"))
+    );
 }
 
 #[test]
@@ -837,10 +874,12 @@ fn missing_level_wallpaper_file_warns_and_leaves_no_override() {
         r#"{"moods": {}, "wallpapers": {"1": "missing.png"}, "config": {}}"#,
     )]);
     let output = convert(&source);
-    assert!(output
-        .warnings
-        .iter()
-        .any(|w| w.kind == WarningKind::UnreadableMediaFile));
+    assert!(
+        output
+            .warnings
+            .iter()
+            .any(|w| w.kind == WarningKind::UnreadableMediaFile)
+    );
     let timeline = output.behaviour.timeline.unwrap();
     assert_eq!(timeline.stages[0].content.wallpaper, None);
 }
@@ -876,12 +915,14 @@ fn moodless_media_alongside_a_timeline_gets_tagged_into_every_level() {
         );
     }
     // Never removed by an unrelated mood change.
-    assert!(timeline.stages[1]
-        .content
-        .tags
-        .as_ref()
-        .unwrap()
-        .contains(&MOODLESS_TAG.to_string()));
+    assert!(
+        timeline.stages[1]
+            .content
+            .tags
+            .as_ref()
+            .unwrap()
+            .contains(&MOODLESS_TAG.to_string())
+    );
 }
 
 #[test]
@@ -899,17 +940,21 @@ fn no_moodless_media_means_no_synthetic_tag_anywhere() {
     ]);
     let output = convert(&source);
 
-    assert!(!output
-        .media
-        .iter()
-        .any(|m| m.tags.contains(&MOODLESS_TAG.to_string())));
+    assert!(
+        !output
+            .media
+            .iter()
+            .any(|m| m.tags.contains(&MOODLESS_TAG.to_string()))
+    );
     let timeline = output.behaviour.timeline.unwrap();
-    assert!(!timeline.stages[0]
-        .content
-        .tags
-        .as_ref()
-        .unwrap()
-        .contains(&MOODLESS_TAG.to_string()));
+    assert!(
+        !timeline.stages[0]
+            .content
+            .tags
+            .as_ref()
+            .unwrap()
+            .contains(&MOODLESS_TAG.to_string())
+    );
 }
 
 #[test]

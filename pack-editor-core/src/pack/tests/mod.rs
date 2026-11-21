@@ -41,7 +41,7 @@ pub(super) async fn timeout<F: std::future::Future>(
 
 pub(super) async fn new_test_pack(pack_path: &Path, data_dir: &Path, name: &str) -> Arc<MediaPack> {
     Arc::new(
-        MediaPack::new(pack_path.to_path_buf(), data_dir, name)
+        MediaPack::new(pack_path.to_path_buf(), data_dir, name, None)
             .await
             .unwrap(),
     )
@@ -163,6 +163,22 @@ pub(super) fn engine_view(
 }
 
 /// A committed index (as `shared::pack::read_index` returns it), opened for queries.
+/// A `.lwmode` with id `id` at `version`, and nothing in it.
+pub(super) fn test_mode(id: &str, name: &str, version: &str) -> Vec<u8> {
+    shared::mode::mode_file(&shared::mode::Metadata {
+        id: shared::slug::Slug::parse(id).unwrap(),
+        scope: Default::default(),
+        name: name.to_string(),
+        description: None,
+        version: Some(version.to_string()),
+        author: None,
+        entrypoint: "main.lua".to_string(),
+        entries: Default::default(),
+        files: Default::default(),
+        needs_permissions: Vec::new(),
+    })
+}
+
 pub(super) fn runtime_index(index: &[u8]) -> rusqlite::Connection {
     let mut connection = rusqlite::Connection::open_in_memory().unwrap();
     connection

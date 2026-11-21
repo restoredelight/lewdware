@@ -8,13 +8,14 @@ pub mod encode;
 pub mod input_monitoring;
 #[cfg(feature = "ipc")]
 pub mod ipc;
-pub mod sync;
 pub mod logging;
 pub mod mode;
 pub mod monitor;
 mod once;
 pub mod pack;
 pub mod schedule;
+pub mod slug;
+pub mod sync;
 pub mod tags;
 pub mod theme;
 pub mod user_config;
