@@ -11,14 +11,17 @@
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::Focusable as _;
 use gpui_kit::{
     canvas, div, px, relative, AnyView, App, ClickEvent, Context, Entity, FocusHandle, FontWeight,
-    KeyDownEvent, ScrollStrategy, SharedString, Subscription, Window,
+    KeyDownEvent, KeyUpEvent, MouseButton, ScrollStrategy, SharedString, Subscription, Task,
+    Window,
 };
 use pack_editor_core::changes::Scope;
 use pack_editor_core::pack::MediaFile;
@@ -33,10 +36,15 @@ use super::inspector::{self, Inspector, InspectorEvent};
 use super::viewer::{Viewer, ViewerEvent};
 use super::{format_duration, format_size, TabState};
 use crate::editor::{Editor, EditorEvent};
+use crate::key_repeat::{KeyRepeater, Press};
+use crate::menu::{ContextMenu, MenuEntry};
 use crate::theme::{self, c};
 use crate::ui::{self, Button, DialogAction, Select, SelectOption, Size, Variant};
 
 const AUDIO_ROW_H: f32 = 52.;
+
+/// The gap between steps of a held arrow key: a step is a scroll and some thumbnails.
+const REPEAT_STEP_MS: u64 = 60;
 
 pub(crate) fn create(
     tab: MediaTab,
@@ -71,7 +79,16 @@ pub(crate) struct MediaBrowser {
     removing: Option<Removal>,
     dialog_focus: FocusHandle,
     menu: Option<Menu>,
+    /// The right-click menu: where it opened, and the file it was opened on.
+    context: Option<(gpui_kit::Point<gpui_kit::Pixels>, Option<u64>)>,
     reveal: Option<u64>,
+    /// Where the list was scrolled to when the tab was last left, to go back to once the list
+    /// has been laid out. Not when a link asks for a file (`reveal`).
+    restore_scroll: Option<f32>,
+    /// Paces a held arrow key; `held_step` is what its next beat does.
+    repeater: KeyRepeater,
+    held_step: Option<(Step, bool, bool)>,
+    repeat_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -143,6 +160,11 @@ impl MediaBrowser {
             ),
         ];
         subscriptions.extend(ui::track_focus_of(&search, window, cx));
+        if tab == MediaTab::Audio {
+            // The rows' play buttons show what the inspector's player is doing.
+            let player = inspector.read(cx).player().clone();
+            subscriptions.push(cx.observe(&player, |_, _, cx| cx.notify()));
+        }
         // The shell drops this view when another is shown: keep what the author set up here, and
         // take the thumbnails out of the atlas.
         subscriptions.push(cx.on_release_in(window, |this, window, cx| {
@@ -151,6 +173,7 @@ impl MediaBrowser {
                 filter: this.filter.clone(),
                 selection: this.selection.clone(),
                 reveal: None,
+                scroll: this.grid.scroll_offset(),
             };
             super::store_tab(this.editor.entity_id(), this.tab, state, cx);
         }));
@@ -170,7 +193,12 @@ impl MediaBrowser {
             removing: None,
             dialog_focus: cx.focus_handle(),
             menu: None,
+            context: None,
             reveal: state.reveal,
+            restore_scroll: (state.reveal.is_none() && state.scroll > 0.).then_some(state.scroll),
+            repeater: KeyRepeater::new(Duration::from_millis(REPEAT_STEP_MS)),
+            held_step: None,
+            repeat_task: None,
             _subscriptions: subscriptions,
         };
         browser.refresh(window, cx);
@@ -253,6 +281,172 @@ impl MediaBrowser {
         self.sync_inspector(window, cx);
     }
 
+    /// Moves the selection one step: the arrows, Home and End.
+    fn take_step(
+        &mut self,
+        (step, shift, secondary): (Step, bool, bool),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from = self
+            .selection
+            .active
+            .and_then(|id| self.list.iter().position(|&other| other == id));
+        if let Some(to) = grid_step(step, from, self.list.len(), self.columns()) {
+            self.selection.move_to(&self.list, to, shift, secondary);
+            self.grid
+                .scroll_handle()
+                .scroll_to_item(to / self.columns(), ScrollStrategy::Nearest);
+            self.sync_inspector(window, cx);
+        }
+    }
+
+    /// Steps at the repeater's pace while a key is held.
+    fn start_repeat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let interval = self.repeater.interval();
+        self.repeat_task = Some(cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(interval).await;
+            let go = this.update_in(cx, |this, window, cx| {
+                if !this.repeater.tick(Instant::now()) {
+                    return false;
+                }
+                if let Some(held) = this.held_step {
+                    this.take_step(held, window, cx);
+                }
+                true
+            });
+            if !matches!(go, Ok(true)) {
+                break;
+            }
+        }));
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent) {
+        if self.repeater.release(&event.keystroke.key) {
+            self.repeat_task = None;
+            self.held_step = None;
+        }
+    }
+
+    /// An Audio row's play button: the inspector's player plays this file (selecting it, so the
+    /// player and the list agree), or pauses it if it's the one playing.
+    fn toggle_row_play(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if self.selection.len() != 1 || self.selection.primary != Some(id) {
+            self.selection.select_single(id);
+            self.sync_inspector(window, cx);
+        }
+        self.inspector
+            .update(cx, |inspector, cx| inspector.toggle_play(id, cx));
+        cx.notify();
+    }
+
+    // ── The right-click menu ────────────────────────────────────────────────────────────────
+
+    /// Opens the menu at `position`, over file `id` or empty space. A file outside the selection
+    /// becomes the selection first, as in a file manager.
+    fn open_context(
+        &mut self,
+        id: Option<u64>,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.menu = None;
+        if let Some(id) = id.filter(|id| !self.selection.contains(*id)) {
+            self.selection.select_single(id);
+            self.sync_inspector(window, cx);
+        }
+        self.context = Some((position, id));
+        cx.notify();
+    }
+
+    fn close_context(&mut self, cx: &mut Context<Self>) {
+        if self.context.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn context_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (position, file) = self.context?;
+        let entity = cx.entity();
+        let act = |run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let entity = entity.clone();
+            move |window: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| run(this, window, cx))
+            }
+        };
+        let session = self.editor.read(cx).session();
+        let selected = self.selection.ordered(&self.list);
+        let count = selected.len();
+        let mut entries = Vec::new();
+        if let Some(file) = file.and_then(|id| session.media().get(id)) {
+            let name = file.file_name.clone();
+            entries.push(MenuEntry::item("Copy file name", move |_, cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(name.clone()))
+            }));
+            entries.push(MenuEntry::Separator);
+        }
+        // The viewer is where every per-popup setting is edited, and it is a one-file surface;
+        // this is how a selection reaches it (opened over several, it walks them all). Popups
+        // only, and only over media that can be a popup.
+        let popup = self.tab == MediaTab::Popups
+            && selected
+                .iter()
+                .filter_map(|id| session.media().get(*id))
+                .any(|file| !matches!(file.file_info, FileInfo::Audio { .. }));
+        if popup {
+            entries.push(MenuEntry::item(
+                if count == 1 {
+                    "Edit popup...".to_string()
+                } else {
+                    format!("Edit {count} popups...")
+                },
+                act(|this, window, cx| {
+                    if let Some(id) = this.selection.active.or(this.selection.primary) {
+                        this.open_viewer(id, window, cx);
+                    }
+                }),
+            ));
+            entries.push(MenuEntry::Separator);
+        }
+        if count > 0 {
+            entries.push(MenuEntry::item(
+                if count == 1 {
+                    "Remove item".to_string()
+                } else {
+                    format!("Remove {count} items")
+                },
+                act(|this, window, cx| {
+                    let ids = this.selection.ordered(&this.list);
+                    this.request_removal(ids, window, cx)
+                }),
+            ));
+            entries.push(MenuEntry::Separator);
+        }
+        entries.push(
+            MenuEntry::item(
+                "Select all",
+                act(|this, window, cx| {
+                    this.selection.select_all(&this.list);
+                    this.sync_inspector(window, cx);
+                }),
+            )
+            .disabled(self.list.is_empty()),
+        );
+        if count > 0 {
+            entries.push(MenuEntry::item(
+                "Clear selection",
+                act(|this, window, cx| this.clear_selection(window, cx)),
+            ));
+        }
+        let close = cx.entity();
+        Some(ContextMenu::new(position, entries, move |_, cx| {
+            close.update(cx, |this, cx| this.close_context(cx))
+        }))
+    }
+
     fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selection.clear();
         self.sync_inspector(window, cx);
@@ -276,17 +470,19 @@ impl MediaBrowser {
         };
         if let Some(step) = step {
             cx.stop_propagation();
-            let from = self
-                .selection
-                .active
-                .and_then(|id| self.list.iter().position(|&other| other == id));
-            if let Some(to) = grid_step(step, from, self.list.len(), self.columns()) {
-                self.selection
-                    .move_to(&self.list, to, keystroke.modifiers.shift, secondary);
-                self.grid
-                    .scroll_handle()
-                    .scroll_to_item(to / self.columns(), ScrollStrategy::Nearest);
-                self.sync_inspector(window, cx);
+            let held = (step, keystroke.modifiers.shift, secondary);
+            // Held keys step on the clock, not once per repeat (see `key_repeat`).
+            let press = self
+                .repeater
+                .press(&keystroke.key, event.is_held, Instant::now());
+            self.held_step = Some(held);
+            match press {
+                Press::Ignore => {}
+                Press::Step => self.take_step(held, window, cx),
+                Press::StepAndStart => {
+                    self.take_step(held, window, cx);
+                    self.start_repeat(window, cx);
+                }
             }
             return;
         }
@@ -294,6 +490,7 @@ impl MediaBrowser {
             "escape" => {
                 cx.stop_propagation();
                 self.menu = None;
+                self.context = None;
                 self.clear_selection(window, cx);
             }
             "space" => {
@@ -750,6 +947,7 @@ impl MediaBrowser {
             |_| TileMark::default(),
             |this: &mut Self, id, event, window, cx| this.click(id, event, window, cx),
             |this: &mut Self, window, cx| this.clear_selection(window, cx),
+            |this: &mut Self, id, position, window, cx| this.open_context(id, position, window, cx),
             cx,
         )
     }
@@ -763,6 +961,7 @@ impl MediaBrowser {
         let focused = self.focus.is_focused(window);
         let measured = self.grid.measured_flag();
         let owner = cx.weak_entity();
+        let playing = self.inspector.read(cx).playing(cx);
         let items = uniform_list_rows(list.len(), move |range, _, cx| {
             let editor_entity = editor.clone();
             let editor = editor.read(cx);
@@ -776,6 +975,7 @@ impl MediaBrowser {
                         focused,
                         browser.clone(),
                         editor_entity.clone(),
+                        playing == Some(file.id),
                     )
                     .into_any_element()
                 })
@@ -783,6 +983,7 @@ impl MediaBrowser {
         })
         .track_scroll(self.grid.scroll_handle());
         let clear = cx.entity();
+        let background = cx.weak_entity();
         div()
             .id("audio-list")
             .relative()
@@ -792,6 +993,11 @@ impl MediaBrowser {
             .bg(c(theme::BG))
             .on_click(move |_, window, cx| {
                 clear.update(cx, |this, cx| this.clear_selection(window, cx))
+            })
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                let position = event.position;
+                let _ =
+                    background.update(cx, |this, cx| this.open_context(None, position, window, cx));
             })
             .child(items.size_full())
             .child(
@@ -835,6 +1041,7 @@ fn audio_row(
     focused: bool,
     browser: gpui_kit::WeakEntity<MediaBrowser>,
     editor: Entity<Editor>,
+    playing: bool,
 ) -> impl IntoElement {
     let id = file.id;
     let selected = selection.contains(id);
@@ -873,6 +1080,49 @@ fn audio_row(
             })
             .child(label)
     };
+    let play = {
+        let browser = browser.clone();
+        let name = file.file_name.clone();
+        div()
+            .id(("audio-play", id as usize))
+            .flex_none()
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme::RADIUS_MD)
+            .border_1()
+            .border_color(c(if playing {
+                theme::BORDER_STRONG
+            } else {
+                theme::BORDER
+            }))
+            .bg(c(if playing {
+                theme::SURFACE_RAISED
+            } else {
+                theme::BG
+            }))
+            .text_color(c(if playing { theme::TEXT } else { theme::MUTED }))
+            .cursor_pointer()
+            .hover(|style| style.text_color(c(theme::TEXT)))
+            .tooltip(move |window, cx| {
+                // Not "Play"/"Pause": an open tooltip keeps its text, so it would read as the
+                // state before the click.
+                Tooltip::new(format!("Play or pause {name}")).build(window, cx)
+            })
+            .child(
+                crate::icons::icon(if playing {
+                    gpui_kit::assets::IconName::Pause
+                } else {
+                    gpui_kit::assets::IconName::Play
+                })
+                .size(px(14.)),
+            )
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                let _ = browser.update(cx, |this, cx| this.toggle_row_play(id, window, cx));
+            })
+    };
     div()
         .id(("audio-row", id as usize))
         .relative()
@@ -900,12 +1150,7 @@ fn audio_row(
                 .when(active, |this| this.bg(c(theme::FOCUS))),
         )
         .when(active, |this| this.border_1().border_color(c(theme::FOCUS)))
-        .child(
-            div()
-                .flex_none()
-                .text_color(c(if active { theme::TEXT } else { theme::MUTED }))
-                .child(crate::icons::icon(gpui_kit::assets::IconName::Music).size(px(18.))),
-        )
+        .child(play)
         .child(
             div()
                 .w(relative(0.32))
@@ -940,6 +1185,16 @@ fn audio_row(
         )
         .child(div().flex_1())
         .cursor_pointer()
+        .on_mouse_down(MouseButton::Right, {
+            let browser = browser.clone();
+            move |event, window, cx| {
+                cx.stop_propagation();
+                let position = event.position;
+                let _ = browser.update(cx, |this, cx| {
+                    this.open_context(Some(id), position, window, cx)
+                });
+            }
+        })
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
             let _ = browser.update(cx, |this, cx| this.click(id, event, window, cx));
@@ -951,6 +1206,8 @@ impl Render for MediaBrowser {
         if self.grid.measured() {
             if let Some(id) = self.reveal.take() {
                 self.scroll_to(id);
+            } else if let Some(offset) = self.restore_scroll.take() {
+                self.grid.set_scroll_offset(offset);
             }
         }
         let body = if self.list.is_empty() {
@@ -961,7 +1218,9 @@ impl Render for MediaBrowser {
             self.grid(window, cx).into_any_element()
         };
         let dialog = self.removal_dialog(window, cx);
+        let context_menu = self.context_menu(cx);
         let entity = cx.entity();
+        let keys_up = cx.entity();
         div()
             .size_full()
             .flex()
@@ -977,6 +1236,7 @@ impl Render for MediaBrowser {
                     .on_key_down(move |event, window, cx| {
                         entity.update(cx, |this, cx| this.key_down(event, window, cx))
                     })
+                    .on_key_up(move |event, _, cx| keys_up.update(cx, |this, _| this.key_up(event)))
                     .child(body)
                     .child(ui::resizable_sidebar(
                         "inspector",
@@ -989,5 +1249,6 @@ impl Render for MediaBrowser {
             )
             .children(self.viewer.clone())
             .children(dialog)
+            .children(context_menu)
     }
 }

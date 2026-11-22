@@ -67,6 +67,8 @@ pub(crate) struct TabState {
     pub selection: Selection,
     /// A file to scroll to and select when the tab is next shown.
     pub reveal: Option<u64>,
+    /// How far the list was scrolled down, in pixels, when the tab was left.
+    pub scroll: f32,
 }
 
 /// Every media tab's [`TabState`] for the open editor (a newly opened pack starts fresh).

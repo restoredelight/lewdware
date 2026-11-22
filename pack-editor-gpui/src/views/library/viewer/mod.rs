@@ -16,6 +16,7 @@ mod placement;
 mod rail;
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -35,6 +36,7 @@ use shared::encode::FileInfo;
 
 use crate::editor::{CommitPending, Editor, EditorEvent};
 use crate::icons::icon;
+use crate::key_repeat::{KeyRepeater, Press};
 use crate::views::timeline::{stage_membership, StageMembership};
 
 pub(crate) enum ViewerEvent {
@@ -160,6 +162,10 @@ pub(crate) struct Viewer {
     preview: Entity<MediaView>,
     generation: u64,
     _loading: Option<Task<()>>,
+    /// Paces a held arrow key: slower than the grid's, a step here loads a whole file.
+    repeater: KeyRepeater,
+    held_step: isize,
+    _repeat: Option<Task<()>>,
     focus: FocusHandle,
     /// The popup attributes of the files edits apply to, re-read when they change.
     attributes: HashMap<u64, PopupMedia>,
@@ -312,6 +318,9 @@ impl Viewer {
             preview: cx.new(|cx| MediaView::new(window, cx)),
             generation: 0,
             _loading: None,
+            repeater: KeyRepeater::new(Duration::from_millis(120)),
+            held_step: 1,
+            _repeat: None,
             focus: cx.focus_handle(),
             attributes: HashMap::new(),
             inputs,
@@ -464,6 +473,30 @@ impl Viewer {
         self.load(window, cx);
         if let Some(id) = self.current() {
             cx.emit(ViewerEvent::Moved(id));
+        }
+    }
+
+    /// Steps at the repeater's pace while an arrow is held.
+    fn start_repeat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let interval = self.repeater.interval();
+        self._repeat = Some(cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(interval).await;
+            let go = this.update_in(cx, |this, window, cx| {
+                if !this.repeater.tick(Instant::now()) {
+                    return false;
+                }
+                this.step(this.held_step, window, cx);
+                true
+            });
+            if !matches!(go, Ok(true)) {
+                break;
+            }
+        }));
+    }
+
+    fn key_up(&mut self, event: &gpui_kit::KeyUpEvent) {
+        if self.repeater.release(&event.keystroke.key) {
+            self._repeat = None;
         }
     }
 
@@ -684,8 +717,19 @@ impl Viewer {
             "escape" if self.placing => self.set_placing(false, cx),
             "escape" => self.close(cx),
             "tab" => self.commit_fields(cx),
-            "left" if !typing => self.step(-1, window, cx),
-            "right" if !typing => self.step(1, window, cx),
+            key @ ("left" | "right") if !typing => {
+                let by = if key == "left" { -1 } else { 1 };
+                // Held keys step on the clock, not once per repeat (see `key_repeat`).
+                self.held_step = by;
+                match self.repeater.press(key, event.is_held, Instant::now()) {
+                    Press::Ignore => {}
+                    Press::Step => self.step(by, window, cx),
+                    Press::StepAndStart => {
+                        self.step(by, window, cx);
+                        self.start_repeat(window, cx);
+                    }
+                }
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -903,6 +947,7 @@ impl Render for Viewer {
         let backdrop = entity.clone();
         let keys = entity.clone();
         let commit = entity.clone();
+        let keys_up = entity.clone();
         let (prev, next) = (entity.clone(), entity.clone());
 
         gpui_kit::deferred(
@@ -920,6 +965,9 @@ impl Render for Viewer {
                         // (its own handler would otherwise take them).
                         .capture_key_down(move |event, window, cx| {
                             keys.update(cx, |this, cx| this.key_down(event, window, cx))
+                        })
+                        .capture_key_up(move |event, _, cx| {
+                            keys_up.update(cx, |this, _| this.key_up(event))
                         })
                         // A click anywhere commits what's typed: the field it leaves may not say so.
                         .capture_any_mouse_down(move |_, _, cx| {

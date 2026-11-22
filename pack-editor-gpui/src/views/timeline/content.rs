@@ -549,6 +549,7 @@ impl Render for StageContent {
                     },
                     |this: &mut Self, id, event, window, cx| this.click(id, event, window, cx),
                     |this: &mut Self, _, cx| this.clear_selection(cx),
+                    |_, _, _, _, _| {},
                     cx,
                 )
                 .into_any_element()

@@ -13,8 +13,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    canvas, div, img, px, App, ClickEvent, Context, Entity, ImageSource, ObjectFit, ScrollStrategy,
-    SharedString, UniformListScrollHandle, Window,
+    canvas, div, img, px, App, ClickEvent, Context, Entity, ImageSource, MouseButton, ObjectFit,
+    Pixels, Point, ScrollStrategy, SharedString, UniformListScrollHandle, Window,
 };
 use pack_editor_core::pack::MediaFile;
 use pack_editor_core::session::library::Selection;
@@ -43,6 +43,8 @@ pub(crate) struct TileMark {
 }
 
 type Mark = Rc<dyn Fn(&MediaFile) -> TileMark>;
+type ContextHandler<V> =
+    Rc<dyn Fn(&mut V, Option<u64>, Point<Pixels>, &mut Window, &mut Context<V>)>;
 type Click<V> = Rc<dyn Fn(&mut V, u64, &ClickEvent, &mut Window, &mut Context<V>)>;
 
 /// One grid's layout and thumbnails. Its owner keeps it, and draws it with [`MediaGrid::render`].
@@ -83,6 +85,21 @@ impl MediaGrid {
         &self.scroll
     }
 
+    /// How far the grid is scrolled down, in pixels.
+    pub fn scroll_offset(&self) -> f32 {
+        -f32::from(self.scroll.0.borrow().base_handle.offset().y).min(0.)
+    }
+
+    /// Scrolls to `offset` pixels down. It takes hold once the grid has been laid out, which
+    /// limits it to what the list holds.
+    pub fn set_scroll_offset(&self, offset: f32) {
+        self.scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(gpui_kit::point(px(0.), px(-offset)));
+    }
+
     /// Scrolls the row holding the `index`th tile into view.
     pub fn scroll_to_index(&self, index: usize) {
         self.scroll
@@ -106,6 +123,7 @@ impl MediaGrid {
         mark: impl Fn(&MediaFile) -> TileMark + 'static,
         on_click: impl Fn(&mut V, u64, &ClickEvent, &mut Window, &mut Context<V>) + 'static,
         on_background: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+        on_context: impl Fn(&mut V, Option<u64>, Point<Pixels>, &mut Window, &mut Context<V>) + 'static,
         cx: &mut Context<V>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let columns = self.columns();
@@ -115,12 +133,14 @@ impl MediaGrid {
         let selection = Rc::new(selection.clone());
         let mark: Mark = Rc::new(mark);
         let on_click: Click<V> = Rc::new(on_click);
+        let on_context: ContextHandler<V> = Rc::new(on_context);
         thumbs.borrow_mut().begin_frame();
 
         let items = {
             let editor = editor.clone();
             let thumbs = thumbs.clone();
             let owner = owner.clone();
+            let on_context = on_context.clone();
             gpui_kit::uniform_list(id, rows, move |range, _, cx: &mut App| {
                 let editor = editor.read(cx);
                 let media = editor.session().media();
@@ -151,7 +171,17 @@ impl MediaGrid {
                                 let id = file.id;
                                 let owner = owner.clone();
                                 let on_click = on_click.clone();
+                                let context_owner = owner.clone();
+                                let on_context = on_context.clone();
                                 tile(file, thumbnail, missing, &selection, focused, mark(file))
+                                    .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                                        cx.stop_propagation();
+                                        let on_context = on_context.clone();
+                                        let position = event.position;
+                                        let _ = context_owner.update(cx, |this, cx| {
+                                            on_context(this, Some(id), position, window, cx)
+                                        });
+                                    })
                                     .on_click(move |event, window, cx| {
                                         cx.stop_propagation();
                                         let on_click = on_click.clone();
@@ -171,6 +201,7 @@ impl MediaGrid {
         let measured = self.measured.clone();
         let pack = editor.read(cx).pack().clone();
         let background = owner.clone();
+        let context_background = owner.clone();
         div()
             .id(SharedString::from(format!("{id}-grid")))
             .relative()
@@ -180,6 +211,11 @@ impl MediaGrid {
             .bg(c(theme::BG))
             .on_click(move |_, window, cx| {
                 let _ = background.update(cx, |this, cx| on_background(this, window, cx));
+            })
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                let position = event.position;
+                let _ = context_background
+                    .update(cx, |this, cx| on_context(this, None, position, window, cx));
             })
             .child(items.size_full())
             .child(

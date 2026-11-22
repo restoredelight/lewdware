@@ -15,7 +15,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, AnyElement, ClipboardItem, Context, Entity, EventEmitter, Focusable, FontWeight,
+    div, px, AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, Focusable, FontWeight,
     SharedString, Subscription, Task, Window,
 };
 use media_gpui::MediaView;
@@ -29,7 +29,7 @@ use shared::encode::FileInfo;
 
 use super::{format_duration, format_size, plural};
 use crate::editor::{CommitPending, Editor, EditorEvent};
-use crate::shell::View;
+use crate::shell::{Reveal, View};
 use crate::theme::{self, c};
 use crate::ui::{self, Button, RadioOption, Size, Variant};
 use crate::views::timeline::{stage_membership, StageMembership};
@@ -56,6 +56,10 @@ pub(crate) struct Inspector {
 
     preview: Entity<MediaView>,
     previewed: Option<u64>,
+    /// The previewed file's media has loaded, so the player can play.
+    preview_ready: bool,
+    /// A file whose row asked to play it, to start once its media has loaded.
+    autoplay: Option<u64>,
     generation: u64,
     _loading: Option<Task<()>>,
 
@@ -199,6 +203,8 @@ impl Inspector {
             primary: None,
             preview,
             previewed: None,
+            preview_ready: false,
+            autoplay: None,
             generation: 0,
             _loading: None,
             name,
@@ -284,8 +290,35 @@ impl Inspector {
         self._loading = None;
         self.generation += 1;
         self.previewed = None;
+        self.preview_ready = false;
+        self.autoplay = None;
         self.preview
             .update(cx, |preview, cx| preview.clear(window, cx));
+    }
+
+    /// The player, for whoever shows what it's doing (the Audio rows' play buttons).
+    pub fn player(&self) -> &Entity<MediaView> {
+        &self.preview
+    }
+
+    /// The file the player is playing, if it is.
+    pub fn playing(&self, cx: &App) -> Option<u64> {
+        self.previewed
+            .filter(|_| self.preview_ready && self.preview.read(cx).is_playing())
+    }
+
+    /// A row's play button: plays `id` in the player, or pauses it if it's the one playing. The
+    /// file must be the one being previewed; it starts as soon as its media has loaded.
+    pub fn toggle_play(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.previewed != Some(id) {
+            return;
+        }
+        if self.preview_ready {
+            self.preview
+                .update(cx, |preview, cx| preview.toggle_playing(cx));
+        } else {
+            self.autoplay = Some(id);
+        }
     }
 
     fn load_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -312,8 +345,15 @@ impl Inspector {
                 // `load` focuses the preview for its own keys. The list keeps the keyboard
                 // (arrows, Shift ranges, Ctrl+A); clicking the preview gives it focus.
                 let focused = window.focused(cx);
+                this.preview_ready = result.is_ok();
+                let autoplay = this.autoplay.take() == Some(id);
                 this.preview.update(cx, |preview, cx| match result {
-                    Ok(source) => preview.load(source, window, cx),
+                    Ok(source) => {
+                        preview.load(source, window, cx);
+                        if autoplay {
+                            preview.play(cx);
+                        }
+                    }
                     Err(error) => preview.fail(format!("{error:#}"), cx),
                 });
                 if let Some(focused) = focused {
@@ -834,9 +874,12 @@ impl Inspector {
             uses.push(("Popup".into(), Target::Tab(MediaTab::Popups)));
         }
         for usage in &self.usage {
-            let target = match usage.target {
-                MediaUsageTarget::Stage { .. } => Target::View(View::Timeline),
-                _ => Target::View(View::Content),
+            let target = match &usage.target {
+                MediaUsageTarget::Wallpaper => Target::Slot(View::Content, Reveal::Wallpaper),
+                MediaUsageTarget::Splash => Target::Slot(View::Content, Reveal::Splash),
+                MediaUsageTarget::Stage { id } => {
+                    Target::Slot(View::Timeline, Reveal::StageWallpaper(id.clone()))
+                }
             };
             uses.push((usage.label.clone().into(), target));
         }
@@ -868,12 +911,14 @@ impl Inspector {
                                     .cursor_pointer()
                                     .hover(|style| style.border_color(c(theme::BORDER_STRONG)))
                                     .child(label)
-                                    .on_click(move |_, window, cx| match target {
+                                    .on_click(move |_, window, cx| match target.clone() {
                                         Target::Tab(tab) => {
                                             super::reveal(&editor, tab, id, window, cx)
                                         }
-                                        Target::View(view) => {
-                                            crate::shell::show_view(view, window, cx)
+                                        Target::Slot(view, reveal) => {
+                                            crate::shell::show_view_revealing(
+                                                view, reveal, window, cx,
+                                            )
                                         }
                                     })
                             }),
@@ -970,10 +1015,12 @@ impl Inspector {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Target {
+    /// A media tab, with the file selected in it.
     Tab(MediaTab),
-    View(View),
+    /// A view, with a slot in it selected.
+    Slot(View, Reveal),
 }
 
 impl Render for Inspector {

@@ -38,6 +38,8 @@ pub struct MediaView {
     loading: bool,
     playing: bool,
     ended: bool,
+    /// Start playing as soon as the media is ready (`play` was asked for while it loaded).
+    play_when_ready: bool,
     duration: Option<Duration>,
     position: Duration,
     volume: f32,
@@ -68,6 +70,7 @@ impl MediaView {
             loading: false,
             playing: false,
             ended: false,
+            play_when_ready: false,
             duration: None,
             position: Duration::ZERO,
             volume: 0.8,
@@ -98,6 +101,7 @@ impl MediaView {
         self.loading = false;
         self.playing = false;
         self.ended = false;
+        self.play_when_ready = false;
         self.position = Duration::ZERO;
         self.duration = None;
         self.error = None;
@@ -130,6 +134,26 @@ impl MediaView {
         self.playing = false;
         self.error = Some(error);
         cx.notify();
+    }
+
+    /// Whether it's playing now (not paused, ended, still loading or failed).
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    /// Plays or pauses, as the controls' play button does. Does nothing until the media has
+    /// loaded.
+    pub fn toggle_playing(&mut self, cx: &mut Context<Self>) {
+        self.toggle(cx);
+    }
+
+    /// Starts playing from where it is (or the start, if it ended), once the media has loaded.
+    pub fn play(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.play_when_ready = true;
+        } else if !self.playing {
+            self.toggle(cx);
+        }
     }
 
     fn toggle(&mut self, cx: &mut Context<Self>) {
@@ -215,6 +239,7 @@ impl MediaView {
             }
         }
         for event in events {
+            let was_loading = self.loading;
             match event {
                 Event::Ready { duration } => {
                     self.duration = duration;
@@ -251,6 +276,10 @@ impl MediaView {
                 }
                 Event::Error(error) => self.fail(error, cx),
                 Event::Warning(warning) => self.warning = Some(warning),
+            }
+            if was_loading && !self.loading && self.play_when_ready && self.error.is_none() {
+                self.play_when_ready = false;
+                self.toggle(cx);
             }
         }
         if disconnected && self.worker.is_some() && (self.loading || self.playing) {

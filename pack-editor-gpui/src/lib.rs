@@ -5,6 +5,7 @@ mod app;
 mod editor;
 mod imports;
 mod keep_awake;
+mod key_repeat;
 mod menu;
 mod shell;
 mod views;
