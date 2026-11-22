@@ -23,7 +23,6 @@ use crate::backend::modes;
 use crate::backend::pack::{load_mode_file, load_pack, LoadedPack, PackProblem, UploadedModeEntry};
 use crate::backend::schedule;
 use crate::backend::supervisor::{self, EngineStatus};
-use crate::backend::updates;
 use crate::runtime;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1030,7 +1029,9 @@ impl Store {
     /// A failed check (offline, say) is silent: there's nothing the user needs to do about it.
     fn check_for_update(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(url))) = runtime::run(updates::check()).await {
+            if let Ok(Ok(Some(url))) =
+                runtime::blocking(|| shared::updates::check(env!("CARGO_PKG_VERSION"))).await
+            {
                 let _ = this.update(cx, |this, cx| {
                     this.update_url = Some(url);
                     cx.notify();

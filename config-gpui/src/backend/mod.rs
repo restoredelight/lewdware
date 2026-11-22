@@ -8,5 +8,4 @@ pub mod pack;
 pub mod schedule;
 pub mod supervisor;
 pub mod themes;
-pub mod updates;
 pub mod wallpaper;

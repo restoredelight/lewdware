@@ -5394,7 +5394,6 @@ dependencies = [
  "smol",
  "tempfile",
  "tracing",
- "ureq",
  "uuid",
  "winresource",
 ]
