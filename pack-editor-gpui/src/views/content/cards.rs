@@ -127,12 +127,10 @@ impl ContentView {
         if kind == EntryKind::Prompt {
             let description = match entry.timeout_seconds {
                 None => format!(
-                    "Automatic: {} seconds based on this prompt's length.",
+                    "Automatic: {} seconds based on this prompt's length. Only applies where a wrong answer or timeout does something.",
                     automatic_prompt_timeout(&entry.text)
                 ),
-                Some(_) => {
-                    "Clear this value to use the automatic limit based on prompt length.".into()
-                }
+                Some(_) => "Clear this value to use the automatic limit based on prompt length. Only applies where a wrong answer or timeout does something.".into(),
             };
             let value = entry
                 .timeout_seconds

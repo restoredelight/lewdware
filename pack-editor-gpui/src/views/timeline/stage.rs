@@ -954,58 +954,11 @@ impl TimelineView {
     ) -> AnyElement {
         let id = stage.id.clone();
         let prompt = &stage.prompt;
-        let deadline_id = id.clone();
-        let mut settings = div().flex().flex_col().gap_3().child(toggle_row(
-            "Enforce prompt deadlines",
-            None,
-            Toggle::new(
-                SharedString::from(format!("{id}-prompt-deadlines")),
-                prompt.timeouts_enabled,
-            )
-            .on_change(listen_bool(cx, move |this, on: &bool, _, cx| {
-                let on = *on;
-                this.apply(cx, |session| {
-                    session.set_stage_prompt_timeouts_enabled(&deadline_id, on)
-                });
-            })),
-            true,
-        ));
-        if prompt.timeouts_enabled {
-            let multiplier_id = id.clone();
-            settings = settings.child(
-                self.number_field(
-                    "Deadline multiplier",
-                    None,
-                    Spec::new(
-                        format!("{id}-prompt-multiplier"),
-                        number_text(prompt.timeout_multiplier),
-                    ),
-                    Some("x"),
-                    move |this, value, cx| {
-                        if let Some(value) = value {
-                            let value = value.max(0.1);
-                            this.apply(cx, |session| {
-                                session.set_stage_prompt_timeout_multiplier(&multiplier_id, value)
-                            });
-                        }
-                    },
-                    window,
-                    cx,
-                )
-                .w(px(240.)),
-            );
-        }
+        let mut settings = div().flex().flex_col().gap_3();
         let burst = prompt.popup_burst;
         let burst_id = id.clone();
-        settings = settings.child(
-            div()
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(c(theme::BORDER))
-                .child(
-                    ui::section_title("On a wrong answer or an expired prompt").text_size(px(13.)),
-                ),
-        );
+        settings = settings
+            .child(ui::section_title("On a wrong answer or an expired prompt").text_size(px(13.)));
         settings = settings.child(toggle_row(
             "Spawn extra popups",
             None,
@@ -1054,7 +1007,66 @@ impl TimelineView {
             window,
             cx,
         );
-        settings.child(sound).into_any_element()
+        settings = settings.child(sound);
+        // A time limit only exists when something happens on expiry, so the deadline controls
+        // appear once a consequence is set. Their values are kept for when one is added back; the
+        // default mode ignores them while there is no consequence.
+        if prompt.popup_burst.is_some() || prompt.sound.is_some() {
+            let deadline_id = id.clone();
+            settings = settings.child(
+                div()
+                    .pt(px(10.))
+                    .border_t_1()
+                    .border_color(c(theme::BORDER))
+                    .child(ui::section_title("Time limit").text_size(px(13.))),
+            );
+            settings = settings.child(toggle_row(
+                "Enforce prompt deadlines",
+                None,
+                Toggle::new(
+                    SharedString::from(format!("{id}-prompt-deadlines")),
+                    prompt.timeouts_enabled,
+                )
+                .on_change(listen_bool(cx, move |this, on: &bool, _, cx| {
+                    let on = *on;
+                    this.apply(cx, |session| {
+                        session.set_stage_prompt_timeouts_enabled(&deadline_id, on)
+                    });
+                })),
+                true,
+            ));
+            if prompt.timeouts_enabled {
+                let multiplier_id = id.clone();
+                settings = settings.child(
+                    self.number_field(
+                        "Deadline multiplier",
+                        None,
+                        Spec::new(
+                            format!("{id}-prompt-multiplier"),
+                            number_text(prompt.timeout_multiplier),
+                        ),
+                        Some("x"),
+                        move |this, value, cx| {
+                            if let Some(value) = value {
+                                let value = value.max(0.1);
+                                this.apply(cx, |session| {
+                                    session
+                                        .set_stage_prompt_timeout_multiplier(&multiplier_id, value)
+                                });
+                            }
+                        },
+                        window,
+                        cx,
+                    )
+                    .w(px(240.)),
+                );
+            }
+        } else {
+            settings = settings.child(
+                ui::hint("With nothing set above, prompts have no time limit.").text_size(px(11.)),
+            );
+        }
+        settings.into_any_element()
     }
 
     fn movement_card(

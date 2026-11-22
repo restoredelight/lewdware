@@ -4,6 +4,15 @@ use shared::user_config::Volume;
 
 use super::{harness::*, mode_support::*, *};
 
+/// The prompt dialog's own events, leaving out the popups a consequence spawns.
+fn dialogs_and_closes(harness: &Harness) -> Vec<Recorded> {
+    harness
+        .recorded()
+        .into_iter()
+        .filter(|r| matches!(r, Recorded::SpawnDialog | Recorded::CloseWindow { .. }))
+        .collect()
+}
+
 #[test]
 fn prompt_dialog_spawns_with_pool_text_and_submit_label() {
     run_test(async {
@@ -23,10 +32,15 @@ fn prompt_dialog_spawns_with_pool_text_and_submit_label() {
         let mut config = isolated_process_config();
         config.insert("prompts_enabled".to_string(), OptionValue::Boolean(true));
         config.insert("prompt_frequency".to_string(), OptionValue::Number(1.0));
+        config.insert(
+            "prompt_wrong_answer".to_string(),
+            OptionValue::Enum("popup_burst".into()),
+        );
+        config.insert("images_enabled".to_string(), OptionValue::Boolean(true));
 
         let mut harness = Harness::with_pack(
             &sources,
-            pack_fixture(false),
+            pack_fixture_with_data(&[("popup.avif", &[])], None),
             content,
             config,
             all_capabilities(),
@@ -35,7 +49,7 @@ fn prompt_dialog_spawns_with_pool_text_and_submit_label() {
         harness.run_entrypoint("main.lua").unwrap();
         harness.advance(Duration::from_millis(1100)).await;
 
-        assert_eq!(harness.recorded(), vec![Recorded::SpawnDialog]);
+        assert_eq!(dialogs_and_closes(&harness), vec![Recorded::SpawnDialog]);
         assert_eq!(harness.eval_string("DIALOG_TEXT"), "Well?");
         assert_eq!(
             harness.eval_string("DIALOG_COUNTDOWN"),
@@ -57,18 +71,20 @@ fn timeline_prompt_timeout_closes_the_dialog() {
             }],
             ..Default::default()
         };
-        let timeline = timeline_with_baseline(
+        let mut timeline = timeline_with_baseline(
             FrequencyAnchors {
                 prompt: Some(10.0),
                 ..Default::default()
             },
             DesignValues::default(),
         );
+        timeline.stages[0].prompt.popup_burst = Some(1);
         let mut config = isolated_timeline_process_config();
         config.insert("prompts_enabled".into(), OptionValue::Boolean(true));
+        config.insert("images_enabled".into(), OptionValue::Boolean(true));
         let mut harness = Harness::with_pack_and_timeline(
             &real_timeline_mode_sources(),
-            pack_fixture(false),
+            pack_fixture_with_data(&[("popup.avif", &[])], None),
             content,
             timeline,
             config,
@@ -77,13 +93,13 @@ fn timeline_prompt_timeout_closes_the_dialog() {
         );
         harness.run_entrypoint("main.lua").unwrap();
         harness.advance(Duration::from_millis(10_100)).await;
-        assert_eq!(harness.recorded(), vec![Recorded::SpawnDialog]);
+        assert_eq!(dialogs_and_closes(&harness), vec![Recorded::SpawnDialog]);
         harness.advance(Duration::from_millis(200)).await;
         assert_eq!(
-            harness.recorded(),
+            dialogs_and_closes(&harness),
             vec![
                 Recorded::SpawnDialog,
-                Recorded::CloseWindow { id: ItemId(0) },
+                Recorded::CloseWindow { id: ItemId(0) }
             ]
         );
     });
@@ -108,13 +124,15 @@ fn timeline_scales_an_automatic_prompt_timeout() {
             },
             DesignValues::default(),
         );
+        timeline.stages[0].prompt.popup_burst = Some(1);
         // A short prompt's automatic 15-second floor becomes 1.5 seconds at 0.1×.
         timeline.stages[0].prompt.timeout_multiplier = 0.1;
         let mut config = isolated_timeline_process_config();
         config.insert("prompts_enabled".into(), OptionValue::Boolean(true));
+        config.insert("images_enabled".into(), OptionValue::Boolean(true));
         let mut harness = Harness::with_pack_and_timeline(
             &real_timeline_mode_sources(),
-            pack_fixture(false),
+            pack_fixture_with_data(&[("popup.avif", &[])], None),
             content,
             timeline,
             config,
@@ -123,14 +141,14 @@ fn timeline_scales_an_automatic_prompt_timeout() {
         );
         harness.run_entrypoint("main.lua").unwrap();
         harness.advance(Duration::from_millis(10_100)).await;
-        assert_eq!(harness.recorded(), vec![Recorded::SpawnDialog]);
+        assert_eq!(dialogs_and_closes(&harness), vec![Recorded::SpawnDialog]);
         harness.advance(Duration::from_millis(1_500)).await;
 
         assert_eq!(
-            harness.recorded(),
+            dialogs_and_closes(&harness),
             vec![
                 Recorded::SpawnDialog,
-                Recorded::CloseWindow { id: ItemId(0) },
+                Recorded::CloseWindow { id: ItemId(0) }
             ]
         );
     });
@@ -440,5 +458,133 @@ fn prompts_pause_while_dormant() {
         harness.advance(Duration::from_millis(1300)).await;
 
         assert_eq!(harness.recorded().len(), 3);
+    });
+}
+
+/// A time limit only exists when something happens on timeout: with the sandbox's wrong-answer
+/// action at "none", a prompt has no countdown and never expires, even with deadlines enabled.
+#[test]
+fn sandbox_prompt_has_no_deadline_without_a_timeout_action() {
+    run_test(async {
+        let content = Content {
+            prompts: vec![shared::behaviour::Prompt {
+                id: 0,
+                text: "Well?".into(),
+                tags: vec![],
+                timeout_seconds: Some(0.2),
+            }],
+            ..Default::default()
+        };
+        let owned = wrapped_default_mode_sources(DIALOG_ELEMENT_CAPTURE_WRAP);
+        let sources = as_str_sources(&owned);
+        let mut config = isolated_process_config();
+        config.insert("prompts_enabled".into(), OptionValue::Boolean(true));
+        config.insert("prompt_frequency".into(), OptionValue::Number(1.0));
+        config.insert("prompt_timeouts_enabled".into(), OptionValue::Boolean(true));
+        config.insert(
+            "prompt_wrong_answer".into(),
+            OptionValue::Enum("none".into()),
+        );
+        let mut harness = Harness::with_pack(
+            &sources,
+            pack_fixture(false),
+            content,
+            config,
+            all_capabilities(),
+            Volume::default(),
+        );
+        harness.run_entrypoint("main.lua").unwrap();
+        harness.advance(Duration::from_millis(1_100)).await;
+        harness.advance(Duration::from_millis(500)).await;
+        assert_eq!(harness.recorded(), vec![Recorded::SpawnDialog]);
+        assert_eq!(
+            harness.eval_number("DIALOG_COUNTDOWN == nil and 1 or 0"),
+            1.0
+        );
+    });
+}
+
+#[test]
+fn sandbox_prompt_expires_when_the_action_is_popup_burst() {
+    run_test(async {
+        let content = Content {
+            prompts: vec![shared::behaviour::Prompt {
+                id: 0,
+                text: "Well?".into(),
+                tags: vec![],
+                timeout_seconds: Some(0.2),
+            }],
+            ..Default::default()
+        };
+        let mut config = isolated_process_config();
+        config.insert("prompts_enabled".into(), OptionValue::Boolean(true));
+        config.insert("prompt_frequency".into(), OptionValue::Number(1.0));
+        config.insert("images_enabled".into(), OptionValue::Boolean(true));
+        config.insert("prompt_timeouts_enabled".into(), OptionValue::Boolean(true));
+        config.insert(
+            "prompt_wrong_answer".into(),
+            OptionValue::Enum("popup_burst".into()),
+        );
+        config.insert("prompt_wrong_answer_value".into(), OptionValue::Integer(2));
+        let mut harness = Harness::with_pack(
+            &real_default_mode_sources(),
+            pack_fixture_with_data(&[("popup.avif", &[])], None),
+            content,
+            config,
+            all_capabilities(),
+            Volume::default(),
+        );
+        harness.run_entrypoint("main.lua").unwrap();
+        harness.advance(Duration::from_millis(1_100)).await;
+        assert_eq!(dialogs_and_closes(&harness), vec![Recorded::SpawnDialog]);
+        harness.advance(Duration::from_millis(300)).await;
+        let seen = dialogs_and_closes(&harness);
+        assert_eq!(seen.len(), 2);
+        assert!(matches!(seen[1], Recorded::CloseWindow { .. }));
+        let bursts = harness
+            .recorded()
+            .iter()
+            .filter(|r| matches!(r, Recorded::SpawnImage { .. }))
+            .count();
+        assert!(bursts >= 2);
+    });
+}
+
+/// A stage with deadlines enabled but no wrong-answer/timeout effect has no time limit.
+#[test]
+fn timeline_prompt_has_no_deadline_without_a_stage_effect() {
+    run_test(async {
+        let content = Content {
+            prompts: vec![shared::behaviour::Prompt {
+                id: 0,
+                text: "Well?".into(),
+                tags: vec![],
+                timeout_seconds: Some(0.2),
+            }],
+            ..Default::default()
+        };
+        let timeline = timeline_with_baseline(
+            FrequencyAnchors {
+                prompt: Some(10.0),
+                ..Default::default()
+            },
+            DesignValues::default(),
+        );
+        assert!(timeline.stages[0].prompt.timeouts_enabled);
+        let mut config = isolated_timeline_process_config();
+        config.insert("prompts_enabled".into(), OptionValue::Boolean(true));
+        let mut harness = Harness::with_pack_and_timeline(
+            &real_timeline_mode_sources(),
+            pack_fixture(false),
+            content,
+            timeline,
+            config,
+            all_capabilities(),
+            Volume::default(),
+        );
+        harness.run_entrypoint("main.lua").unwrap();
+        harness.advance(Duration::from_millis(10_100)).await;
+        harness.advance(Duration::from_millis(1_000)).await;
+        assert_eq!(harness.recorded(), vec![Recorded::SpawnDialog]);
     });
 }

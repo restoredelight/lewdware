@@ -52,7 +52,10 @@ function M.fire(active_tags, overrides)
 	if not timeout_seconds or timeout_seconds <= 0 then
 		timeout_seconds = automatic_timeout(prompt.text)
 	end
-	if overrides.timeouts_enabled == false then timeout_seconds = nil end
+	-- A time limit only exists when something happens on expiry. `on_wrong` is the one action for
+	-- both a wrong answer and a timeout, so callers pass it only when there is such an action;
+	-- without it there is no deadline and no countdown, whatever the settings say.
+	if overrides.timeouts_enabled == false or not overrides.on_wrong then timeout_seconds = nil end
 	if timeout_seconds then
 		timeout_seconds = timeout_seconds * math.max(0.1, overrides.timeout_multiplier or 1)
 	end

@@ -103,10 +103,15 @@ local function prompt_wrong()
 end
 
 schedule_event("prompt", config.prompts_enabled, function()
+	-- A stage with no wrong-answer/timeout effect has no time limit, whatever its deadline
+	-- settings say (they are kept so re-adding an effect restores them).
+	local effect = timeline.prompt()
+	local has_effect = (effect.popup_burst and effect.popup_burst > 0 and #popup_types > 0)
+		or (effect.sound and config.popup_audio_enabled)
 	return require("lib.prompts").fire(timeline.tags, {
-		timeouts_enabled=timeline.prompt().timeouts_enabled ~= false,
-		timeout_multiplier=timeline.prompt().timeout_multiplier or 1,
-		on_wrong=prompt_wrong,
+		timeouts_enabled=effect.timeouts_enabled ~= false,
+		timeout_multiplier=effect.timeout_multiplier or 1,
+		on_wrong=has_effect and prompt_wrong or nil,
 	})
 end)
 

@@ -225,8 +225,11 @@ end
 
 require("lib.notifications").start(is_dormant, config.notifications_enabled, config.notification_frequency)
 require("lib.web").start(is_dormant, config.web_opening_enabled, config.web_frequency)
-local function prompt_wrong()
-	if config.prompt_wrong_answer == "popup_burst" and #popup_types > 0 then
+-- No action means no time limit: `prompt_timeouts_enabled` may hold its default while hidden in
+-- the config UI, so the action itself decides.
+local prompt_wrong = nil
+if config.prompt_wrong_answer == "popup_burst" and #popup_types > 0 then
+	prompt_wrong = function()
 		for _ = 1, config.prompt_wrong_answer_value do open_popup() end
 	end
 end
