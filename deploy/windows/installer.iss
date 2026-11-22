@@ -2,8 +2,8 @@
 ; Inno Setup Script for Lewdware: the config app, the pack editor, the supervisor, the engine and
 ; the lw CLI.
 ;
-; Every app but lw is in lewdware_core.dll; each .exe below but lw.exe is a small launcher that
-; loads it (core\, launcher\). The launchers are built as launcher-<app>.exe and installed under
+; Every app, lw included, is in lewdware_core.dll; each .exe below is a small launcher that loads
+; it (core\, launcher\). The launchers are built as launcher-<app>.exe and installed under
 ; their apps' names.
 
 [Setup]
@@ -59,7 +59,7 @@ Source: "..\..\lewdware\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignor
 Source: "..\..\pack-editor-gpui\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; DestName: "THIRD_PARTY_LICENSES-pack-editor.md"; Flags: ignoreversion
 Source: "..\..\pack-editor-gpui\COPYING.LGPLv2.1"; DestDir: "{app}"; DestName: "COPYING.LGPLv2.1.txt"; Flags: ignoreversion
 Source: "..\..\assets\fonts\licenses\*"; DestDir: "{app}\fonts"; Flags: ignoreversion
-; The shared core: every app but lw
+; The shared core: every app
 Source: "..\..\target\release\lewdware_core.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; The config app (user-facing entry point)
 Source: "..\..\target\release\launcher-config.exe"; DestDir: "{app}"; DestName: "lewdware.exe"; Flags: ignoreversion
@@ -72,7 +72,7 @@ Source: "..\..\target\release\launcher-engine.exe"; DestDir: "{app}"; DestName: 
 ; Supervisor (internal, owns session lifecycle and scheduling)
 Source: "..\..\target\release\launcher-supervisor.exe"; DestDir: "{app}"; DestName: "lewdware-supervisor.exe"; Flags: ignoreversion
 ; CLI
-Source: "..\..\target\release\lw.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\target\release\launcher-lw.exe"; DestDir: "{app}"; DestName: "lw.exe"; Flags: ignoreversion
 ; Visual C++ Redistributable (extracted to temp and deleted after install)
 Source: "..\..\build\win-stage\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 

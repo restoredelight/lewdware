@@ -2,8 +2,8 @@
 # Builds and packages Lewdware for Windows: one Inno Setup installer (installer.iss) with the
 # config app, the pack editor, the supervisor, the engine and the lw CLI.
 #
-# Every app but lw is in one DLL, lewdware_core.dll, which each app's small launcher exe loads
-# (core\, launcher\). Each launcher carries its own icon, and the two apps set their own
+# Every app, lw included, is in one DLL, lewdware_core.dll, which each app's small launcher exe
+# loads (core\, launcher\). Each launcher carries its own icon, and the two apps set their own
 # AppUserModelIDs, so they are separate apps to the taskbar and the Start menu.
 
 $ErrorActionPreference = "Stop"
@@ -64,6 +64,8 @@ function Check-LastExitCode {
 
 # 1. Compile all applications
 Write-Host "Compiling applications..."
+# A development lw, only to build the default modes: the config app, in the core, embeds them, so
+# they come first. The lw that ships is the core's (launcher-lw.exe, installer.iss).
 cargo build -p lw --release
 Check-LastExitCode
 

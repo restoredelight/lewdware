@@ -29,6 +29,8 @@ pub struct App {
     pub role: &'static str,
     /// Shown when the core can't be found or loaded.
     pub name: &'static str,
+    /// A command-line tool: why it can't start goes to the terminal only, not a dialog.
+    pub console: bool,
     /// Windows: the AppUserModelID, which the taskbar groups and pins windows by. The installer's
     /// Start menu shortcut carries the same one (`deploy/windows/installer.iss`), so a pinned
     /// shortcut and the running app share a taskbar button. `None` leaves Windows to derive one
@@ -127,10 +129,12 @@ fn find_core(exe: &Path) -> Option<PathBuf> {
 /// Tells the user why the app can't start, then exits.
 fn fail(app: &App, message: &str) -> ! {
     eprintln!("{message}");
-    #[cfg(windows)]
-    windows::message_box(app.name, message);
-    #[cfg(target_os = "macos")]
-    macos::alert(app.name, message);
+    if !app.console {
+        #[cfg(windows)]
+        windows::message_box(app.name, message);
+        #[cfg(target_os = "macos")]
+        macos::alert(app.name, message);
+    }
     #[cfg(not(any(windows, target_os = "macos")))]
     let _ = app;
     std::process::exit(1);

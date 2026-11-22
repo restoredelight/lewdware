@@ -5420,6 +5420,7 @@ dependencies = [
  "lewdware-config",
  "lewdware-pack-editor",
  "lewdware-supervisor",
+ "lw",
 ]
 
 [[package]]

@@ -3,7 +3,7 @@ use std::process::Command;
 
 use crate::utils::sanitize_child_env;
 
-/// The file name of the shared core library every app but `lw` is built into in releases
+/// The file name of the shared core library every app (`lw` included) is built into in releases
 /// (`core/`).
 #[cfg(windows)]
 const CORE: &str = "lewdware_core.dll";

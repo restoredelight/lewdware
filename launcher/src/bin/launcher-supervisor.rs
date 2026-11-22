@@ -8,6 +8,7 @@ fn main() {
     lewdware_launcher::launch(lewdware_launcher::App {
         role: "supervisor",
         name: "Lewdware",
+        console: false,
         app_user_model_id: None,
     })
 }

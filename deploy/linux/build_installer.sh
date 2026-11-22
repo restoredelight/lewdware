@@ -3,12 +3,12 @@
 # Builds and packages Lewdware for Linux as a .deb, an .rpm and a portable tarball: the config app,
 # the pack editor, the supervisor, the engine and the lw CLI.
 #
-# Every app but lw is in one shared library, liblewdware_core.so, which each app's small launcher
-# loads (core/, launcher/). The layout, the same under /usr and in the unpacked tarball:
+# Every app, lw included, is in one shared library, liblewdware_core.so, which each app's small
+# launcher loads (core/, launcher/). The layout, the same under /usr and in the unpacked tarball:
 #
 #   bin/lewdware                         the config app's launcher
 #   bin/lewdware-pack-editor             the pack editor's launcher
-#   bin/lw                               the CLI, its own program
+#   bin/lw                               the CLI's launcher
 #   lib/lewdware/liblewdware_core.so     everything else, FFmpeg statically linked in
 #   lib/lewdware/lewdware-engine         the engine's launcher, started by the supervisor
 #   lib/lewdware/lewdware-supervisor     the supervisor's launcher
@@ -64,6 +64,8 @@ export PKG_CONFIG_PATH="$PWD/build/ffmpeg-static/lib/pkgconfig${PKG_CONFIG_PATH:
 
 # 1. Compile all applications
 echo "🔨 Compiling applications..."
+# A development lw, only to build the default modes: the config app, in the core, embeds them, so
+# they come first. The lw that ships is the core's (launcher-lw, below).
 cargo build -p lw --release
 
 echo "🔨 Building default modes..."
@@ -81,7 +83,7 @@ cargo build -p lewdware-core -p lewdware-launcher --release --features lewdware-
 echo "Staging binaries..."
 cp "target/release/launcher-config" "$STAGE_DIR/usr/bin/lewdware"
 cp "target/release/launcher-pack-editor" "$STAGE_DIR/usr/bin/lewdware-pack-editor"
-cp "target/release/lw" "$STAGE_DIR/usr/bin/lw"
+cp "target/release/launcher-lw" "$STAGE_DIR/usr/bin/lw"
 cp "target/release/liblewdware_core.so" "$LIB_DIR/liblewdware_core.so"
 cp "target/release/launcher-engine" "$LIB_DIR/lewdware-engine"
 cp "target/release/launcher-supervisor" "$LIB_DIR/lewdware-supervisor"
@@ -138,8 +140,7 @@ bundle_lib() {
 }
 
 bundle_lib "target/release/liblewdware_core.so"
-bundle_lib "target/release/lw"
-for launcher in config pack-editor engine supervisor; do
+for launcher in config pack-editor engine supervisor lw; do
   bundle_lib "target/release/launcher-$launcher"
 done
 

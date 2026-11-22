@@ -16,7 +16,7 @@ fn main() {
 #[cfg(windows)]
 mod windows {
     /// Executable, the name it is installed under, and what Explorer calls it.
-    const LAUNCHERS: [(&str, &str, &str); 4] = [
+    const LAUNCHERS: [(&str, &str, &str); 5] = [
         ("launcher-config", "lewdware.exe", "Lewdware"),
         (
             "launcher-pack-editor",
@@ -29,6 +29,7 @@ mod windows {
             "lewdware-supervisor.exe",
             "Lewdware supervisor",
         ),
+        ("launcher-lw", "lw.exe", "Lewdware command-line tool"),
     ];
 
     pub fn embed_resources() {

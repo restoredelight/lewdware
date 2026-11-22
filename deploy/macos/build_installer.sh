@@ -4,8 +4,8 @@
 #
 #   Lewdware.app/Contents/
 #     MacOS/lewdware                     the config app's launcher (the bundle's executable)
-#     MacOS/lw                           the CLI, its own program
-#     Frameworks/liblewdware_core.dylib  every app but lw, FFmpeg statically linked in
+#     MacOS/lw                           the CLI's launcher
+#     Frameworks/liblewdware_core.dylib  every app, lw included, FFmpeg statically linked in
 #     Helpers/Lewdware Supervisor.app    the supervisor's launcher, as a background app
 #     Helpers/Lewdware Engine.app        the engine's launcher, as a background app
 #
@@ -52,6 +52,8 @@ export PKG_CONFIG_PATH="$PWD/build/ffmpeg-static/lib/pkgconfig${PKG_CONFIG_PATH:
 
 # 1. Compile all applications
 echo "Compiling applications..."
+# A development lw, only to build the default modes: the config app, in the core, embeds them, so
+# they come first. The lw that ships is the core's (launcher-lw, below).
 cargo build -p lw --release
 
 echo "Building default modes..."
@@ -72,7 +74,7 @@ make_app_bundle "$APP_DIR" "target/release/launcher-config" \
   lewdware "$APP_NAME" "$BUNDLE_ID" "$VERSION"
 
 MAC_BIN_DIR="$APP_DIR/Contents/MacOS"
-cp "target/release/lw" "$MAC_BIN_DIR/lw"
+cp "target/release/launcher-lw" "$MAC_BIN_DIR/lw"
 
 # The supervisor's and the engine's helper apps. Their launchers find the core in Lewdware.app's
 # Frameworks (launcher/src/lib.rs), and the apps find them here (shared/src/binaries.rs).

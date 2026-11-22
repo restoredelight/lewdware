@@ -14,6 +14,7 @@ publish = false
 #   launcher-pack-editor  ->  lewdware-pack-editor
 #   launcher-engine       ->  lewdware-engine
 #   launcher-supervisor   ->  lewdware-supervisor
+#   launcher-lw           ->  lw
 #
 # Each is its own executable, not one copy under four names: on Windows each carries its own icon
 # and version resource (build.rs), and on macOS each app's bundle needs a main executable of its

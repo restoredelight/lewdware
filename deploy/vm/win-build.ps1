@@ -3,7 +3,8 @@
 #   vmctl ssh -- 'powershell -ExecutionPolicy Bypass -File C:\lw\lewdware\deploy\vm\win-build.ps1'                      # engine, supervisor, config
 #   vmctl ssh -- 'powershell -ExecutionPolicy Bypass -File C:\lw\lewdware\deploy\vm\win-build.ps1 -Targets engine,pack-editor'
 #
-# Targets: engine, supervisor, config, pack-editor, lw.
+# Targets: engine, supervisor, config, pack-editor, lw, and core (the shared core library and
+# the launchers, as releases ship them: launcher-<app>.exe beside lewdware_core.dll).
 # Everything lands in target\debug (or target\release with -Release), next to
 # each other, which is where shared::binaries looks for sibling binaries.
 # Toolchain (installed once): MSVC Build Tools + clang component, rustup,
@@ -57,6 +58,7 @@ foreach ($t in $Targets) {
         "lw"          { Run cargo (@("build", "-p", "lw") + $profileArgs) }
         "config"      { Run cargo (@("build", "-p", "lewdware-config") + $profileArgs) }
         "pack-editor" { Run cargo (@("build", "-p", "lewdware-pack-editor") + $profileArgs) }
+        "core"        { Run cargo (@("build", "-p", "lewdware-core", "-p", "lewdware-launcher") + $profileArgs) }
         default       { throw "unknown target '$t'" }
     }
 }

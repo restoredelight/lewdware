@@ -6,6 +6,7 @@ fn main() {
     lewdware_launcher::launch(lewdware_launcher::App {
         role: "config",
         name: "Lewdware",
+        console: false,
         app_user_model_id: Some("com.lewdware.config"),
     })
 }

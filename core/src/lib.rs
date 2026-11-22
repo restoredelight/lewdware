@@ -1,4 +1,4 @@
-//! Every app but `lw`, in one shared library. Each app's launcher (`launcher/`) loads it and calls
+//! Every app, `lw` included, in one shared library. Each app's launcher (`launcher/`) loads it and calls
 //! [`lewdware_main`] with the role it was built for, so the code, and the FFmpeg statically linked
 //! into it, is on disk once rather than once per executable.
 //!
@@ -9,7 +9,7 @@
 
 use std::ffi::{CStr, c_char, c_int};
 
-/// Runs `role` (`config`, `pack-editor`, `engine` or `supervisor`) with this process's command
+/// Runs `role` (`config`, `pack-editor`, `engine`, `supervisor` or `lw`) with this process's command
 /// line, and returns the process's exit code.
 ///
 /// # Safety
@@ -38,6 +38,7 @@ fn run(role: &str) -> c_int {
         }
         "engine" => report(lewdware::run().map(c_int::from)),
         "supervisor" => report(lewdware_supervisor::run().map(|()| 0)),
+        "lw" => report(lw::run().map(|()| 0)),
         _ => {
             eprintln!("lewdware_core: unknown role {role:?}");
             2

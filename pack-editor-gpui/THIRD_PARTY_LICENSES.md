@@ -10,7 +10,7 @@ libraries (`libavcodec`, `libavformat`, `libavfilter`, etc.), linked into
 the editor itself through the `ffmpeg-next` crate (see
 `../shared/src/encode/` and `../media-gpui/`). It runs no FFmpeg programs.
 In releases the editor is built into the shared library every Lewdware app
-but `lw` is in (`../core/`), with the FFmpeg linked into it.
+is in (`../core/`), with the FFmpeg linked into it.
 
 Release builds link FFmpeg statically, built from pristine upstream source
 *without* `--enable-gpl`, `--enable-version3` or `--enable-nonfree`, so the
