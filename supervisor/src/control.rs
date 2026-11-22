@@ -215,6 +215,9 @@ pub struct Control {
     status_subscribers: usize,
     /// Restart as soon as no session is running, to apply Input Monitoring.
     restart_when_idle: bool,
+    /// A stop signal arrived and its record is written; the process exits as soon as the session
+    /// it had to end is gone. Nothing new starts meanwhile.
+    exiting: bool,
     /// Replaces the crash-restart backoff delay, so tests can wait it out in real time.
     #[cfg(test)]
     backoff_override: Option<Duration>,
@@ -243,6 +246,7 @@ impl Control {
             shortcut_status: Default::default(),
             status_subscribers: 0,
             restart_when_idle: false,
+            exiting: false,
             #[cfg(test)]
             backoff_override: None,
         }
@@ -377,7 +381,7 @@ impl Control {
                     self.tick_schedule().await;
                 }
             }
-            ControlMessage::Stopping { stop } => self.stop_now(stop),
+            ControlMessage::Stopping { stop } => self.on_stopping(stop).await,
             ControlMessage::StatusSubscribed => self.status_subscribers += 1,
             ControlMessage::StatusUnsubscribed => {
                 self.status_subscribers = self.status_subscribers.saturating_sub(1);
@@ -577,6 +581,11 @@ impl Control {
             rule_id,
             overrides,
         } = spec;
+        if self.exiting {
+            return Response::Error {
+                message: "the supervisor is shutting down".into(),
+            };
+        }
         let seq = self.next_seq;
         self.next_seq += 1;
 
@@ -669,6 +678,11 @@ impl Control {
         let mut episode = self.episode.take().unwrap();
 
         wallpaper::restore(&episode.wallpaper_snapshot);
+
+        // The session a stop signal was waiting on (`on_stopping`), whose record is written.
+        if self.exiting {
+            std::process::exit(0);
+        }
 
         let classification = if episode.intent == Intent::StoppingImmediately {
             ExitClassification::Killed
@@ -844,14 +858,44 @@ impl Control {
         }
     }
 
-    /// Writes down how this run ended and leaves.
-    ///
-    /// Deliberately makes no attempt to end a running session first: at a logout or a shutdown the
-    /// engine is being taken down by the same event we are, and at any other stop the session was
-    /// never ours to end.
+    /// Writes down how this run ended and leaves. Only for stops with no session to end; a stop
+    /// signal goes through `on_stopping`, which ends the session first.
     fn stop_now(&mut self, stop: LastStop) -> ! {
         self.schedule.note_stopping(Local::now(), stop);
         std::process::exit(0);
+    }
+
+    /// A stop signal (`shutdown.rs`). The record goes first, since `shutdown.rs` exits the process
+    /// on its own after a few seconds; then any running session is killed, so the exit goes
+    /// through `on_session_exited` and its wallpaper restore. Left running, the engine would
+    /// outlive the only process that can stop it, and the pack's wallpaper would stay up until
+    /// the next supervisor started. At a logout the engine may already be on its way down; the
+    /// restore is still worth doing, since the desktop keeps its wallpaper setting for the next
+    /// login, and a restore that fails keeps the snapshot file for the next start to retry.
+    async fn on_stopping(&mut self, stop: LastStop) {
+        if self.exiting {
+            return;
+        }
+        self.exiting = true;
+        self.pending_start = None;
+        self.schedule.note_stopping(Local::now(), stop);
+
+        let Some(episode) = self.episode.as_mut() else {
+            std::process::exit(0);
+        };
+        match episode.phase {
+            // Between crash restarts: no process to end, only the wallpaper to put back.
+            Phase::RestartPending { .. } => {
+                wallpaper::restore(&episode.wallpaper_snapshot);
+                std::process::exit(0);
+            }
+            Phase::GaveUp => std::process::exit(0),
+            _ => {
+                episode.intent = Intent::StoppingImmediately;
+                episode.pending_restart = None;
+                let _ = episode.to_session.send(SessionCommand::Kill).await;
+            }
+        }
     }
 
     fn arm_idle_timer(&self, seq: Option<u64>) {
@@ -1117,9 +1161,9 @@ impl Control {
 
 /// Launches the config app, or focuses the one already open.
 ///
-/// Spawning unconditionally is correct rather than lazy: the config app registers
-/// `tauri-plugin-single-instance`, so a second launch hands its arguments to the instance already
-/// running -- which raises and focuses its window -- and then exits. The supervisor needs no
+/// Spawning unconditionally is correct rather than lazy: the config app is single-instance
+/// (`config-gpui/src/single_instance.rs`), so a second launch asks the instance already running to
+/// raise and focus its window, and then exits. The supervisor needs no
 /// bookkeeping of its own, and this focuses a window the *user* opened, not just one the tray did.
 fn open_config() {
     // macOS: open Lewdware.app as the system does, which raises it if it's running. Spawned as
@@ -1132,20 +1176,29 @@ fn open_config() {
         .and_then(std::path::Path::parent)
         .filter(|app| app.extension().is_some_and(|ext| ext == "app"))
     {
-        if let Err(err) = std::process::Command::new("/usr/bin/open").arg(app).spawn() {
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        cmd.arg(app);
+        if let Err(err) = spawn_detached(cmd) {
             tracing::warn!("could not open {}: {err}", app.display());
         }
         return;
     }
 
     match shared::binaries::find_config_binary() {
-        Some(mut cmd) => {
-            if let Err(err) = cmd.spawn() {
+        Some(cmd) => {
+            if let Err(err) = spawn_detached(cmd) {
                 tracing::warn!("could not launch the config app: {err}");
             }
         }
         None => tracing::warn!("could not find the config app binary"),
     }
+}
+
+/// Starts a child nobody waits on. Through `async_process` rather than `std`: a dropped
+/// `async_process::Child` is reaped in the background, where a dropped `std` one stays a zombie
+/// until the supervisor exits -- one per click, since a second config launch exits at once.
+fn spawn_detached(cmd: std::process::Command) -> std::io::Result<()> {
+    async_process::Command::from(cmd).spawn().map(drop)
 }
 
 /// Explicit schedule pauses. "Rest of day" is resolved to minutes here rather than carried as a
@@ -1196,8 +1249,10 @@ async fn run_grace_flow(
     lead: Duration,
 ) {
     let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-    // The blocking task is left to finish on its own; its result is not awaited.
-    blocking::unblock(move || show_grace_notification(cancel_tx)).detach();
+    let (shown_tx, shown_rx) = oneshot::channel::<u32>();
+    // The blocking task is left to finish on its own; its result is not awaited. It ends when the
+    // notification resolves, which `close_grace_notification` forces once the lead is up.
+    blocking::unblock(move || show_grace_notification(cancel_tx, shown_tx, lead)).detach();
 
     enum Wake {
         Elapsed,
@@ -1223,6 +1278,10 @@ async fn run_grace_flow(
         .await;
         match wake {
             Wake::Elapsed => {
+                // Taken down before the session starts: some desktops (KDE) keep a notification
+                // with actions up until it is answered, and a Cancel clicked after this point has
+                // nothing left to cancel.
+                close_grace_notification(shown_rx).await;
                 let _ = control_tx
                     .send(ControlMessage::GraceElapsed { generation })
                     .await;
@@ -1246,14 +1305,31 @@ async fn run_grace_flow(
 /// Blocking: shown from a `blocking::unblock` task. Sends on `cancel_tx` only if the user explicitly
 /// clicks Cancel; any other resolution (dismissed, closed, OS-timed-out) leaves it unsent, which
 /// the caller in `run_grace_flow` treats as "no answer," not as an elapse.
-fn show_grace_notification(cancel_tx: oneshot::Sender<()>) {
-    let shown = notify_rust::Notification::new()
+///
+/// The notification's id goes out on `shown_tx` so the caller can close it. The timeout and the
+/// transient hint are requests the desktop is free to ignore, so they are not the guarantee.
+fn show_grace_notification(
+    cancel_tx: oneshot::Sender<()>,
+    shown_tx: oneshot::Sender<u32>,
+    lead: Duration,
+) {
+    let mut notification = notify_rust::Notification::new();
+    notification
         .summary("Lewdware starting soon")
         .body("A scheduled session is about to start.")
         .action("cancel", "Cancel")
-        .show();
+        .timeout(notify_rust::Timeout::from(lead));
+    #[cfg(target_os = "linux")]
+    notification.hint(notify_rust::Hint::Transient(true));
 
-    let Ok(handle) = shown else { return };
+    let Ok(handle) = notification.show() else {
+        return;
+    };
+
+    #[cfg(target_os = "linux")]
+    let _ = shown_tx.send(handle.id());
+    #[cfg(not(target_os = "linux"))]
+    drop(shown_tx);
 
     handle.wait_for_action(|action| {
         if action == "cancel" {
@@ -1261,6 +1337,37 @@ fn show_grace_notification(cancel_tx: oneshot::Sender<()>) {
         }
     });
 }
+
+/// Closes the grace notification, if it was shown. Closing it also resolves the blocking
+/// `wait_for_action`, which otherwise holds a thread and a bus connection until the user dismisses
+/// it.
+#[cfg(target_os = "linux")]
+async fn close_grace_notification(mut shown_rx: oneshot::Receiver<u32>) {
+    // Not shown (yet, or ever): nothing to close. `show` returns within the lead in practice.
+    let Ok(Some(id)) = shown_rx.try_recv() else {
+        return;
+    };
+    let result = async {
+        let connection = zbus::Connection::session().await?;
+        connection
+            .call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "CloseNotification",
+                &(id,),
+            )
+            .await?;
+        zbus::Result::Ok(())
+    }
+    .await;
+    if let Err(err) = result {
+        tracing::warn!("could not close the grace notification: {err}");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn close_grace_notification(_shown_rx: oneshot::Receiver<u32>) {}
 
 fn exit_code(status: std::process::ExitStatus) -> Option<i32> {
     status.code()
@@ -1345,6 +1452,7 @@ mod tests {
             shortcut_status: Default::default(),
             status_subscribers: 0,
             restart_when_idle: false,
+            exiting: false,
             backoff_override: None,
         }
     }

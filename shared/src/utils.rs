@@ -150,3 +150,16 @@ pub fn silence_command(cmd: &mut Command) {
 
 #[cfg(not(windows))]
 pub fn silence_command(_: &mut Command) {}
+
+/// Whether this process can reach a desktop: on Linux, whether `DISPLAY` or `WAYLAND_DISPLAY`
+/// names one. An ssh login has neither, and nothing graphical started from it can work -- the
+/// engine's windows, the tray, the stop shortcut, notifications. Elsewhere the desktop is not
+/// something the environment carries, so this is always true.
+pub fn has_display() -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|var| std::env::var_os(var).is_some_and(|value| !value.is_empty()))
+}

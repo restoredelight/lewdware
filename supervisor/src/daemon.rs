@@ -10,6 +10,18 @@ use crate::control::{Control, ControlMessage};
 pub fn run() -> Result<()> {
     let _log_guard = shared::logging::init("lewdware-supervisor")?;
 
+    // Checked before taking the lock. The lock and the control socket are per user, not per
+    // login, so a supervisor started over ssh would be found and reused by the desktop session --
+    // and every engine it spawned would inherit its display-less environment.
+    if !shared::utils::has_display() {
+        tracing::warn!(
+            "not starting: no graphical session (neither DISPLAY nor WAYLAND_DISPLAY is set)"
+        );
+        anyhow::bail!(
+            "no graphical session to run in (neither DISPLAY nor WAYLAND_DISPLAY is set)"
+        );
+    }
+
     let lock_path = dirs::runtime_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("lewdware-supervisor.lock");

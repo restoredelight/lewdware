@@ -350,7 +350,7 @@ fn running_swaybg_argv() -> Result<Vec<Vec<String>>> {
     Ok(instances)
 }
 
-/// Starts a detached swaybg, which paints until it is killed.
+/// Starts a detached swaybg, which paints until it is killed (by the next wallpaper change).
 fn spawn_swaybg(argv: &[String]) -> Result<()> {
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..])
@@ -358,9 +358,12 @@ fn spawn_swaybg(argv: &[String]) -> Result<()> {
         .stderr(std::process::Stdio::null());
     sanitize_child_env(&mut cmd);
 
-    cmd.spawn()
-        .with_context(|| format!("could not start {}", argv[0]))
-        .map(|_| ())
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("could not start {}", argv[0]))?;
+    // Someone has to wait on it, or it stays a zombie in our process table once it is replaced.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 fn fehbg_path() -> Option<PathBuf> {

@@ -51,13 +51,15 @@ fn run(token: String, stop_tx: Sender<()>, report_rx: async_channel::Receiver<En
             };
 
         // Dropping the task cancels it, so the watcher lives exactly as long as this loop.
-        let _watcher = smol::spawn(watch_for_stop(recv, stop_tx));
+        let _watcher = smol::spawn(watch_for_stop(recv, stop_tx.clone()));
 
         while let Ok(report) = report_rx.recv().await {
             let Ok(line) = serde_json::to_string(&report) else {
                 continue;
             };
             if shared::ipc::write_line(&mut send, &line).await.is_err() {
+                // The supervisor is gone, and the watcher is about to be dropped with this loop.
+                let _ = stop_tx.send(());
                 return;
             }
         }
@@ -71,7 +73,14 @@ async fn watch_for_stop(recv: shared::ipc::RecvHalf, stop_tx: Sender<()>) {
     loop {
         line.clear();
         match reader.read_line(&mut line).await {
-            Ok(0) | Err(_) => return,
+            // The supervisor went away. Without it nothing can stop this session -- not the stop
+            // shortcut, not the tray -- so it ends here, the clean way, which puts the wallpaper
+            // back on its way out.
+            Ok(0) | Err(_) => {
+                tracing::warn!("lost the connection to the supervisor; stopping");
+                let _ = stop_tx.send(());
+                return;
+            }
             Ok(_) => {}
         }
 

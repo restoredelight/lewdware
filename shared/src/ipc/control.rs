@@ -328,6 +328,13 @@ pub async fn ensure_supervisor_running() -> Result<()> {
         return Ok(());
     }
 
+    // A supervisor started from here would refuse to run (see `daemon.rs`); say why up front
+    // rather than after the reachability wait below runs out.
+    anyhow::ensure!(
+        crate::utils::has_display(),
+        "no graphical session to run Lewdware in (neither DISPLAY nor WAYLAND_DISPLAY is set)"
+    );
+
     spawn_supervisor()?;
 
     // Up to 10s: through LaunchServices (macOS) a start takes a few seconds on a slow machine.
