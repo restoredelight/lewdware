@@ -417,7 +417,18 @@ impl WgpuState {
                                 entry_point: Some(entry_point),
                                 targets: &[Some(wgpu::ColorTargetState {
                                     format,
-                                    // TODO: Review this
+                                    // No blending, on purpose. The video quad is the first thing
+                                    // drawn into a freshly cleared target (decorations and egui
+                                    // layers come after it and do blend), so there is no
+                                    // destination worth mixing with. The shader already does the
+                                    // compositing the surface's alpha mode needs, folding in the
+                                    // window's opacity (fades): premultiplied rgb for a
+                                    // PreMultiplied surface, straight rgb + alpha for
+                                    // PostMultiplied, and alpha forced to 1 (rgb scaled onto
+                                    // black) for a non-transparent window. Blending on top would
+                                    // multiply by alpha a second time and darken every fade.
+                                    // The same holds for the NV12 and packed-alpha pipelines
+                                    // below.
                                     blend: None,
                                     write_mask: wgpu::ColorWrites::ALL,
                                 })],
