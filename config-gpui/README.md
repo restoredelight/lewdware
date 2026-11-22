@@ -38,6 +38,13 @@ What changed on the way, beyond the rewrite itself:
   `types.ts` are gone.
 - **Mode options are resolved synchronously** from the store on every render. The webview had to
   save a new mode before it could fetch that mode's options, and briefly showed the old ones.
+- **A pack that fails to load is explained on the Pack & mode page** (`PackProblem` in
+  `src/backend/pack.rs`): an older format says to re-import or rebuild it in the pack editor, and
+  Launch is off until another pack is chosen.
+- **Busy feedback never flashes.** `shared-gpui`'s `busy::Gate` shows a spinner (`ui::Spinner`,
+  also on `Button::loading` and `ui::busy_status`) only after 250ms, and keeps it 300ms.
+- **Dev builds build the engine before probing.** With no engine installed the probes first run
+  `cargo build -p lewdware` without a time limit, and the pages say so meanwhile.
 - **Saves can't land out of order.** Each save carries a generation; an older write never
   overwrites a newer one. Schedule edits reload the supervisor only after their write has landed.
 
@@ -122,14 +129,6 @@ Things that are knowingly wrong or missing, to fix before this replaces `config/
   `PermissionRequired` and the Safety page shows the warning and "Open settings" from it. The
   supervisor side, the macOS prompt and the settings link were tested on the macOS VM, but the
   page itself needs Metal, so it hasn't been looked at.
-- **A pack that fails to load at startup is only logged.** The page then shows the configured
-  path with no metadata and no explanation. The Tauri app behaves the same. (All three `.lwpack`
-  files in the repo root currently fail with `UnsupportedVersion`.)
-- **Engine probes in dev builds.** With no engine binary built, `find_engine_binary` falls back
-  to `cargo run -p lewdware`, which has to compile before it can answer, and the audio probe's
-  5s limit expires first. The Tauri app does the same. `cargo build -p lewdware` once avoids it.
-- **Monitors: no keyboard editing yet.** The webview version moved the area with the arrow keys
-  (shift to resize) and closed the editor with Escape. Mouse and the percentage fields work.
 - **Numeric and time fields commit on Enter or leaving the field**, not on every keystroke as
   the webview's did. Scheduling's time fields are plain text (`HH:MM`) rather than a native time
   picker; invalid input reverts.
@@ -143,8 +142,6 @@ Things that are knowingly wrong or missing, to fix before this replaces `config/
 - **Only Inter's Latin subset is loaded.** The latin-ext subset shares the family name, and
   loading both risks picking the subset with no basic Latin. Accented characters fall back to
   a system font.
-- **No busy spinners.** Busy buttons dim instead. The 250ms "don't flash" delay on progress
-  messages and the 300ms minimum spinner time aren't implemented either.
 - **No focus rings or keyboard navigation** for the custom controls (nav, toggles, radios,
   select, segmented controls). Mouse only, except text fields and the dialog's Escape.
 - **Theme previews: text selection uses the app's colours**, not each theme's own `selection`

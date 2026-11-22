@@ -11,8 +11,8 @@ use std::rc::Rc;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    canvas, div, px, AnyElement, Bounds, Context, CursorStyle, DispatchPhase, Entity, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Subscription, Window,
+    canvas, div, px, AnyElement, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle,
+    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Subscription, Window,
 };
 use shared::monitor::{MonitorInfo, MonitorRegion, MIN_REGION_SIZE};
 
@@ -212,6 +212,44 @@ fn logical_size(monitor: &MonitorInfo, region: &MonitorRegion) -> String {
     )
 }
 
+/// How far an arrow key moves or resizes the area, as a fraction of the screen; Alt makes it fine.
+const NUDGE: f64 = 0.05;
+const NUDGE_FINE: f64 = 0.01;
+
+/// What an arrow key does to a region: moves it, or with `resize` (Shift) grows or shrinks it from
+/// the bottom right. Clamped to the screen like every other edit. `None` for any other key.
+fn nudged(
+    region: MonitorRegion,
+    key: &str,
+    resize: bool,
+    fine: bool,
+    monitor: &MonitorInfo,
+) -> Option<MonitorRegion> {
+    let step = if fine { NUDGE_FINE } else { NUDGE };
+    let (dx, dy) = match key {
+        "left" => (-step, 0.),
+        "right" => (step, 0.),
+        "up" => (0., -step),
+        "down" => (0., step),
+        _ => return None,
+    };
+    let moved = if resize {
+        // Capped at the edge so growing never slides the area's origin back to make room.
+        MonitorRegion {
+            width: (region.width + dx).min(1. - region.x),
+            height: (region.height + dy).min(1. - region.y),
+            ..region
+        }
+    } else {
+        MonitorRegion {
+            x: region.x + dx,
+            y: region.y + dy,
+            ..region
+        }
+    };
+    Some(clamp(moved, monitor))
+}
+
 struct Drag {
     id: String,
     grip: Grip,
@@ -243,6 +281,8 @@ pub struct MonitorsPage {
     fields: [(Edge, &'static str, Entity<InputState>); 4],
     /// The percentage field with focus, for its border.
     focused_input: Option<gpui_kit::EntityId>,
+    /// Holds focus while a screen is being edited, so its keys (arrows, Escape) reach the page.
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -289,6 +329,7 @@ impl MonitorsPage {
             screen_bounds: Rc::new(Cell::new(None)),
             fields,
             focused_input: None,
+            focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
     }
@@ -313,6 +354,9 @@ impl MonitorsPage {
     }
 
     fn select(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if id.is_some() {
+            window.focus(&self.focus, cx);
+        }
         self.selected = id;
         self.sync_fields(window, cx);
         cx.notify();
@@ -389,6 +433,37 @@ impl MonitorsPage {
         let x = (position.x - bounds.origin.x) / bounds.size.width.max(px(1.));
         let y = (position.y - bounds.origin.y) / bounds.size.height.max(px(1.));
         Some((x.clamp(0., 1.) as f64, y.clamp(0., 1.) as f64))
+    }
+
+    /// Arrow keys move the area, Shift+arrows resize it (Alt for finer steps), Escape closes the
+    /// editor. Ignored while a percentage field has focus: its arrows move its caret.
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(monitor) = self.selected_monitor(cx) else {
+            return;
+        };
+        let keystroke = &event.keystroke;
+        if keystroke.key == "escape" {
+            self.select(None, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.focused_input.is_some()
+            || keystroke.modifiers.control
+            || keystroke.modifiers.platform
+        {
+            return;
+        }
+        let region = self.region_of(&monitor, cx);
+        if let Some(next) = nudged(
+            region,
+            &keystroke.key,
+            keystroke.modifiers.shift,
+            keystroke.modifiers.alt,
+            &monitor,
+        ) {
+            cx.stop_propagation();
+            self.commit(&monitor, next, window, cx);
+        }
     }
 
     fn start_drag(
@@ -643,8 +718,9 @@ impl MonitorsPage {
         let start = |grip: Grip, monitor: &MonitorInfo| {
             let monitor = monitor.clone();
             cx.listener(
-                move |this: &mut Self, event: &gpui_kit::MouseDownEvent, _, cx| {
+                move |this: &mut Self, event: &gpui_kit::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
+                    window.focus(&this.focus, cx);
                     this.start_drag(&monitor, grip, event.position, cx);
                 },
             )
@@ -931,10 +1007,30 @@ fn screen_label(name: &str) -> impl IntoElement {
 }
 
 impl Render for MonitorsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let loading = self.store.read(cx).monitors_loading;
+        // Gated like every busy state, and called every frame so its timing state survives.
+        let detecting = ui::busy_status(
+            "detecting-monitors",
+            loading,
+            if crate::backend::hardware::building_engine() {
+                "Building the engine for the first time (development build)..."
+            } else {
+                "Detecting monitors..."
+            },
+            window,
+            cx,
+        );
         let store = self.store.read(cx);
-        let body: AnyElement = if store.monitors_loading {
-            Self::placeholder("Detecting monitors...").into_any_element()
+        let body: AnyElement = if loading {
+            div()
+                .p_6()
+                .min_h(px(120.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(detecting)
+                .into_any_element()
         } else if let Some(error) = store.monitors_error.clone() {
             let entity = self.store.clone();
             Self::placeholder("")
@@ -996,6 +1092,109 @@ impl Render for MonitorsPage {
                 .into_any_element()
         };
 
-        ui::page("monitors", "Monitors", "", [body])
+        div()
+            .id("monitors-keys")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(ui::page("monitors", "Monitors", "", [body]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor() -> MonitorInfo {
+        MonitorInfo {
+            id: "m".into(),
+            name: "m".into(),
+            width: 1000,
+            height: 1000,
+            primary: true,
+            x: 0,
+            y: 0,
+            scale_factor: 1.,
+        }
+    }
+
+    fn region(x: f64, y: f64, width: f64, height: f64) -> MonitorRegion {
+        MonitorRegion {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn arrows_move_by_five_percent() {
+        let start = region(0.2, 0.2, 0.4, 0.4);
+        let m = monitor();
+        assert_eq!(
+            nudged(start, "right", false, false, &m),
+            Some(region(0.25, 0.2, 0.4, 0.4))
+        );
+        assert_eq!(
+            nudged(start, "up", false, false, &m),
+            Some(region(0.2, 0.15, 0.4, 0.4))
+        );
+    }
+
+    #[test]
+    fn alt_makes_it_fine() {
+        let m = monitor();
+        assert_eq!(
+            nudged(region(0.2, 0.2, 0.4, 0.4), "left", false, true, &m),
+            Some(region(0.19, 0.2, 0.4, 0.4))
+        );
+    }
+
+    #[test]
+    fn shift_resizes() {
+        let m = monitor();
+        assert_eq!(
+            nudged(region(0.2, 0.2, 0.4, 0.4), "down", true, false, &m),
+            Some(region(0.2, 0.2, 0.4, 0.45))
+        );
+    }
+
+    #[test]
+    fn moving_stops_at_the_screen_edge() {
+        let m = monitor();
+        assert_eq!(
+            nudged(region(0.0, 0.5, 0.4, 0.4), "left", false, false, &m),
+            Some(region(0., 0.5, 0.4, 0.4))
+        );
+        assert_eq!(
+            nudged(region(0.58, 0.5, 0.4, 0.4), "right", false, false, &m),
+            Some(region(0.6, 0.5, 0.4, 0.4))
+        );
+    }
+
+    #[test]
+    fn resizing_stops_at_the_screen_edge_and_the_minimum() {
+        let m = monitor();
+        // Growing past the right edge stops at the edge; the origin stays.
+        assert_eq!(
+            nudged(region(0.7, 0.0, 0.3, 0.3), "right", true, false, &m).map(|r| (r.x, r.width)),
+            Some((0.7, 0.3))
+        );
+        // The engine's floor: 100px of 1000.
+        assert_eq!(
+            nudged(region(0.0, 0.0, 0.1, 0.5), "left", true, false, &m).map(|r| r.width),
+            Some(0.1)
+        );
+    }
+
+    #[test]
+    fn other_keys_do_nothing() {
+        assert_eq!(
+            nudged(region(0., 0., 1., 1.), "a", false, false, &monitor()),
+            None
+        );
     }
 }
