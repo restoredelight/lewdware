@@ -122,8 +122,7 @@ bounded file handles from the model, including saved archives, rather than start
    `lewdware-pack-editor` package; the Flatpak is gone. macOS: the `.pkg`
    (`deploy/macos/build_installer.sh`) installs `Lewdware Pack Editor.app` beside
    `Lewdware.app`, whose core it loads; the `.dmg` is gone. Windows: `installer.iss` installs
-   `lewdware-pack-editor.exe` with its own icon, Start menu entry and AppUserModelID, and
-   uninstalls the old separate install.
+   `lewdware-pack-editor.exe` with its own icon, Start menu entry and AppUserModelID.
 5. ~~Delete `pack-editor/` and the parts of `shared-ui/` only it used.~~ Done.
 6. ~~Port what's missing and work through the caveats below.~~ Done apart from Tab between
    fields. The Tauri editor's **update check** is `Root::check_for_update` in `app.rs`: it asks the
