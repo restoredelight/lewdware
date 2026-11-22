@@ -218,7 +218,7 @@ border-color`. Respect `prefers-reduced-motion`.
 Every control is a tab stop and shows a **focus ring only for keyboard focus** (gpui's
 `focus_visible`): `theme::FOCUS`, hot pink, 2px, drawn inside the control's edge as a hard ring
 (`ui::focus_ring` for a bordered control, `ui::focus_ring_flat` for one without a border). No glow,
-no offset halo, the control's radius. Components in `ui.rs` do this themselves; a one-off clickable
+no offset halo, the control's radius. (On the carmine primary button the ring is bone, since hot pink on carmine barely shows.) Components in `ui.rs` do this themselves; a one-off clickable
 row gets it with `.id(..).focus_ring()` / `.focus_ring_flat()` (`ui::KeyboardFocus`), and Space or
 Enter then clicks it. Radios and the days strip take arrow keys, a `Select` opens on Space, Enter
 or Down and its menu is driven by arrows, Enter and Escape, and dialogs hold Tab inside

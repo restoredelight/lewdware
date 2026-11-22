@@ -53,12 +53,12 @@ fn move_focus(cx: &mut App, advance: fn(&mut Window, &mut App)) {
     });
 }
 
-fn ring_shadow(spread: Pixels) -> Vec<gpui_kit::BoxShadow> {
+fn ring_shadow(color: gpui_kit::Hsla, spread: Pixels) -> Vec<gpui_kit::BoxShadow> {
     // A hard ring, not a glow: no blur, one flat colour (`shared-ui/DESIGN.md`, Keyboard focus).
     // Inset, so it takes no room, can't be clipped by a parent, and shows on a control with no
     // background of its own.
     vec![gpui_kit::BoxShadow {
-        color: c(theme::FOCUS),
+        color,
         offset: gpui_kit::point(px(0.), px(0.)),
         blur_radius: px(0.),
         spread_radius: spread,
@@ -71,12 +71,19 @@ fn ring_shadow(spread: Pixels) -> Vec<gpui_kit::BoxShadow> {
 pub fn focus_ring(style: gpui_kit::StyleRefinement) -> gpui_kit::StyleRefinement {
     style
         .border_color(c(theme::FOCUS))
-        .shadow(ring_shadow(px(1.)))
+        .shadow(ring_shadow(c(theme::FOCUS), px(1.)))
+}
+
+/// [`focus_ring`] in bone, for the carmine primary button, where hot pink on carmine barely shows.
+fn focus_ring_on_accent(style: gpui_kit::StyleRefinement) -> gpui_kit::StyleRefinement {
+    style
+        .border_color(c(theme::TEXT))
+        .shadow(ring_shadow(c(theme::TEXT), px(1.)))
 }
 
 /// [`focus_ring`] for a control with no border (a nav row, an icon button): a 2px ring inside.
 pub fn focus_ring_flat(style: gpui_kit::StyleRefinement) -> gpui_kit::StyleRefinement {
-    style.shadow(ring_shadow(px(2.)))
+    style.shadow(ring_shadow(c(theme::FOCUS), px(2.)))
 }
 
 /// Makes a clickable element reachable by keyboard: a tab stop with the focus ring, which Space
@@ -291,7 +298,11 @@ impl RenderOnce for Button {
 
         div()
             .id(self.id)
-            .focus_visible(focus_ring)
+            .focus_visible(if self.variant == Variant::Primary {
+                focus_ring_on_accent
+            } else {
+                focus_ring
+            })
             .flex()
             .items_center()
             .justify_center()
