@@ -5745,12 +5745,16 @@ name = "lw"
 version = "0.0.2"
 dependencies = [
  "anyhow",
+ "blake3",
  "chrono",
  "clap",
+ "dirs 7.0.0",
+ "globset",
  "indexmap 2.14.2",
  "inquire",
  "json5",
  "notify",
+ "pack-editor-core",
  "serde",
  "serde_json",
  "shared",

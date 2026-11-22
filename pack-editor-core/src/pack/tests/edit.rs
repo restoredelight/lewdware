@@ -12,9 +12,9 @@ use super::*;
 use crate::pack::{
     edit::OpenOptions,
     failpoints::{self, Step},
-    ops,
+    inspect, ops,
     store::Store,
-    working_copy, PackEdit,
+    working_copy, Compacted, PackEdit,
 };
 
 const A: &[u8] = &[0xa1; 3000];
@@ -342,6 +342,175 @@ fn a_draft_with_work_to_commit_is_refused_unless_discarded() {
         };
         assert!(tags(saved.a).contains(&"feet".to_string()));
         assert!(!tags(saved.c).contains(&"draft".to_string()));
+        pack.close().await;
+    })
+}
+
+fn metadata(title: &str) -> Metadata {
+    Metadata {
+        title: title.to_string(),
+        creator: Some("someone".to_string()),
+        ..Metadata::default()
+    }
+}
+
+/// `lw pack new`: an empty pack, the same as the editor's first save of a new one makes.
+#[test]
+fn a_created_pack_commits_the_same_index_as_the_editors_first_save() {
+    smol::block_on(async {
+        let tmp = tempdir().unwrap();
+        let data = tempdir().unwrap();
+        let (by_editor, by_edit) = (tmp.path().join("a.lwpack"), tmp.path().join("b.lwpack"));
+        let pack = Arc::new(
+            MediaPack::new(
+                by_editor.clone(),
+                data.path(),
+                "Feet",
+                Some("someone".into()),
+            )
+            .await
+            .unwrap(),
+        );
+        // Saving needs something to save.
+        pack.session()
+            .write_for_tests(|store| {
+                ops::lifecycle::set_metadata(store, MetadataField::Description(Some("D".into())))
+            })
+            .unwrap();
+        pack.save().await.unwrap();
+        pack.close().await;
+        drop(pack);
+
+        let edit = PackEdit::create(
+            &by_edit,
+            data.path(),
+            &Metadata {
+                description: Some("D".into()),
+                ..metadata("Feet")
+            },
+        )
+        .unwrap();
+        let committed = edit.commit().await.unwrap();
+        assert_eq!(committed.header.seq, 1);
+        assert_eq!(committed.unused.bytes, 0);
+
+        assert_eq!(
+            rows(&committed_index(&by_edit)),
+            rows(&committed_index(&by_editor))
+        );
+        let index = committed_index(&by_edit);
+        assert_eq!(
+            Metadata::read(&index).unwrap().name.unwrap().as_str(),
+            "someone.feet"
+        );
+        // And the editor opens it.
+        let pack = MediaPack::open(by_edit.clone(), data.path()).await.unwrap();
+        assert_eq!(pack.title(), "Feet");
+        pack.close().await;
+    })
+}
+
+#[test]
+fn a_created_pack_that_isnt_committed_is_deleted() {
+    let tmp = tempdir().unwrap();
+    let data = tempdir().unwrap();
+    let path = tmp.path().join("new.lwpack");
+    let edit = PackEdit::create(&path, data.path(), &metadata("New")).unwrap();
+    assert!(path.is_file());
+    drop(edit);
+    assert!(!path.exists());
+}
+
+#[test]
+fn creating_over_an_existing_file_is_refused() {
+    smol::block_on(async {
+        let saved = Saved::new().await;
+        let before = fs::read(&saved.path).unwrap();
+        let error = PackEdit::create(&saved.path, saved.data.path(), &metadata("New"))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("already exists"), "{error}");
+        assert_eq!(fs::read(&saved.path).unwrap(), before);
+    })
+}
+
+/// `lw pack compact`, and the garbage a commit reports.
+#[test]
+fn compacting_drops_what_a_commit_left_unused() {
+    smol::block_on(async {
+        let saved = Saved::new().await;
+        let edit = saved.open();
+        ops::library::remove_files(&edit.store(), &[saved.c]).unwrap();
+        let committed = edit.commit().await.unwrap();
+        // C and the index before at least.
+        assert!(committed.unused.bytes >= C.len() as u64, "{committed:?}");
+        assert!(committed.unused.worth_compacting);
+        assert_eq!(saved.open().unused(), committed.unused);
+
+        let before = fs::metadata(&saved.path).unwrap().len();
+        let compacted = saved.open().compact(|_, _| {}).await.unwrap();
+        assert_eq!(compacted, Compacted::Done);
+        let after = inspect(&saved.path).unwrap();
+        assert_eq!(after.unused.bytes, 0);
+        assert!(after.size < before);
+        assert!(!after.unused.worth_compacting);
+        let (_, media) = engine_view(&saved.path).unwrap();
+        assert_eq!(media.get(&saved.a).map(Vec::as_slice), Some(A));
+        assert_eq!(media.get(&saved.b).map(Vec::as_slice), Some(B));
+        assert!(!media.contains_key(&saved.c));
+    })
+}
+
+/// `lw pack copy`: a compacted copy, with the same name, from `seq` 1.
+#[test]
+fn a_copy_has_the_same_index_and_media_without_the_garbage() {
+    smol::block_on(async {
+        let saved = Saved::new().await;
+        let edit = saved.open();
+        ops::library::remove_files(&edit.store(), &[saved.c]).unwrap();
+        edit.commit().await.unwrap();
+        let source = fs::read(&saved.path).unwrap();
+
+        let to = saved._tmp.path().join("copy.lwpack");
+        let header = PackEdit::copy(&saved.path, saved.data.path(), &to, |_, _| {}).unwrap();
+        assert_eq!(header.seq, 1);
+        assert_eq!(fs::read(&saved.path).unwrap(), source);
+        // Everything but where the media is.
+        let (mut copied, mut original) = (
+            rows(&committed_index(&to)),
+            rows(&committed_index(&saved.path)),
+        );
+        copied.remove("media");
+        original.remove("media");
+        assert_eq!(copied, original);
+        assert_eq!(
+            Metadata::read(&committed_index(&to)).unwrap(),
+            Metadata::read(&committed_index(&saved.path)).unwrap()
+        );
+        let (_, media) = engine_view(&to).unwrap();
+        assert_eq!(media.get(&saved.a).map(Vec::as_slice), Some(A));
+        assert_eq!(media.get(&saved.b).map(Vec::as_slice), Some(B));
+        assert_eq!(inspect(&to).unwrap().unused.bytes, 0);
+
+        let error = PackEdit::copy(&saved.path, saved.data.path(), &to, |_, _| {})
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("already exists"), "{error}");
+    })
+}
+
+/// `lw pack info` and `ls` read the committed pack whatever has it open.
+#[test]
+fn inspecting_works_while_the_editor_has_the_pack_open() {
+    smol::block_on(async {
+        let saved = Saved::new().await;
+        let pack = MediaPack::open(saved.path.clone(), saved.data.path())
+            .await
+            .unwrap();
+        let inspected = inspect(&saved.path).unwrap();
+        let files = read_files(&inspected.index, None).unwrap();
+        assert_eq!(files.len(), 3);
+        assert_eq!(inspected.size, fs::metadata(&saved.path).unwrap().len());
         pack.close().await;
     })
 }

@@ -2,12 +2,14 @@
 //! the shared core (`core/`), as they do every other app.
 
 mod mode;
+mod pack;
 mod update;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use crate::mode::{ModeCommand, handle_mode_command};
+use crate::pack::{PackCommand, handle_pack_command};
 
 #[derive(Parser)]
 #[command(name = "lw", bin_name = "lw")]
@@ -24,6 +26,11 @@ enum Commands {
         #[command(subcommand)]
         command: ModeCommand,
     },
+    /// Create and edit packs (.lwpack files)
+    Pack {
+        #[command(subcommand)]
+        command: PackCommand,
+    },
     /// Check for and install updates
     Update {
         /// Download and install the update
@@ -39,6 +46,7 @@ pub fn run() -> Result<()> {
 
     match cli.command {
         Commands::Mode { command } => handle_mode_command(command),
+        Commands::Pack { command } => handle_pack_command(command),
         Commands::Update { install } => update::run(install),
     }
 }
