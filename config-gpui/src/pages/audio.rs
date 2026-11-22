@@ -134,7 +134,18 @@ impl AudioPage {
         .detach();
     }
 
-    fn output_device(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn output_device(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let detecting = ui::busy_status(
+            "detecting-outputs",
+            self.store.read(cx).audio_devices_loading,
+            if crate::backend::hardware::building_engine() {
+                "Building the engine for the first time (development build)..."
+            } else {
+                "Detecting outputs..."
+            },
+            window,
+            cx,
+        );
         let store = self.store.read(cx);
         let entity = self.store.clone();
 
@@ -188,7 +199,7 @@ impl AudioPage {
         }
 
         let status: AnyElement = if loading {
-            ui::readout("Detecting outputs...").into_any_element()
+            detecting.into_any_element()
         } else if let Some(missing) = missing {
             ui::readout(format!(
                 "{} isn't connected -- sound falls back to the system default",
@@ -250,7 +261,7 @@ impl AudioPage {
             .child(
                 Button::new("rescan-audio", "Rescan")
                     .size(Size::Compact)
-                    .disabled(loading)
+                    .loading(loading)
                     .on_click(move |_, _, cx| {
                         rescan.update(cx, |store, cx| store.load_audio_devices(cx))
                     }),
@@ -305,7 +316,7 @@ impl AudioPage {
 }
 
 impl Render for AudioPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let section = |title: &'static str, body: AnyElement| {
             div()
                 .flex()
@@ -315,7 +326,7 @@ impl Render for AudioPage {
                 .child(body)
                 .into_any_element()
         };
-        let output = self.output_device(cx);
+        let output = self.output_device(window, cx);
         let volume = self.volume(cx);
         ui::page(
             "audio",

@@ -385,7 +385,7 @@ impl DiagnosticsPage {
             )
     }
 
-    fn logs(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn logs(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let total = self.matching;
         let shown = self.shown.clone();
 
@@ -484,10 +484,17 @@ impl DiagnosticsPage {
             );
 
         let body: AnyElement = if self.loading && self.diagnostics.is_none() {
-            ui::hint("Loading logs...")
+            div()
                 .p_6()
                 .flex()
                 .justify_center()
+                .child(ui::busy_status(
+                    "loading-logs",
+                    true,
+                    "Loading logs...",
+                    window,
+                    cx,
+                ))
                 .into_any_element()
         } else if shown.is_empty() {
             ui::hint("No matching log entries.")
@@ -547,7 +554,7 @@ impl DiagnosticsPage {
 }
 
 impl Render for DiagnosticsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = div()
             .flex()
             .items_start()
@@ -655,7 +662,7 @@ impl Render for DiagnosticsPage {
                                     ),
                             ),
                     )
-                    .child(self.logs(cx))
+                    .child(self.logs(window, cx))
                     .into_any_element(),
             ],
         };

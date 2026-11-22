@@ -31,8 +31,9 @@ pub enum Size {
     Normal,
 }
 
-/// `shared-ui/Button.svelte`. The label stays put while loading so the control never changes
-/// size; the spinner from the webview build is replaced by a dimmed label for now.
+/// `shared-ui/Button.svelte`. A loading button locks at once; its spinner appears after 250ms and
+/// stays at least 300ms (`busy::Gate`), replacing the icon, or the label if there's no icon, in
+/// place so the control never changes size.
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
@@ -102,8 +103,14 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let inert = self.disabled || self.loading;
+        let spinning = crate::busy::use_busy(
+            ElementId::from((self.id.clone(), "busy")),
+            self.loading,
+            window,
+            cx,
+        );
         let (bg, hover_bg, border, fg, hover_fg) = match self.variant {
             Variant::Primary => (
                 c(theme::ACCENT),
@@ -154,10 +161,32 @@ impl RenderOnce for Button {
             .text_color(fg)
             .text_size(px(12.))
             .font_weight(FontWeight::SEMIBOLD)
-            .children(self.icon.map(|name| icon(name).size(px(14.))))
-            .child(self.label)
+            .relative()
+            .when(spinning, |this| {
+                // Over the icon's place if there is one; else over the centred label.
+                if self.icon.is_some() {
+                    this.child(Spinner::new().size(px(14.)))
+                } else {
+                    this.child(
+                        div()
+                            .absolute()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Spinner::new().size(px(14.))),
+                    )
+                }
+            })
+            .when(!(spinning && self.icon.is_some()), |this| {
+                this.children(self.icon.map(|name| icon(name).size(px(14.))))
+            })
+            .child(
+                div()
+                    .when(spinning && self.icon.is_none(), |this| this.opacity(0.))
+                    .child(self.label),
+            )
             .when(self.disabled, |this| this.opacity(0.45))
-            .when(self.loading, |this| this.opacity(0.7))
             .when(!inert, |this| {
                 this.cursor_pointer()
                     .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
@@ -166,6 +195,78 @@ impl RenderOnce for Button {
                     })
             })
     }
+}
+
+/// A spinning arc in the muted text colour (or the surrounding colour with `.color`), for work in
+/// flight. Not gated: wrap it with `busy::use_busy` so it never flashes (`Button` and
+/// [`busy_status`] already do).
+#[derive(IntoElement)]
+pub struct Spinner {
+    size: Pixels,
+    color: Option<gpui_kit::Hsla>,
+}
+
+impl Spinner {
+    pub fn new() -> Self {
+        Self {
+            size: px(14.),
+            color: None,
+        }
+    }
+
+    pub fn size(mut self, size: Pixels) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn color(mut self, color: gpui_kit::Hsla) -> Self {
+        self.color = Some(color);
+        self
+    }
+}
+
+impl Default for Spinner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RenderOnce for Spinner {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        use gpui_kit::{percentage, Animation, AnimationExt as _, Transformation};
+        div().flex_none().child(
+            icon(IconName::LoaderCircle)
+                .size(self.size)
+                .when_some(self.color, |this, color| this.text_color(color))
+                .with_animation(
+                    "spin",
+                    Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                    |this, delta| this.transform(Transformation::rotate(percentage(delta))),
+                ),
+        )
+    }
+}
+
+/// A status line for a load in progress: a spinner and a message, drawn only once the work has
+/// run for 250ms and kept for at least 300ms. Draws nothing in between, so the caller needs no
+/// placeholder of its own. `id` must be unique among its siblings.
+pub fn busy_status(
+    id: impl Into<ElementId>,
+    busy: bool,
+    message: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::Div {
+    let visible = crate::busy::use_busy(id, busy, window, cx);
+    div().when(visible, |this| {
+        this.flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(12.))
+            .text_color(c(theme::MUTED))
+            .child(Spinner::new().size(px(14.)))
+            .child(message.into())
+    })
 }
 
 /// A square, borderless button holding one icon, named by a tooltip (the Svelte `IconButton`).
