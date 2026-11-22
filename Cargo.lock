@@ -9094,6 +9094,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "ureq",
  "uuid",
  "which",
  "windows 0.62.2",

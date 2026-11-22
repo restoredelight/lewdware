@@ -9,6 +9,8 @@ ipc = ["dep:interprocess", "dep:blocking", "dep:async-channel", "dep:async-io"]
 # Media probing and encoding (`encode::file_info`, `encode_file`, ...) on the linked ffmpeg
 # libraries. Only the pack editor, `lw` and the converter need it.
 encode = ["dep:ffmpeg-next", "dep:image"]
+# Asking lewdware.net whether a newer release is out (`updates`). The apps that show it.
+updates = ["dep:ureq"]
 
 [dependencies]
 anyhow = "1.0.100"
@@ -37,6 +39,7 @@ tempfile = "3.23.0"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = { version = "3", features = ["json"], optional = true }
 uuid = { version = "1.18.1", features = ["v4", "serde"] }
 which = "8.0.0"
 zstd = "0.14.4"

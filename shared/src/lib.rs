@@ -18,6 +18,8 @@ pub mod slug;
 pub mod sync;
 pub mod tags;
 pub mod theme;
+#[cfg(feature = "updates")]
+pub mod updates;
 pub mod user_config;
 pub mod utils;
 pub mod wallpaper;
