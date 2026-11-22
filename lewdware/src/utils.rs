@@ -281,26 +281,17 @@ pub fn report_fatal_startup_error(err: impl std::fmt::Display) {
 /// small runtime objects like sockets, and is typically much smaller than `/tmp` (on this
 /// machine: ~1.6GB vs. ~6GB), which matters since these extracted files can be large (whole
 /// video/audio files, a pack's full SQLite index). Kept in its own subdirectory so leftovers
-/// from a previous run can be identified and swept away, see [`prepare_temp_dir`].
+/// from a previous run can be identified and swept away, see `shared::utils::prepare_temp_dir`.
 pub fn temp_dir() -> PathBuf {
     shared::utils::temp_dir()
 }
 
-/// Clears out [`temp_dir`] and recreates it. Only safe to call while holding the single-instance
-/// lock: if a previous session crashed or was force-killed, its `NamedTempFile`s never got a
-/// chance to run their `Drop` cleanup. Sweeping the directory on the next startup, once we know
-/// no other instance is running, reclaims that space instead of letting it grow across sessions.
-pub fn prepare_temp_dir() -> std::io::Result<PathBuf> {
+/// Makes sure [`temp_dir`] exists. Never clears it: stale files from a crashed session are swept
+/// by the supervisor before it spawns an engine (`shared::utils::prepare_temp_dir`), and an engine
+/// run some other way (a bare `cargo run`) just leaves them for the next supervised session.
+pub fn ensure_temp_dir() -> std::io::Result<PathBuf> {
     let dir = temp_dir();
-
-    if let Err(err) = std::fs::remove_dir_all(&dir)
-        && err.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!("Failed to clear stale temp dir {}: {err}", dir.display());
-    }
-
     std::fs::create_dir_all(&dir)?;
-
     Ok(dir)
 }
 

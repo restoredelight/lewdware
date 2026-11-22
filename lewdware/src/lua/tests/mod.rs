@@ -24,16 +24,15 @@ use super::*;
 /// Makes sure `utils::temp_dir()` exists, which anything extracting media from a pack
 /// (`MediaPack::extract`) writes into without creating it first.
 ///
-/// In the real engine that directory is made once at startup by `utils::prepare_temp_dir`
-/// (see `main.rs`); no test goes through `main`, so without this a test only passes when
+/// In the real engine that directory is made once at startup by `utils::ensure_temp_dir`
+/// (see `lib.rs`); no test goes through `run`, so without this a test only passes when
 /// some *earlier* run of the actual app happened to leave the directory behind. That made
 /// the media tests pass against a developer's `/tmp` and fail on any clean one -- a fresh CI
 /// runner, or a `TMPDIR` pointed somewhere new.
 ///
-/// Deliberately `create_dir_all` rather than `prepare_temp_dir`: the latter clears the
-/// directory first, and is documented as safe only while holding the single-instance lock.
-/// Cargo runs these tests in parallel threads, so a sweep here would delete media out from
-/// under a test running concurrently. Creating is idempotent and safe to race.
+/// Creating is idempotent and safe to race: Cargo runs these tests in parallel threads, so a
+/// sweep (`shared::utils::prepare_temp_dir`) here would delete media out from under a test
+/// running concurrently.
 pub(super) fn ensure_temp_dir() {
     // Ignoring the error is deliberate: if the directory can't be created, the test that
     // needs it fails on its own with a clearer message than a panic here would give.

@@ -20,6 +20,7 @@ The daemon is the sole owner of session lifecycle. It:
   user was away, while its own idle self-terminate means nothing at all;
 - owns the **system tray** and the global **stop shortcut**;
 - manages the **wallpaper** (applying and restoring it around sessions);
+- sweeps the engine's **temp directory** (`shared::utils::prepare_temp_dir`) just before each spawn, reclaiming what a crashed engine left behind (safe because it runs one engine at a time);
 - serves an **IPC server** that the config app, `lw`, and the CLI client connect
   to.
 

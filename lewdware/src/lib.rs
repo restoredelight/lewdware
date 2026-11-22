@@ -112,12 +112,10 @@ pub fn run() -> Result<u8> {
     }
     let _log_guard = shared::logging::init_with_id("lewdware", control_token)?;
 
-    // TODO: Move this to supervisor
-    //
-    // Now that we know we're the only instance running, it's safe to clear out any temp files
-    // left behind by a previous session (see `utils::prepare_temp_dir`).
-    if let Err(err) = utils::prepare_temp_dir() {
-        tracing::warn!("Failed to prepare temp dir: {err}");
+    // Stale temp files from a crashed session are swept by the supervisor before it spawns us;
+    // all we need is for the directory to exist.
+    if let Err(err) = utils::ensure_temp_dir() {
+        tracing::warn!("Failed to create temp dir: {err}");
     }
 
     utils::raise_fd_limit();

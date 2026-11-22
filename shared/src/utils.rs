@@ -4,6 +4,27 @@ pub fn temp_dir() -> PathBuf {
     std::env::temp_dir().join("lewdware-tmp")
 }
 
+/// Clears out [`temp_dir`] and recreates it, reclaiming whatever a crashed or force-killed engine
+/// left behind (its `NamedTempFile`s never got to run their `Drop` cleanup).
+///
+/// Owned by the supervisor, which calls it just before spawning an engine: it is the one process
+/// that knows no engine of its own is alive at that moment (it runs one session at a time and
+/// only spawns the next after the last one's process has exited). Don't call it from an engine,
+/// or anywhere else an engine might be running.
+pub fn prepare_temp_dir() -> std::io::Result<PathBuf> {
+    let dir = temp_dir();
+
+    if let Err(err) = std::fs::remove_dir_all(&dir)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!("Failed to clear stale temp dir {}: {err}", dir.display());
+    }
+
+    std::fs::create_dir_all(&dir)?;
+
+    Ok(dir)
+}
+
 /// I hate AppImages
 #[cfg(target_os = "linux")]
 pub fn sanitize_child_env(cmd: &mut std::process::Command) {

@@ -597,6 +597,14 @@ impl Control {
 
         let snapshot = wallpaper::snapshot();
 
+        // Temp files a crashed or force-killed engine left behind. Safe to sweep here: the
+        // supervisor is a singleton (the daemon lock) and runs one engine at a time, spawning the
+        // next only after the previous process has exited, so no engine of ours is using the
+        // directory. Done after the wallpaper snapshot, which may need to look at what's in it.
+        if let Err(err) = shared::utils::prepare_temp_dir() {
+            tracing::warn!("Failed to prepare the engine's temp dir: {err}");
+        }
+
         match session::spawn(seq, cmd, self.control_tx.clone()) {
             Ok((pid, to_session)) => {
                 self.episode = Some(Episode {
