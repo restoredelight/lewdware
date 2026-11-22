@@ -306,14 +306,21 @@ impl MediaView {
         let failed = self.error.clone();
         let time = if failed.is_some() {
             "Can't play this file".to_string()
-        } else if compact {
-            clock(self.position)
         } else {
-            format!(
-                "{} / {}",
-                clock(self.position),
-                self.duration.map(clock).unwrap_or_else(|| "--:--".into())
-            )
+            // Hours once the track (or, with no known length, the position) reaches one, on
+            // both sides so the position and the length read alike.
+            let hours = self.duration.unwrap_or(self.position) >= HOUR;
+            if compact {
+                clock(self.position, hours)
+            } else {
+                format!(
+                    "{} / {}",
+                    clock(self.position, hours),
+                    self.duration
+                        .map(|d| clock(d, hours))
+                        .unwrap_or_else(|| "--:--".into())
+                )
+            }
         };
         let volume_bounds = self.volume_bounds.clone();
         let set_volume_at = |this: &mut Self, x: Pixels, cx: &mut Context<Self>| {
@@ -652,7 +659,44 @@ impl Render for MediaView {
     }
 }
 
-fn clock(duration: Duration) -> String {
-    let seconds = duration.as_secs_f64();
-    format!("{}:{:05.2}", (seconds / 60.) as u64, seconds % 60.)
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// `m:ss.cc`, or `h:mm:ss.cc` with `hours` (a track an hour or longer).
+fn clock(duration: Duration, hours: bool) -> String {
+    // Whole centiseconds first, so rounding can't show `:60.00`.
+    let centis = (duration.as_secs_f64() * 100.).round() as u64;
+    let (total_seconds, cs) = (centis / 100, centis % 100);
+    let (h, m, s) = (
+        total_seconds / 3600,
+        total_seconds / 60 % 60,
+        total_seconds % 60,
+    );
+    if hours {
+        format!("{h}:{m:02}:{s:02}.{cs:02}")
+    } else {
+        format!("{}:{s:02}.{cs:02}", total_seconds / 60)
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn short_tracks_show_minutes_and_seconds() {
+        assert_eq!(clock(Duration::from_millis(0), false), "0:00.00");
+        assert_eq!(clock(Duration::from_millis(83_450), false), "1:23.45");
+        // Rounds into the next second rather than showing 60.00.
+        assert_eq!(clock(Duration::from_millis(59_999), false), "1:00.00");
+    }
+
+    #[test]
+    fn long_tracks_show_hours() {
+        assert_eq!(clock(Duration::from_secs(3_900), true), "1:05:00.00");
+        assert_eq!(clock(Duration::from_secs(300), true), "0:05:00.00");
+        assert_eq!(
+            clock(Duration::from_millis(36_000_500), true),
+            "10:00:00.50"
+        );
+    }
 }
