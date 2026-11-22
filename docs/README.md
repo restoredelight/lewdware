@@ -11,6 +11,7 @@ The mode API page is generated from `../shared/src/lua/api.lua` using
 
 ## Version manifests
 
-This site hosts the generated version manifests (`src/data/latest.json` and
-`src/data/pack-editor-latest.json`), allowing programs to query the latest
-version of Lewdware and the pack editor, and to get the correct download link.
+This site hosts the generated version manifest (`src/data/latest.json`),
+allowing programs (the config app and the pack editor, which ship in the same
+installers) to query the latest version of Lewdware and get the correct
+download link.

@@ -128,17 +128,8 @@ bounded file handles from the model, including saved archives, rather than start
 6. ~~Port what's missing and work through the caveats below.~~ Done apart from Tab between
    fields. The Tauri editor's **update check** is `Root::check_for_update` in `app.rs`: it asks the
    same manifest as the config app (`docs/src/data/latest.json`, via `shared::updates`) and shows a
-   banner above the window. The installers are shared, so one release, one manifest;
-   `pack-editor-latest.json` is only read by already-released Tauri editors.
-7. Build each installer once and install it. On Windows, `installer.iss`
-   (`RemoveOldTauriInstalls`) now finds the old Tauri `.msi` installs of the config app and the
-   pack editor (uninstall keys with `WindowsInstaller=1` and DisplayName `Lewdware` /
-   `Lewdware Pack Editor`) and removes them with `msiexec /x ... /qn`, elevated (one UAC prompt)
-   when they were installed per machine. **Not yet run on a real machine.** To check: install an
-   old Tauri `.msi` (build one from git history before `6f80fd0`), confirm both entries in Apps,
-   run the new installer (also try `/VERYSILENT`), and confirm the old entries and
-   `C:\Program Files\Lewdware*` are gone and only one Lewdware remains. Declining the UAC
-   prompt must still finish the install; `/LOG=install.log` shows what happened.
+   banner above the window. The installers are shared, so one release, one manifest.
+7. Build each installer once and install it.
 
 ## Known caveats
 
