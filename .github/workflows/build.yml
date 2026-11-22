@@ -330,7 +330,7 @@ jobs:
                 'windows-x64': f'{base}/lewdware_{version}_x86_64.exe',
                 'macos-arm64': f'{base}/lewdware_{version}_arm64.pkg',
                 'macos-x64': f'{base}/lewdware_{version}_x86_64.pkg',
-                'linux-x64-deb': f'{base}/lewdware_{version}_x86_64.deb',
+                'linux-x64-deb': f'{base}/lewdware_{version}_amd64.deb',
                 'linux-x64-rpm': f'{base}/lewdware_{version}_x86_64.rpm',
                 'linux-x64-tar': f'{base}/lewdware_{version}_x86_64.tar.gz',
                 'linux-arm64-deb': f'{base}/lewdware_{version}_arm64.deb',

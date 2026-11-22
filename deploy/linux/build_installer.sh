@@ -230,9 +230,10 @@ EOF
 cp "$STAGE_DIR/DEBIAN/preinst" "$STAGE_DIR/DEBIAN/prerm"
 chmod 755 "$STAGE_DIR/DEBIAN/preinst" "$STAGE_DIR/DEBIAN/prerm"
 
-# 6. Build the Debian Package
+# 6. Build the Debian Package, named with Debian's architecture (amd64, arm64) as apt expects;
+# the rpm and tarball keep uname's (x86_64).
 echo "Building Debian package..."
-dpkg-deb --root-owner-group --build "$STAGE_DIR" "$OUTPUT_DIR/lewdware_${VERSION}_${ARCH}.deb"
+dpkg-deb --root-owner-group --build "$STAGE_DIR" "$OUTPUT_DIR/lewdware_${VERSION}_${DEB_ARCH}.deb"
 echo "Debian package created!"
 
 # 7. Build the RPM Package
