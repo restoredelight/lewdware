@@ -179,10 +179,6 @@ for size in 32 64 128 256 512; do
 done
 
 # 5. Create Debian Package control file
-#
-# The pack editor used to be a package of its own. It is part of this one now: Conflicts makes apt
-# remove the old one, Replaces lets this one take over its files, and Provides keeps anything that
-# depended on it satisfied.
 echo "Creating Debian control file..."
 cat <<EOF > "$STAGE_DIR/DEBIAN/control"
 Package: lewdware
@@ -192,9 +188,6 @@ Priority: optional
 Architecture: ${DEB_ARCH}
 Depends: libasound2, libdbus-1-3, libx11-6, libxi6, libxtst6, libxrandr2, libxcursor1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfreetype6, libvulkan1, libva2, libva-drm2, libdrm2
 Recommends: mesa-vulkan-drivers
-Conflicts: lewdware-pack-editor
-Replaces: lewdware-pack-editor
-Provides: lewdware-pack-editor
 Maintainer: restoredelight <restoreddelight@proton.me>
 Homepage: https://lewdware.net
 Description: Lewdware: the config app, the pack editor, the supervisor, the engine and the lw CLI
@@ -272,9 +265,6 @@ License:        MIT and LGPL-2.1-or-later and BSD-2-Clause and BSD-3-Clause and 
 URL:            https://lewdware.net
 Requires:       alsa-lib, dbus-libs, libX11, libXi, libXtst, libXrandr, libXcursor, libxcb, libxkbcommon, libxkbcommon-x11, freetype, vulkan-loader, libva, libdrm
 Recommends:     mesa-vulkan-drivers
-# The pack editor used to be a package of its own.
-Provides:       lewdware-pack-editor = %{version}-%{release}
-Obsoletes:      lewdware-pack-editor < %{version}-%{release}
 
 %description
 Lewdware, containing the config app, the pack editor, the supervisor, the engine and the lw CLI.

@@ -118,8 +118,7 @@ bounded file handles from the model, including saved archives, rather than start
    installers rather than its own. In releases its code is in the shared core (`core/`), and its
    executable is a launcher that loads it (`launcher/`). Linux: the `.deb`, `.rpm` and tarball
    (`deploy/linux/build_installer.sh`) install `bin/lewdware-pack-editor`, with
-   `com.lewdware.pack-editor.desktop` and icons named after the app id, and replace the old
-   `lewdware-pack-editor` package; the Flatpak is gone. macOS: the `.pkg`
+   `com.lewdware.pack-editor.desktop` and icons named after the app id; the Flatpak is gone. macOS: the `.pkg`
    (`deploy/macos/build_installer.sh`) installs `Lewdware Pack Editor.app` beside
    `Lewdware.app`, whose core it loads; the `.dmg` is gone. Windows: `installer.iss` installs
    `lewdware-pack-editor.exe` with its own icon, Start menu entry and AppUserModelID.
