@@ -747,6 +747,20 @@ impl ContentView {
 
 impl Render for ContentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A link from the inspector's "Used as": show the slots and select the one it names.
+        // The slots exist only once the tab has drawn them, so the focus lands after this render.
+        let revealed = crate::shell::take_reveal(cx, |reveal| {
+            matches!(
+                reveal,
+                crate::shell::Reveal::Wallpaper | crate::shell::Reveal::Splash
+            )
+        });
+        if let Some(reveal) = revealed {
+            self.select_tab(Tab::Slots, window, cx);
+            cx.defer_in(window, move |this, window, cx| {
+                this.slots.reveal(&reveal, window, cx)
+            });
+        }
         let main = match self.tab {
             Tab::Slots => div()
                 .id("content-slots")

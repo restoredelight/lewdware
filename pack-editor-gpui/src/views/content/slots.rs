@@ -54,6 +54,21 @@ impl SlotsState {
         }
     }
 
+    /// Selects the pack-wide slot a link points at.
+    pub(super) fn reveal(
+        &self,
+        reveal: &crate::shell::Reveal,
+        window: &mut Window,
+        cx: &mut Context<ContentView>,
+    ) {
+        let slot = match reveal {
+            crate::shell::Reveal::Wallpaper => &self.wallpaper,
+            crate::shell::Reveal::Splash => &self.splash,
+            crate::shell::Reveal::StageWallpaper(_) => return,
+        };
+        slot.update(cx, |slot, cx| slot.reveal(window, cx));
+    }
+
     pub(super) fn close_picker(&self, cx: &mut Context<ContentView>) {
         for slot in [&self.wallpaper, &self.splash] {
             slot.update(cx, |slot, cx| slot.close_picker(cx));

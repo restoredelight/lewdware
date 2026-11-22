@@ -321,6 +321,23 @@ fn error(path: &str) -> ImportEvent {
 }
 
 #[test]
+fn a_clean_import_is_finished_cleanly_only_once_every_batch_is_done() {
+    let mut progress = ImportProgress::default();
+    assert!(!progress.finished_cleanly(), "nothing ever ran");
+    progress.apply(&ImportEvent::Start { total: 1 });
+    progress.apply(&ImportEvent::FileDone);
+    assert!(!progress.finished_cleanly(), "still running");
+    progress.apply(&ImportEvent::Done);
+    assert!(progress.finished_cleanly());
+    // A new batch during the linger takes over.
+    progress.apply(&ImportEvent::Start { total: 1 });
+    assert!(!progress.finished_cleanly());
+    progress.apply(&ImportEvent::Skipped("a".into()));
+    progress.apply(&ImportEvent::Done);
+    assert!(!progress.finished_cleanly(), "a skip is a report to read");
+}
+
+#[test]
 fn progress_spans_overlapping_batches_and_resets_after() {
     let mut progress = ImportProgress::default();
     progress.apply(&ImportEvent::Start { total: 2 });

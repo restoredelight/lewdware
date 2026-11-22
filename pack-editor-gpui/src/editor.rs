@@ -17,15 +17,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use futures::StreamExt;
-use gpui_kit::{Context, EventEmitter, SharedString};
+use gpui_kit::{Context, EventEmitter, SharedString, Task};
 use pack_editor_core::changes::Changes;
 use pack_editor_core::events::{Events, ImportEvent};
 use pack_editor_core::history;
+use pack_editor_core::pack::ops::content::SlotImport;
 use pack_editor_core::pack::MediaPack;
 use pack_editor_core::session::lifecycle::{
-    media_paths, ConversionWarning, EdgewareMedia, ImportProgress, Imports,
+    media_paths, ConversionWarning, EdgewareMedia, ImportProgress, Imports, CLEAN_IMPORT_LINGER,
 };
 use pack_editor_core::session::{Applied, Session};
+use shared::behaviour::MediaSlot;
 use shared::encode::HardwareEncoder;
 
 use crate::{keep_awake, runtime};
@@ -71,6 +73,8 @@ pub struct Editor {
     /// Imports between being asked for and their pipeline's first event (resolving paths,
     /// waiting on the encoder probe).
     preparing_imports: usize,
+    /// Counting down the import window's last seconds after a clean import.
+    import_linger: Option<Task<()>>,
     /// What the Edgeware converter couldn't carry over, until the author dismisses it.
     pub import_warnings: Vec<ConversionWarning>,
 }
@@ -87,6 +91,7 @@ impl Editor {
             error: None,
             import_progress: ImportProgress::default(),
             preparing_imports: 0,
+            import_linger: None,
             import_warnings: Vec::new(),
         }
     }
@@ -235,6 +240,21 @@ impl Editor {
         .detach();
     }
 
+    /// Imports `path` into a media slot, through the same pipeline (lock and encoder) as the
+    /// batches. Run the future on an executor, then pass its files to
+    /// `Session::slot_filled_by_import`.
+    pub fn import_into_slot(
+        &self,
+        path: PathBuf,
+        slot: MediaSlot,
+    ) -> impl Future<Output = anyhow::Result<SlotImport>> + Send + 'static {
+        self.imports.into_slot(path, slot, async {
+            runtime::blocking(encoder)
+                .await
+                .unwrap_or(HardwareEncoder::SoftwareFallback)
+        })
+    }
+
     /// Streams an Edgeware pack's media in, and keeps the converter's warnings for the dialog.
     pub fn import_edgeware(
         &mut self,
@@ -273,6 +293,7 @@ impl Editor {
             self.import_progress.errors.clear();
         } else {
             self.import_progress = ImportProgress::default();
+            self.import_linger = None;
         }
         cx.notify();
     }
@@ -325,7 +346,31 @@ impl Editor {
         if !changes.is_empty() {
             cx.emit(EditorEvent::Changed(changes));
         }
+        self.linger_after_clean_import(cx);
         cx.notify();
+    }
+
+    /// An import that went cleanly leaves its window up for a few seconds, so the end of it is
+    /// seen, then takes it down. Anything to report (skips, failures) stays until dismissed; a
+    /// new import takes over at once.
+    fn linger_after_clean_import(&mut self, cx: &mut Context<Self>) {
+        if !self.import_progress.finished_cleanly() {
+            self.import_linger = None;
+            return;
+        }
+        if self.import_linger.is_some() {
+            return;
+        }
+        self.import_linger = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CLEAN_IMPORT_LINGER).await;
+            let _ = this.update(cx, |this, cx| {
+                this.import_linger = None;
+                if this.import_progress.finished_cleanly() {
+                    this.import_progress = ImportProgress::default();
+                    cx.notify();
+                }
+            });
+        }));
     }
 }
 

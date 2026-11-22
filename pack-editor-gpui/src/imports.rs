@@ -14,7 +14,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     div, px, AnyElement, App, FocusHandle, FontWeight, Pixels, Point, Render, SharedString, Window,
 };
-use pack_editor_core::session::lifecycle::{warning_kind_label, ConversionWarning, ImportProgress};
+use pack_editor_core::session::lifecycle::{
+    group_warnings, warning_kind_label, ConversionWarning, ImportProgress,
+};
 
 use crate::theme::{self, c};
 use crate::ui::{Button, Size, Variant};
@@ -223,9 +225,10 @@ pub struct ImportWindow {
 }
 
 impl ImportWindow {
-    /// Whether there's anything to show: running, or finished with something to report.
+    /// Whether there's anything to show: running, finished with something to report, or just
+    /// finished (the editor takes it down a few seconds after a clean import).
     pub fn visible(progress: &ImportProgress, preparing: bool) -> bool {
-        preparing || progress.running() || progress.has_report()
+        preparing || progress.running() || progress.has_report() || progress.finished_cleanly()
     }
 
     pub fn render(self) -> impl IntoElement {
@@ -449,11 +452,10 @@ pub fn warnings_dialog(
 ) -> impl IntoElement {
     let on_close = std::rc::Rc::new(on_close);
     let viewport = window.viewport_size();
-    let count = warnings.len();
-    let description = format!(
-        "{} of the Edgeware pack couldn't be converted. The rest of the pack is ready to edit.",
-        plural(count, "part", "parts")
-    );
+    // One row per kind of problem, not one per occurrence.
+    let groups = group_warnings(warnings);
+    let description =
+        "Some parts of the Edgeware pack couldn't be converted. The rest of the pack is ready to edit.";
     let (backdrop_close, key_close, button_close, ok_close) = (
         on_close.clone(),
         on_close.clone(),
@@ -467,9 +469,19 @@ pub fn warnings_dialog(
         .flex()
         .flex_col()
         .gap_2()
-        .children(warnings.iter().map(|warning| {
+        .children(groups.into_iter().map(|group| {
+            let detail = (!group.examples.is_empty()).then(|| {
+                let mut text = format!("For example {}", group.examples.join(", "));
+                if group.more > 0 {
+                    text.push_str(&format!(", and {} more", group.more));
+                }
+                text
+            });
             div()
                 .p_2()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
                 .rounded(theme::RADIUS_SM)
                 .border_1()
                 .border_color(c(theme::BORDER))
@@ -477,12 +489,17 @@ pub fn warnings_dialog(
                 .text_size(px(12.))
                 .child(
                     div()
-                        .mb(px(2.))
                         .text_size(px(11.5))
                         .text_color(c(theme::MUTED))
-                        .child(warning_kind_label(warning.kind)),
+                        .child(warning_kind_label(group.kind)),
                 )
-                .child(warning.message.clone())
+                .child(group.message.clone())
+                .children(detail.map(|text| {
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(c(theme::MUTED))
+                        .child(text)
+                }))
         }));
     let body = div()
         .p_4()

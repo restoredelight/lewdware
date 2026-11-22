@@ -18,6 +18,7 @@ pub mod pack;
 pub mod recents;
 pub mod session;
 pub mod thumbnail;
+pub mod ui_state;
 
 use std::sync::Arc;
 

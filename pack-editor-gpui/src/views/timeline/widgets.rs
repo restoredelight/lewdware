@@ -2,7 +2,7 @@
 //! media slots.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, AnyElement, App, Context, Focusable, FontWeight, SharedString, Window};
+use gpui_kit::{div, px, AnyElement, App, Context, FontWeight, SharedString, Window};
 use shared::behaviour::MediaSlot;
 
 use super::fields::Spec;
@@ -117,7 +117,7 @@ impl TimelineView {
         &mut self,
         spec: SlotSpec,
         current: Option<u64>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = slot_key(&spec.slot);
@@ -135,13 +135,20 @@ impl TimelineView {
                     cx.notify();
                 });
                 self._slot_events.push(subscription);
-                self.slots.insert(key, entity.clone());
+                self.slots.insert(key.clone(), entity.clone());
                 entity
             }
         };
         entity.update(cx, |view, cx| {
             view.set(current, spec.empty_note.clone(), cx)
         });
+        if self.reveal_slot.as_deref() == Some(key.as_str()) {
+            self.reveal_slot = None;
+            let slot = entity.clone();
+            cx.defer_in(window, move |_, window, cx| {
+                slot.update(cx, |slot, cx| slot.reveal(window, cx))
+            });
+        }
 
         div()
             .flex()
@@ -191,8 +198,8 @@ impl TimelineView {
             window,
             cx,
         );
-        let typed = input.read(cx).value().trim().to_lowercase();
-        let focused = input.read(cx).focus_handle(cx).is_focused(window);
+        let typed = input.value(cx).trim().to_lowercase();
+        let focused = input.is_focused(window, cx);
 
         let chips: Vec<AnyElement> = tags
             .iter()
@@ -260,7 +267,7 @@ impl TimelineView {
                             gpui_kit::MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                input.update(cx, |input, cx| input.set_value("", window, cx));
+                                input.set_value(String::new(), window, cx);
                                 pick(this, name.clone(), true, cx);
                             }),
                         )

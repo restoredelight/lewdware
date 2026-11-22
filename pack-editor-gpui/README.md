@@ -125,9 +125,11 @@ bounded file handles from the model, including saved archives, rather than start
    `lewdware-pack-editor.exe` with its own icon, Start menu entry and AppUserModelID, and
    uninstalls the old separate install.
 5. ~~Delete `pack-editor/` and the parts of `shared-ui/` only it used.~~ Done.
-6. Port what's missing and work through the caveats below. Beyond "Not ported yet", the Tauri
-   editor also had an **update check** (`commands/update.rs`, against
-   `docs/src/data/pack-editor-latest.json`) that this one doesn't.
+6. ~~Port what's missing and work through the caveats below.~~ Done apart from Tab between
+   fields. The Tauri editor's **update check** is `Root::check_for_update` in `app.rs`: it asks the
+   same manifest as the config app (`docs/src/data/latest.json`, via `shared::updates`) and shows a
+   banner above the window. The installers are shared, so one release, one manifest;
+   `pack-editor-latest.json` is only read by already-released Tauri editors.
 7. Build each installer once and install it. On Windows, `installer.iss`
    (`RemoveOldTauriInstalls`) now finds the old Tauri `.msi` installs of the config app and the
    pack editor (uninstall keys with `WindowsInstaller=1` and DisplayName `Lewdware` /
@@ -151,25 +153,19 @@ bounded file handles from the model, including saved archives, rather than start
   the field unfocused. Ctrl+Z inside a focused field undoes the field's text, not the pack.
 - **Bulk edits run on the UI thread**: tagging, removing or restricting a stage across a
   10,000-file pack blocks for 100-200 ms until `Editor` can run writes in the background.
-- **Not ported yet:**
-  - the right-click menu on library tiles (everything in it is reachable from the keyboard and
-    the inspector);
-  - play buttons on Audio rows (the inspector's preview is the player);
-  - "Used as" links and the stage wallpaper link switch view but don't select the slot;
-  - the stage's entry notification is a one-line field (Tauri used a two-row textarea);
-  - the import window disappears straight after a clean import instead of staying for 3 s;
-  - pacing for held arrow keys (`keyRepeat.ts`), so they move at the OS repeat rate;
-  - remembering the last media tab and each tab's scroll position;
-  - Tab between fields.
+- **Not ported yet:** Tab between fields (another agent's focus/keyboard pass).
+- **Not verified end to end:** a held arrow key's pacing (the headless X server doesn't
+  auto-repeat; `key_repeat.rs` is unit-tested), the 3 s linger of a clean import (unit-tested
+  `ImportProgress::finished_cleanly`; the headless check has no media it can encode), and a stage
+  wallpaper link's focus edge.
 - **The placement frame's popup** draws the live preview, not a thumbnail, so a video plays in
   it, without its controls. The Svelte editor showed a still.
 - **Icons are opt-in:** gpui-kit embeds only its own ~100 Lucide icons. Any other icon has to be
   listed in `shared-gpui/src/icons.rs`'s `ExtraIcons`, or it renders as nothing.
-- **Upload locks:** `ops::content::import_into_slot` has its own upload lock and encoder probe,
-  separate from the shell's import pipeline; they should share one.
 - **The window icon comes from the installers**, as with config-gpui: a `cargo run` build on
   Linux shows a generic icon.
-- **A failed edit's message** stays in the toolbar until the next successful edit or a click.
+- **A failed edit's message** stays in the toolbar until the next successful edit or until it's
+  dismissed (its close button); that's deliberate, an error that vanished could be missed.
 - **Worktrees sharing one `CARGO_TARGET_DIR`** can compile against each other's
   `pack-editor-core` (identical artifact hashes). Use separate target dirs, or
   `CARGO_INCREMENTAL=0` plus touching the crate roots.

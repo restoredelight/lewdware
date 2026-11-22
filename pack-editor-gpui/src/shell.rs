@@ -55,6 +55,26 @@ impl View {
         }
     }
 
+    pub fn is_media(self) -> bool {
+        matches!(self, View::Popups | View::Audio | View::AllMedia)
+    }
+
+    /// The media tabs' names in `pack_editor_core::ui_state`.
+    fn media_slug(self) -> Option<&'static str> {
+        match self {
+            View::Popups => Some("popups"),
+            View::Audio => Some("audio"),
+            View::AllMedia => Some("all-media"),
+            _ => None,
+        }
+    }
+
+    fn from_media_slug(slug: &str) -> Option<View> {
+        [View::Popups, View::Audio, View::AllMedia]
+            .into_iter()
+            .find(|view| view.media_slug() == Some(slug))
+    }
+
     /// What the view shows, so it redraws only when that changes.
     fn scopes(self) -> Scopes {
         match self {
@@ -122,9 +142,41 @@ struct CurrentShell(WeakEntity<Shell>);
 
 impl Global for CurrentShell {}
 
+/// A slot a link into another view means to land on: the view switches to the page that has it
+/// and selects it (focuses its row), which is what the inspector's "Used as" and the stage
+/// wallpaper link promise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reveal {
+    /// The pack's wallpaper, on Content's "Wallpaper and splash" tab.
+    Wallpaper,
+    /// The pack's splash, likewise.
+    Splash,
+    /// A stage's wallpaper, on the Timeline's stage (its Start tab).
+    StageWallpaper(String),
+}
+
+/// What the next view to show should select, set by [`show_view_revealing`]. Taken by the view
+/// that wants it as it renders ([`take_reveal`]); any other switch clears it, so it never lands
+/// on a later, unrelated visit.
+#[derive(Default)]
+struct PendingReveal(Option<Reveal>);
+
+impl Global for PendingReveal {}
+
 /// Switches the open pack's window to `view`. Deferred, so a view can call it from its own
 /// handlers even though switching may drop it (see `Shell::show`).
 pub fn show_view(view: View, _window: &mut Window, cx: &mut App) {
+    cx.set_global(PendingReveal(None));
+    switch(view, cx);
+}
+
+/// [`show_view`], then selects `reveal` in it.
+pub fn show_view_revealing(view: View, reveal: Reveal, _window: &mut Window, cx: &mut App) {
+    cx.set_global(PendingReveal(Some(reveal)));
+    switch(view, cx);
+}
+
+fn switch(view: View, cx: &mut App) {
     let Some(shell) = cx
         .try_global::<CurrentShell>()
         .and_then(|current| current.0.upgrade())
@@ -132,6 +184,15 @@ pub fn show_view(view: View, _window: &mut Window, cx: &mut App) {
         return;
     };
     cx.defer(move |cx| shell.update(cx, |shell, cx| shell.show(view, cx)));
+}
+
+/// Takes the pending reveal if `wants` it, so the view lands on it once.
+pub fn take_reveal(cx: &mut App, wants: impl Fn(&Reveal) -> bool) -> Option<Reveal> {
+    let pending = cx.try_global::<PendingReveal>()?.0.as_ref()?;
+    if !wants(pending) {
+        return None;
+    }
+    cx.default_global::<PendingReveal>().0.take()
 }
 
 /// The import window's own state; what it shows comes from the editor.
@@ -181,7 +242,12 @@ impl Shell {
         });
         Self {
             editor,
-            view: View::Popups,
+            // A pack opens on the media tab that was last shown, as the Tauri editor's did.
+            view: pack_editor_core::ui_state::load()
+                .last_media_tab
+                .as_deref()
+                .and_then(View::from_media_slug)
+                .unwrap_or(View::Popups),
             views: HashMap::new(),
             import_window: ImportWindowState::default(),
             warnings_focus: cx.focus_handle(),
@@ -238,10 +304,18 @@ impl Shell {
     fn switch_to(&mut self, view: View, cx: &mut Context<Self>) {
         // Media tabs own live previews. Drop them on navigation so hidden audio, decoder threads
         // and the last atlas image are released.
-        if self.view != view && matches!(self.view, View::Popups | View::Audio | View::AllMedia) {
+        if self.view != view && self.view.is_media() {
             self.views.remove(&self.view);
         }
         self.view = view;
+        if let Some(slug) = view.media_slug() {
+            // Only a preference: off the UI thread, and a failure is only logged.
+            std::thread::spawn(move || {
+                if let Err(error) = pack_editor_core::ui_state::remember_media_tab(slug) {
+                    tracing::warn!("couldn't remember the media tab: {error:#}");
+                }
+            });
+        }
         cx.notify();
     }
 
@@ -417,19 +491,38 @@ impl Shell {
                     .child("Couldn't save")
                     .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             }))
+            // A failed edit stays until the next edit lands or it's dismissed: an error that
+            // vanished by itself could be missed, and the cause is often what to do next. The
+            // line is cut to fit, so the whole message is in its tooltip, and the close button
+            // says it can be dismissed.
             .children(error.map(|error| {
+                let full = error.clone();
                 div()
                     .id("edit-error")
                     .ml_2()
                     .min_w_0()
-                    .truncate()
-                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .text_color(c(theme::DANGER))
                     .text_size(px(12.))
-                    .child(error)
-                    .on_click(move |_, _, cx| {
-                        dismiss.update(cx, |editor, cx| editor.dismiss_error(cx))
-                    })
+                    .child(
+                        div()
+                            .id("edit-error-text")
+                            .min_w_0()
+                            .truncate()
+                            .child(error)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(full.clone()).build(window, cx)
+                            }),
+                    )
+                    .child(
+                        IconButton::new("dismiss-edit-error", IconName::Close, "Dismiss").on_click(
+                            move |_, _, cx| {
+                                dismiss.update(cx, |editor, cx| editor.dismiss_error(cx))
+                            },
+                        ),
+                    )
             }))
             .child(div().flex_1())
             .child(

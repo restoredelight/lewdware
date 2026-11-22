@@ -161,6 +161,8 @@ pub struct TimelineView {
     /// "Switch to a specific track" was chosen for this stage, and no track is picked yet.
     audio_picker_stage: Option<String>,
     stage_tab: StageTab,
+    /// The slot (by `slot_key`) a link asked to select, once its row has been drawn.
+    reveal_slot: Option<String>,
     /// The Content tab's view, made the first time it's shown.
     content: Option<Entity<content::StageContent>>,
     /// How many files each stage has, by id, for the stage list. Dropped when the timeline, the
@@ -203,6 +205,7 @@ impl TimelineView {
             removing: None,
             audio_picker_stage: None,
             stage_tab: StageTab::default(),
+            reveal_slot: None,
             content: None,
             file_counts: None,
             _changes,
@@ -670,6 +673,18 @@ impl TimelineView {
 
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A link to a stage's wallpaper (the inspector's "Used as"): select the stage, show its
+        // Start tab, and select the slot once it has drawn.
+        let revealed = crate::shell::take_reveal(cx, |reveal| {
+            matches!(reveal, crate::shell::Reveal::StageWallpaper(_))
+        });
+        if let Some(crate::shell::Reveal::StageWallpaper(stage)) = revealed {
+            self.select(stage.clone(), window, cx);
+            self.stage_tab = StageTab::Start;
+            self.reveal_slot = Some(crate::views::media_slot::slot_key(
+                &shared::behaviour::MediaSlot::StageWallpaper { stage },
+            ));
+        }
         self.begin_fields();
         let snapshot = match Snapshot::read(self.editor.read(cx).session()) {
             Ok(snapshot) => snapshot,

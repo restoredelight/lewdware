@@ -11,7 +11,7 @@
 
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, AnyElement, Context, Entity, Focusable, FontWeight, SharedString, Window};
+use gpui_kit::{div, px, AnyElement, Context, Entity, FontWeight, SharedString, Window};
 use pack_editor_core::pack::ops::timeline::{self as ops, StageAudioMode};
 use shared::behaviour::editor as queries;
 use shared::behaviour::{EndStrategy, EventKind, EventSchedule, Interval, MediaSlot, Stage};
@@ -395,7 +395,7 @@ impl TimelineView {
             window,
             cx,
         );
-        let name_focused = input.read(cx).focus_handle(cx).is_focused(window);
+        let name_focused = input.is_focused(window, cx);
         let action = |name: &'static str, label: &'static str| {
             Button::new(SharedString::from(format!("{id}-{name}")), label)
                 .variant(Variant::Quiet)
@@ -604,7 +604,8 @@ impl TimelineView {
                 format!("{id}-entry-notification"),
                 stage.on_enter.notification.clone().unwrap_or_default(),
             )
-            .placeholder("No notification"),
+            .placeholder("No notification")
+            .rows(2, 6),
             move |this, text, cx| {
                 let text = text.trim().to_string();
                 this.apply(cx, |session| {
