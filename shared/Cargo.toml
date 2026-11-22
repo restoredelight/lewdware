@@ -7,7 +7,7 @@ edition = "2024"
 mlua = ["dep:mlua"]
 ipc = ["dep:interprocess", "dep:blocking", "dep:async-channel", "dep:async-io"]
 # Media probing and encoding (`encode::file_info`, `encode_file`, ...) on the linked ffmpeg
-# libraries. Only the pack editor and the converter need it.
+# libraries. Only the pack editor, `lw` and the converter need it.
 encode = ["dep:ffmpeg-next", "dep:image"]
 
 [dependencies]

@@ -16,6 +16,8 @@ use file::PackFile;
 pub use working_copy::SqliteConnectionManager;
 use working_copy::{Commit, WorkingCopy};
 
+#[doc(inline)]
+pub use crate::pack::ops::library::Replacement;
 pub use behaviour::behaviour_edit_on;
 pub use compact::{CompactWhen, Compacted};
 pub use edit::{inspect, Committed, Inspected, OpenOptions as EditOptions, PackEdit, Unused};
@@ -1290,7 +1292,7 @@ fn sync_parent_directory(path: &Path) -> io::Result<()> {
 /// Produces the next name to try after `name` collided with an existing file: appends
 /// " (1)" before the extension, or bumps an existing " (n)" suffix to " (n+1)" so repeated
 /// collisions count up instead of piling up " (1) (1) (1)"-style.
-fn next_candidate_name(name: &str) -> String {
+pub fn next_candidate_name(name: &str) -> String {
     let (base, ext) = match name.rsplit_once('.') {
         Some((base, ext)) if !base.is_empty() => (base, Some(ext)),
         _ => (name, None),

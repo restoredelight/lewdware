@@ -65,8 +65,9 @@ export PKG_CONFIG_PATH="$PWD/build/ffmpeg-static/lib/pkgconfig${PKG_CONFIG_PATH:
 # 1. Compile all applications
 echo "🔨 Compiling applications..."
 # A development lw, only to build the default modes: the config app, in the core, embeds them, so
-# they come first. The lw that ships is the core's (launcher-lw, below).
-cargo build -p lw --release
+# they come first. Without `lw pack` (`--no-default-features`), which links FFmpeg: this build
+# isn't the static one. The lw that ships is the core's (launcher-lw, below).
+cargo build -p lw --release --no-default-features
 
 echo "🔨 Building default modes..."
 for mode in sandbox experience; do

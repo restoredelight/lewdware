@@ -29,6 +29,81 @@ pub fn remove_files(store: &impl Store, ids: &[u64]) -> Result<()> {
     })
 }
 
+/// New content for a file already in the pack, for [`replace_media`]: where it is in the pack,
+/// and what it is.
+#[derive(Debug, Clone)]
+pub struct Replacement {
+    pub info: shared::encode::FileInfo,
+    /// The source file's hash (`media.hash`, unique in the pack).
+    pub hash: blake3::Hash,
+    pub offset: u64,
+    pub length: u64,
+    pub thumbnail_length: Option<u64>,
+}
+
+/// Points file `id` at new content (`design/lw-pack.md`, "`replace_media`"): its place in the
+/// pack, hash and file info change, and it keeps its id, so its tags, artists, slots and every
+/// reference to it stay. Its name keeps its stem and takes `extension`, when that's given and
+/// differs.
+///
+/// With `lw`'s store the old content is garbage as soon as this commits. The editor's store
+/// records the old values, so undo puts them back, but the editor doesn't use this yet: its
+/// garbage accounting would have to keep the old bytes for that undo (they're referenced only
+/// from history).
+pub fn replace_media(
+    store: &impl Store,
+    id: u64,
+    replacement: &Replacement,
+    extension: Option<&str>,
+) -> Result<()> {
+    let parts = replacement.info.to_parts();
+    store.write("Replace media item", 0, &[id], |tx| {
+        let name: String = tx
+            .query_row(
+                "SELECT file_name FROM live_media WHERE id = ?",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("media {id} isn't in the pack"))?;
+        let name = match extension {
+            Some(extension) => with_extension(&name, extension),
+            None => name,
+        };
+        tx.execute(
+            "UPDATE media SET file_name = ?, file_type = ?, width = ?, height = ?,
+                              transparent = ?, duration = ?, audio = ?, hash = ?,
+                              \"offset\" = ?, length = ?, thumbnail_length = ?
+             WHERE id = ?",
+            params![
+                name,
+                parts.file_type.as_str(),
+                parts.width,
+                parts.height,
+                parts.transparent,
+                parts.duration,
+                parts.audio,
+                replacement.hash.as_bytes(),
+                replacement.offset,
+                replacement.length,
+                replacement.thumbnail_length,
+                id,
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+/// `name` with its extension (what follows the last `.`, if anything precedes it) replaced by
+/// `extension`, or `extension` added.
+fn with_extension(name: &str, extension: &str) -> String {
+    let stem = match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => name,
+    };
+    format!("{stem}.{extension}")
+}
+
 /// Renames one file. A name another file already has is refused with a message rather than
 /// adjusted: the author typed it, and a silently different name would be a surprise.
 pub fn set_file_name(store: &impl Store, id: u64, name: &str) -> Result<()> {

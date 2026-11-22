@@ -40,6 +40,66 @@ pub fn core_dir() -> Option<PathBuf> {
     .clone()
 }
 
+/// Points image encoding at the avifenc sidecar the installers ship, if there is one (otherwise
+/// `shared::encode` looks on `PATH`). For the apps that encode: the pack editor and `lw`.
+#[cfg(feature = "encode")]
+pub fn use_bundled_avifenc() {
+    for dir in avifenc_dirs() {
+        let avifenc = dir.join(format!("lewdware-avifenc{}", std::env::consts::EXE_SUFFIX));
+        if avifenc.exists() {
+            crate::encode::init_avifenc_path(avifenc);
+            return;
+        }
+    }
+}
+
+/// Where each package puts the avifenc sidecar:
+///
+/// - Windows: `binaries\` in the install directory, beside the shared core (and the `.exe`).
+/// - Linux (`.deb`, `.rpm`, tarball): `lib/lewdware/binaries/`, beside the shared core.
+/// - macOS: the pack editor's own `Contents/Resources/binaries/`. The editor finds it from its
+///   `Contents/MacOS/`; `lw`, in `Lewdware.app`, in the pack editor's app beside it.
+///
+/// Debug builds also look in `pack-editor-gpui/binaries/`, where the `deploy/*/*_avifenc_sidecar`
+/// scripts put it.
+#[cfg(feature = "encode")]
+fn avifenc_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = core_dir() {
+        dirs.push(dir.join("binaries"));
+        // Lewdware.app/Contents/Frameworks -> /Applications/Lewdware Pack Editor.app.
+        if let Some(applications) = dir
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+        {
+            dirs.push(
+                applications
+                    .join("Lewdware Pack Editor.app")
+                    .join("Contents")
+                    .join("Resources")
+                    .join("binaries"),
+            );
+        }
+    }
+    if let Some(contents) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.canonicalize().ok())
+        .and_then(|exe| Some(exe.parent()?.parent()?.to_owned()))
+    {
+        dirs.push(contents.join("Resources").join("binaries"));
+    }
+    if cfg!(debug_assertions) {
+        dirs.push(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("pack-editor-gpui")
+                .join("binaries"),
+        );
+    }
+    dirs
+}
+
 /// The file of the module (executable or shared library) that `address` is in.
 #[cfg(unix)]
 fn loaded_from(address: *const ()) -> Option<PathBuf> {

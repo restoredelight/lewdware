@@ -106,7 +106,7 @@ bounded file handles from the model, including saved archives, rather than start
 
 1. ~~Rename the package and binary to `lewdware-pack-editor`~~ (the Tauri app's binary name, so
    the desktop entry and anything scripted against it keep working). Done.
-2. ~~Find the sidecars where the installers put them.~~ Done: `lib.rs`'s `sidecar_dirs` looks in
+2. ~~Find the sidecars where the installers put them.~~ Done: `shared::binaries::avifenc_dirs` looks in
    `binaries/` beside the shared core (Windows: the install directory; Linux:
    `lib/lewdware/binaries`), in `../Resources/binaries` from the executable (macOS), and debug
    builds in this crate's `binaries/`.

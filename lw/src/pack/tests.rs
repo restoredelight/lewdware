@@ -294,7 +294,7 @@ fn a_command_is_one_commit_or_none() {
 #[test]
 fn rm_removes_media_and_notes_the_space_it_leaves() {
     let dir = Dir::new();
-    let pack = dir.pack_with(&["a.ogg", "b.ogg", "c.mp3"], 100_000);
+    let pack = dir.pack_with(&["a.ogg", "b.ogg", "c.mp3"], 1_000_000);
     let output = dir.ok(&["rm", "{}/pack.lwpack", "*.ogg"]);
     assert_eq!(output.out, "removed 2 files\n");
     assert!(
@@ -378,4 +378,319 @@ fn edits_are_refused_while_the_editor_has_the_pack_open_but_reads_are_not() {
     assert_eq!(names(&dir, &["ls", "{}/pack.lwpack"]), ["a.ogg"]);
     dir.ok(&["info", "{}/pack.lwpack"]);
     smol::block_on(editor.close());
+}
+
+/// A short WAV file at `path`: a tone at `hz`, so different tones are different content.
+fn wav(path: &std::path::Path, hz: u32) {
+    const RATE: u32 = 8000;
+    let samples: Vec<i16> = (0..RATE / 4)
+        .map(|i| {
+            let t = i as f64 / RATE as f64;
+            ((t * hz as f64 * std::f64::consts::TAU).sin() * 8000.0) as i16
+        })
+        .collect();
+    let data_len = samples.len() as u32 * 2;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    bytes.extend_from_slice(&1u16.to_le_bytes()); // mono
+    bytes.extend_from_slice(&RATE.to_le_bytes());
+    bytes.extend_from_slice(&(RATE * 2).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+/// `pack.lwpack`, empty.
+fn empty_pack(dir: &Dir) -> PathBuf {
+    dir.pack_with(&[], 0)
+}
+
+fn ids(path: &std::path::Path) -> Vec<(String, u64, String)> {
+    let index = inspect(path).unwrap().index;
+    let mut files: Vec<_> = read_files(&index, None)
+        .unwrap()
+        .into_iter()
+        .map(|file| (file.file_name, file.id, file.hash))
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn add_encodes_files_and_folders_in_one_commit() {
+    let dir = Dir::new();
+    let pack = empty_pack(&dir);
+    wav(&dir.path("one.wav"), 220);
+    wav(&dir.path("folder/two.wav"), 330);
+    wav(&dir.path("folder/deeper/three.wav"), 440);
+    fs::write(dir.path("folder/.DS_Store"), b"junk").unwrap();
+    fs::write(dir.path("folder/notes.txt"), b"not media").unwrap();
+    let seq = inspect(&pack).unwrap().header.seq;
+
+    let output = dir.ok(&[
+        "add",
+        "{}/pack.lwpack",
+        "{}/one.wav",
+        "{}/folder",
+        "--tag",
+        "feet",
+        "--tag",
+        "toes",
+    ]);
+    assert_eq!(
+        output.out,
+        "added one.wav\nadded three.wav\nadded two.wav\n"
+    );
+    // The new pack's first index is garbage now, but too little to mention.
+    assert_eq!(output.err, "");
+    assert_eq!(inspect(&pack).unwrap().header.seq, seq + 1);
+    assert_eq!(
+        names(&dir, &["ls", "{}/pack.lwpack", "--tagged", "toes"]),
+        ["one.wav", "three.wav", "two.wav"]
+    );
+    let json: Value =
+        serde_json::from_str(&dir.ok(&["ls", "{}/pack.lwpack", "one.wav", "--json"]).out).unwrap();
+    assert_eq!(json[0]["type"], "audio");
+    assert_eq!(json[0]["tags"], serde_json::json!(["feet", "toes"]));
+    // The engine reads what went in.
+    let index = inspect(&pack).unwrap().index;
+    let hash = shared::encode::hash_file(&dir.path("one.wav")).unwrap();
+    let file = read_files(&index, None)
+        .unwrap()
+        .into_iter()
+        .find(|file| file.file_name == "one.wav")
+        .unwrap();
+    assert_eq!(file.hash, hash.to_string());
+    assert!(file.size > 0);
+}
+
+#[test]
+fn add_skips_content_the_pack_has_already() {
+    let dir = Dir::new();
+    empty_pack(&dir);
+    wav(&dir.path("a.wav"), 220);
+    fs::copy(dir.path("a.wav"), dir.path("b.wav")).unwrap();
+    dir.ok(&["add", "{}/pack.lwpack", "{}/a.wav"]);
+    let output = dir.ok(&["add", "{}/pack.lwpack", "{}/b.wav", "{}/a.wav"]);
+    let folder = dir.tmp.path().display().to_string();
+    assert_eq!(
+        output.out,
+        format!(
+            "skipped {folder}/b.wav: already in the pack as a.wav\n\
+             skipped {folder}/a.wav: already in the pack as a.wav\n"
+        )
+    );
+    assert_eq!(names(&dir, &["ls", "{}/pack.lwpack"]), ["a.wav"]);
+
+    // And within one invocation.
+    wav(&dir.path("c.wav"), 330);
+    fs::copy(dir.path("c.wav"), dir.path("d.wav")).unwrap();
+    let json: Value = serde_json::from_str(
+        &dir.ok(&["add", "{}/pack.lwpack", "{}/c.wav", "{}/d.wav", "--json"])
+            .out,
+    )
+    .unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!([
+            {"input": format!("{folder}/c.wav"), "result": "added", "name": "c.wav"},
+            {"input": format!("{folder}/d.wav"), "result": "skipped", "existing": "c.wav"},
+        ])
+    );
+}
+
+#[test]
+fn a_name_clash_is_refused_before_anything_is_added() {
+    let dir = Dir::new();
+    let pack = empty_pack(&dir);
+    wav(&dir.path("x.wav"), 220);
+    dir.ok(&["add", "{}/pack.lwpack", "{}/x.wav"]);
+    wav(&dir.path("other/x.wav"), 330);
+    wav(&dir.path("a/y.wav"), 440);
+    wav(&dir.path("b/y.wav"), 550);
+    wav(&dir.path("fine.wav"), 660);
+    let before = fs::read(&pack).unwrap();
+
+    let error = dir.fails(&[
+        "add",
+        "{}/pack.lwpack",
+        "{}/fine.wav",
+        "{}/other/x.wav",
+        "{}/a/y.wav",
+        "{}/b/y.wav",
+    ]);
+    assert!(
+        error.contains("other/x.wav: the pack has a different file named x.wav"),
+        "{error}"
+    );
+    assert!(error.contains("a/y.wav and "), "{error}");
+    assert!(error.contains("nothing was added"), "{error}");
+    assert_eq!(fs::read(&pack).unwrap(), before);
+}
+
+#[test]
+fn rename_adds_a_clashing_file_under_a_new_name() {
+    let dir = Dir::new();
+    empty_pack(&dir);
+    wav(&dir.path("x.wav"), 220);
+    dir.ok(&["add", "{}/pack.lwpack", "{}/x.wav"]);
+    wav(&dir.path("a/x.wav"), 330);
+    wav(&dir.path("b/x.wav"), 440);
+    let output = dir.ok(&[
+        "add",
+        "{}/pack.lwpack",
+        "{}/a/x.wav",
+        "{}/b/x.wav",
+        "--rename",
+    ]);
+    let folder = dir.tmp.path().display().to_string();
+    assert_eq!(
+        output.out,
+        format!(
+            "added x (1).wav (from {folder}/a/x.wav)\nadded x (2).wav (from {folder}/b/x.wav)\n"
+        )
+    );
+    assert_eq!(
+        names(&dir, &["ls", "{}/pack.lwpack"]),
+        ["x (1).wav", "x (2).wav", "x.wav"]
+    );
+}
+
+#[test]
+fn replace_keeps_the_file_and_what_refers_to_it() {
+    let dir = Dir::new();
+    let pack = empty_pack(&dir);
+    wav(&dir.path("x.wav"), 220);
+    dir.ok(&["add", "{}/pack.lwpack", "{}/x.wav", "--tag", "feet"]);
+    let before = ids(&pack);
+    wav(&dir.path("new/x.wav"), 330);
+
+    let output = dir.ok(&["add", "{}/pack.lwpack", "{}/new/x.wav", "--replace"]);
+    assert_eq!(output.out, "replaced x.wav\n");
+    let after = ids(&pack);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].1, before[0].1, "the same file");
+    assert_ne!(after[0].2, before[0].2, "with new content");
+    assert_eq!(
+        after[0].2,
+        shared::encode::hash_file(&dir.path("new/x.wav"))
+            .unwrap()
+            .to_string()
+    );
+    assert_eq!(tags(&pack, "x.wav"), ["feet"]);
+}
+
+#[test]
+fn a_file_that_isnt_media_fails_the_whole_add() {
+    let dir = Dir::new();
+    let pack = empty_pack(&dir);
+    wav(&dir.path("good.wav"), 220);
+    fs::write(dir.path("bad.wav"), b"not really a wav").unwrap();
+    let before = fs::read(&pack).unwrap();
+    let error = dir.fails(&["add", "{}/pack.lwpack", "{}/good.wav", "{}/bad.wav"]);
+    assert!(error.contains("bad.wav"), "{error}");
+    assert!(error.contains("nothing was added"), "{error}");
+    assert_eq!(fs::read(&pack).unwrap(), before);
+
+    let error = dir.fails(&["add", "{}/pack.lwpack", "{}/missing.wav"]);
+    assert!(error.contains("missing.wav doesn't exist"), "{error}");
+    // Nothing staged is left beside the pack.
+    let left: Vec<_> = fs::read_dir(dir.tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".lw-add-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+mod planning {
+    use super::super::add::{Action, Clash, Input, plan};
+    use pack_editor_core::pack::MediaFile;
+    use shared::encode::FileInfo;
+    use std::path::PathBuf;
+
+    fn input(path: &str, content: &str) -> Input {
+        let path = PathBuf::from(path);
+        Input {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            hash: blake3::hash(content.as_bytes()),
+            path,
+        }
+    }
+
+    fn existing(id: u64, name: &str, content: &str) -> MediaFile {
+        MediaFile {
+            id,
+            file_info: FileInfo::Audio { duration: 1.0 },
+            file_name: name.to_string(),
+            hash: blake3::hash(content.as_bytes()).to_string(),
+            tags: vec![],
+            artists: vec![],
+            source_url: None,
+            size: 1,
+            popup_eligible: false,
+            explicit_only: false,
+            audio_role: None,
+        }
+    }
+
+    fn add(name: &str) -> Action {
+        Action::Add {
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn renaming_skips_names_earlier_inputs_took() {
+        let actions = plan(
+            &[
+                input("a/x.ogg", "1"),
+                input("b/x (1).ogg", "2"),
+                input("c/x.ogg", "3"),
+            ],
+            &[existing(1, "x.ogg", "0")],
+            Clash::Rename,
+        )
+        .unwrap();
+        assert_eq!(
+            actions,
+            [add("x (1).ogg"), add("x (2).ogg"), add("x (3).ogg")]
+        );
+    }
+
+    #[test]
+    fn two_inputs_cant_replace_one_file() {
+        let error = plan(
+            &[input("a/x.ogg", "1"), input("b/x.ogg", "2")],
+            &[existing(1, "x.ogg", "0")],
+            Clash::Replace,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("would both be x.ogg"), "{error}");
+        let actions = plan(
+            &[input("a/x.ogg", "1")],
+            &[existing(7, "x.ogg", "0")],
+            Clash::Replace,
+        )
+        .unwrap();
+        assert_eq!(
+            actions,
+            [Action::Replace {
+                id: 7,
+                name: "x.ogg".into()
+            }]
+        );
+    }
 }

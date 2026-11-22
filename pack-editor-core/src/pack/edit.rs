@@ -15,6 +15,7 @@
 use std::{fs, io};
 
 use rusqlite::MAIN_DB;
+use shared::encode::EncodedFile;
 use shared::pack::{Header, ReadError};
 
 use super::compact::{self, should_compact, Footprint};
@@ -398,6 +399,95 @@ impl PackEdit {
         replace_file(file, to)?;
         sync_parent_directory(to)?;
         Ok(header)
+    }
+
+    /// Appends an encoded file (and its thumbnail) at the tail. Blocking.
+    fn append_encoded(&self, encoded: &EncodedFile) -> Result<(u64, u64, Option<u64>)> {
+        use std::io::Read;
+        let length = fs::metadata(&encoded.path)?.len();
+        let thumbnail = encoded.thumbnail.as_deref();
+        let appended = self.file.append_blocking(|output| {
+            let mut input = fs::File::open(&encoded.path)?;
+            let copied = io::copy(&mut (&mut input).take(length), output)?;
+            if copied != length {
+                bail!(
+                    "{} changed size while it was being added",
+                    encoded.path.display()
+                );
+            }
+            if let Some(thumbnail) = thumbnail {
+                io::Write::write_all(output, thumbnail)?;
+            }
+            Ok(length + thumbnail.map_or(0, |bytes| bytes.len() as u64))
+        })?;
+        let offset = appended.offset();
+        // Kept at once: until this commits, nothing past the opened commit is kept anyway (a
+        // dropped edit cuts it all off).
+        appended.keep();
+        Ok((offset, length, thumbnail.map(|bytes| bytes.len() as u64)))
+    }
+
+    /// Adds an encoded file to the pack as `file_name`, with the artists and source the encode
+    /// found in it. `hash` is the source file's. Fails if the pack has a file with that hash or
+    /// that name: the caller decides what a clash means. Returns its id. Blocking.
+    pub fn add_encoded(
+        &mut self,
+        encoded: &EncodedFile,
+        file_name: &str,
+        hash: &blake3::Hash,
+    ) -> Result<u64> {
+        let (offset, length, thumbnail_length) = self.append_encoded(encoded)?;
+        let parts = encoded.info.to_parts();
+        let id = self.store().write("Add media item", 0, &[], |tx| {
+            Ok(tx.query_row(
+                "INSERT INTO media (file_name, file_type, width, height, transparent, duration,
+                                    audio, hash, source_url, \"offset\", length, thumbnail_length)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                params![
+                    file_name,
+                    parts.file_type.as_str(),
+                    parts.width,
+                    parts.height,
+                    parts.transparent,
+                    parts.duration,
+                    parts.audio,
+                    hash.as_bytes(),
+                    encoded.source_url,
+                    offset,
+                    length,
+                    thumbnail_length,
+                ],
+                |row| row.get::<_, u64>(0),
+            )?)
+        })?;
+        for artist in &encoded.artists {
+            ops::add_artist_to_files(&self.store(), &[id], artist)?;
+        }
+        Ok(id)
+    }
+
+    /// Points file `id` at an encoded file's content instead of its own (`ops::library::
+    /// replace_media`), keeping everything else about it. Blocking.
+    pub fn replace_with_encoded(
+        &mut self,
+        id: u64,
+        encoded: &EncodedFile,
+        hash: &blake3::Hash,
+        extension: Option<&str>,
+    ) -> Result<()> {
+        let (offset, length, thumbnail_length) = self.append_encoded(encoded)?;
+        ops::library::replace_media(
+            &self.store(),
+            id,
+            &ops::library::Replacement {
+                info: encoded.info.clone(),
+                hash: *hash,
+                offset,
+                length,
+                thumbnail_length,
+            },
+            extension,
+        )
     }
 
     /// Appends `content`, and `thumbnail` after it, and records them as a new media file

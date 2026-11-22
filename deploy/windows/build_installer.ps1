@@ -65,8 +65,9 @@ function Check-LastExitCode {
 # 1. Compile all applications
 Write-Host "Compiling applications..."
 # A development lw, only to build the default modes: the config app, in the core, embeds them, so
-# they come first. The lw that ships is the core's (launcher-lw.exe, installer.iss).
-cargo build -p lw --release
+# they come first. Without `lw pack` (`--no-default-features`), which links FFmpeg: this build
+# isn't the static one. The lw that ships is the core's (launcher-lw.exe, installer.iss).
+cargo build -p lw --release --no-default-features
 Check-LastExitCode
 
 Write-Host "Building default modes..."

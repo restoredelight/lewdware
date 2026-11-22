@@ -80,46 +80,11 @@ fn bind_keys(cx: &mut App) {
 }
 
 /// Encodes run in a child copy of this executable (see `shared::encode::use_encode_worker`), so a
-/// file that crashes a decoder fails its import instead of closing the editor.
-///
-/// Images are the one thing still encoded by a separate program: the avifenc sidecar, which the
-/// installers put in a `binaries/` directory (see `sidecar_dirs`). Without it, `shared::encode`
-/// looks on `PATH`.
+/// file that crashes a decoder fails its import instead of closing the editor. Images are encoded
+/// by the avifenc sidecar (`shared::binaries::use_bundled_avifenc`).
 fn use_bundled_binaries() {
     if let Ok(exe) = std::env::current_exe() {
         shared::encode::use_encode_worker(exe);
     }
-    for dir in sidecar_dirs() {
-        let avifenc = dir.join(format!("lewdware-avifenc{}", std::env::consts::EXE_SUFFIX));
-        if avifenc.exists() {
-            shared::encode::init_avifenc_path(avifenc);
-            return;
-        }
-    }
-}
-
-/// Where each package puts the sidecar:
-///
-/// - Windows: `binaries\` in the install directory, beside the shared core (and the `.exe`).
-/// - Linux (`.deb`, `.rpm`, tarball): `lib/lewdware/binaries/`, beside the shared core.
-/// - macOS: the pack editor's own `Contents/Resources/binaries/`, from its `Contents/MacOS/`.
-///
-/// Debug builds also look in the crate's own `binaries/`, where the `deploy/*/*_avifenc_sidecar`
-/// scripts put it.
-fn sidecar_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(dir) = shared::binaries::core_dir() {
-        dirs.push(dir.join("binaries"));
-    }
-    if let Some(contents) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.canonicalize().ok())
-        .and_then(|exe| Some(exe.parent()?.parent()?.to_owned()))
-    {
-        dirs.push(contents.join("Resources").join("binaries"));
-    }
-    if cfg!(debug_assertions) {
-        dirs.push(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries"));
-    }
-    dirs
+    shared::binaries::use_bundled_avifenc();
 }

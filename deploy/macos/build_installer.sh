@@ -53,8 +53,9 @@ export PKG_CONFIG_PATH="$PWD/build/ffmpeg-static/lib/pkgconfig${PKG_CONFIG_PATH:
 # 1. Compile all applications
 echo "Compiling applications..."
 # A development lw, only to build the default modes: the config app, in the core, embeds them, so
-# they come first. The lw that ships is the core's (launcher-lw, below).
-cargo build -p lw --release
+# they come first. Without `lw pack` (`--no-default-features`), which links FFmpeg: this build
+# isn't the static one. The lw that ships is the core's (launcher-lw, below).
+cargo build -p lw --release --no-default-features
 
 echo "Building default modes..."
 for mode in sandbox experience; do
@@ -104,7 +105,7 @@ make_app_bundle "$EDITOR_DIR" "target/release/launcher-pack-editor" \
   lewdware-pack-editor "$EDITOR_NAME" "$EDITOR_BUNDLE_ID" "$VERSION"
 
 # The editor looks for the avifenc sidecar in its Contents/Resources/binaries
-# (pack-editor-gpui/src/lib.rs, `sidecar_dirs`).
+# (shared/src/binaries.rs, `avifenc_dirs`); so does lw, from Lewdware.app beside it.
 EDITOR_RESOURCES="$EDITOR_DIR/Contents/Resources"
 AVIFENC="$EDITOR_RESOURCES/binaries/lewdware-avifenc"
 mkdir -p "$EDITOR_RESOURCES/binaries"

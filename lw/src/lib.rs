@@ -2,6 +2,7 @@
 //! the shared core (`core/`), as they do every other app.
 
 mod mode;
+#[cfg(feature = "pack")]
 mod pack;
 mod update;
 
@@ -9,6 +10,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use crate::mode::{ModeCommand, handle_mode_command};
+#[cfg(feature = "pack")]
 use crate::pack::{PackCommand, handle_pack_command};
 
 #[derive(Parser)]
@@ -27,6 +29,7 @@ enum Commands {
         command: ModeCommand,
     },
     /// Create and edit packs (.lwpack files)
+    #[cfg(feature = "pack")]
     Pack {
         #[command(subcommand)]
         command: PackCommand,
@@ -42,10 +45,15 @@ enum Commands {
 /// Runs `lw` with this process's command line: `lw`'s own executable in development, and the
 /// `lw` role of the shared core (`core/`) in a release.
 pub fn run() -> Result<()> {
+    // As the pack editor: `lw pack add` encodes in a child copy of this process, which does one
+    // encode and exits here.
+    #[cfg(feature = "pack")]
+    shared::encode::serve_encode_worker_if_requested();
     let cli = Cli::parse();
 
     match cli.command {
         Commands::Mode { command } => handle_mode_command(command),
+        #[cfg(feature = "pack")]
         Commands::Pack { command } => handle_pack_command(command),
         Commands::Update { install } => update::run(install),
     }

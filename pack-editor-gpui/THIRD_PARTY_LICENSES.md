@@ -50,7 +50,7 @@ MIT-licensed, for the hardware encoders.
 
 Images are encoded to AVIF by a separate program, `avifenc`, which the
 installers ship as `lewdware-avifenc` in a `binaries/` directory (see
-`src/lib.rs`'s `sidecar_dirs`, `deploy/linux/build_avifenc_sidecar.sh`,
+`shared/src/binaries.rs`'s `avifenc_dirs`, `deploy/linux/build_avifenc_sidecar.sh`,
 `deploy/macos/build_avifenc_sidecar.sh` and
 `deploy/windows/download_avifenc_sidecar.ps1`).
 

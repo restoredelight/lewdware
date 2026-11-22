@@ -2,6 +2,7 @@
 //! changes the pack is one commit, through `pack_editor_core::pack::PackEdit`; those that only
 //! look read the committed pack, whatever has it open.
 
+mod add;
 mod targets;
 #[cfg(test)]
 mod tests;
@@ -55,6 +56,8 @@ pub enum PackCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Add files, and folders' media, to a pack. Content the pack has already is skipped.
+    Add(add::AddArgs),
     /// Remove media from a pack
     Rm {
         /// The pack (.lwpack file)
@@ -202,6 +205,13 @@ impl Env<'_> {
 }
 
 pub fn handle_pack_command(command: PackCommand) -> Result<()> {
+    // Encodes run in a child copy of `lw` (`lw --encode-worker`, served in `crate::run`), so a
+    // file that crashes a decoder fails its encode rather than the command. Images go through the
+    // avifenc sidecar.
+    if let Ok(exe) = std::env::current_exe() {
+        shared::encode::use_encode_worker(exe);
+    }
+    shared::binaries::use_bundled_avifenc();
     let data_dir = dirs::data_dir().ok_or_else(|| anyhow!("couldn't find the data directory"))?;
     let (mut out, mut err) = (io::stdout().lock(), io::stderr());
     let progress = err.is_terminal();
@@ -227,6 +237,7 @@ pub(crate) fn run(command: PackCommand, env: &mut Env<'_>) -> Result<()> {
         } => new(env, &pack, title, author, name),
         PackCommand::Info { pack } => info(env, &pack),
         PackCommand::Ls { pack, select, json } => ls(env, &pack, &select, json),
+        PackCommand::Add(args) => add::add(env, args),
         PackCommand::Rm { pack, select, edit } => edit_pack(env, &pack, edit, |edit, env| {
             let files = read_files(edit.connection(), None)?;
             let selected = select.select(&files, false)?;
@@ -287,10 +298,16 @@ fn open(env: &Env<'_>, pack: &Path, args: EditArgs) -> Result<PackEdit> {
     .with_context(|| format!("couldn't open {}", pack.display()))
 }
 
+/// The least unused space [`note_unused`] mentions.
+const NOTE_UNUSED_BYTES: u64 = 1 << 20;
+
 /// `design/pack-storage.md`'s note, once garbage passes the threshold the editor compacts at on
 /// close. `lw` never compacts on its own.
+///
+/// Not for less than [`NOTE_UNUSED_BYTES`]: a new pack's first index is a few hundred KB, which
+/// its first `add` leaves behind, and a note about that on every new pack would be noise.
 fn note_unused(env: &mut Env<'_>, committed: &Committed) -> Result<()> {
-    if committed.unused.worth_compacting {
+    if committed.unused.worth_compacting && committed.unused.bytes >= NOTE_UNUSED_BYTES {
         writeln!(
             env.err,
             "{} unused; `lw pack compact` removes it",
@@ -381,8 +398,10 @@ fn info(env: &mut Env<'_>, pack: &Path) -> Result<()> {
     }
     writeln!(
         out,
-        "media:       {} ({images} images, {videos} videos, {audio} audio)",
-        count(files.len(), "file")
+        "media:       {} ({}, {}, {audio} audio)",
+        count(files.len(), "file"),
+        count(images, "image"),
+        count(videos, "video"),
     )?;
     writeln!(
         out,

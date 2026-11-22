@@ -84,7 +84,10 @@ fn a_stages_selection_switches_between_tags_and_everything() {
         set_stage_content_tags(tx, "a", Some(&["soft".to_string()])).unwrap();
     });
     let stage = read_one_stage(&conn, "a").unwrap().unwrap();
-    assert_eq!(stage.content.tags.as_deref(), Some(&["soft".to_string()][..]));
+    assert_eq!(
+        stage.content.tags.as_deref(),
+        Some(&["soft".to_string()][..])
+    );
 
     tx_on(&mut conn, |tx| {
         set_stage_content_tags(tx, "a", None).unwrap();

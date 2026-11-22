@@ -9,6 +9,7 @@ from the command line and from scripts (`lw pack`).
 lw pack new     <pack> [--title …] [--author …] [--name …]
 lw pack info    <pack>
 lw pack ls      <pack> [names…] [--tagged t] [--json]
+lw pack add     <pack> <files|folders…> [--tag t…] [--rename | --replace] [--json]
 lw pack rm      <pack> <names…>
 lw pack tag     add|remove <pack> <tag> <names…>
 lw pack tag     rename|merge <pack> <from> <to>
@@ -24,6 +25,12 @@ selected with `--tagged` and `--all`; a name that matches nothing is an error. E
 changes a pack is one commit, or nothing if it fails, and is refused while the pack editor has the
 pack open (or has unsaved changes to it: `--discard-draft` throws those away). `info` and `ls`
 read the pack as last saved, whatever has it open. The design is `design/lw-pack.md`.
+
+`add` encodes media as the pack editor does (FFmpeg, and avifenc for images), so `lw` links
+FFmpeg; build it with `--no-default-features` for `lw mode` alone. Content the pack already has
+is skipped. A file named like a different one in the pack (or like another input) is refused
+unless `--rename` (`x (1).webp`) or `--replace` (new content for the existing file, keeping its
+tags and everything that refers to it) says what to do. Nothing is added unless everything is.
 
 ## Mode file structure
 

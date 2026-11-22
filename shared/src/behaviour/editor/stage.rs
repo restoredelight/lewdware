@@ -31,7 +31,11 @@ pub fn set_stage_label(tx: &Transaction<'_>, id: &str, label: &str) -> Result<()
 /// Which tags the stage selects by: `None` for the whole pack, `Some([])` for nothing but what is
 /// added by hand. The exclusion list and the per-file overrides are separate decisions and are
 /// left as they are.
-pub fn set_stage_content_tags(tx: &Transaction<'_>, id: &str, tags: Option<&[String]>) -> Result<()> {
+pub fn set_stage_content_tags(
+    tx: &Transaction<'_>,
+    id: &str,
+    tags: Option<&[String]>,
+) -> Result<()> {
     let updated = tx.execute(
         "UPDATE behaviour_stage SET restricts_content = ?2 WHERE id = ?1",
         params![id, tags.is_some()],

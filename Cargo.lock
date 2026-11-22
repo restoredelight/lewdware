@@ -5753,6 +5753,7 @@ dependencies = [
  "indexmap 2.14.2",
  "inquire",
  "json5",
+ "mime_guess",
  "notify",
  "pack-editor-core",
  "serde",

@@ -514,3 +514,89 @@ fn inspecting_works_while_the_editor_has_the_pack_open() {
         pack.close().await;
     })
 }
+
+/// An encoded file as the encode leaves it, without running one: `content` in a file of its own.
+fn encoded(dir: &Path, content: &[u8], artists: &[&str]) -> shared::encode::EncodedFile {
+    let path = dir.join(format!("encoded-{}", Uuid::new_v4()));
+    fs::write(&path, content).unwrap();
+    shared::encode::EncodedFile {
+        path,
+        info: FileInfo::Audio { duration: 2.0 },
+        thumbnail: Some(vec![0xee; 10]),
+        artists: artists.iter().map(|artist| artist.to_string()).collect(),
+        source_url: Some("https://example.com".into()),
+    }
+}
+
+#[test]
+fn an_encoded_file_is_added_with_its_artists() {
+    smol::block_on(async {
+        let saved = Saved::new().await;
+        let mut edit = saved.open();
+        let hash = blake3::hash(b"source of d");
+        let id = edit
+            .add_encoded(&encoded(saved._tmp.path(), D, &["someone"]), "d.ogg", &hash)
+            .unwrap();
+        // The pack's names and hashes are unique.
+        assert!(edit
+            .add_encoded(
+                &encoded(saved._tmp.path(), D, &[]),
+                "d.ogg",
+                &blake3::hash(b"x")
+            )
+            .is_err());
+        assert!(edit
+            .add_encoded(&encoded(saved._tmp.path(), D, &[]), "e.ogg", &hash)
+            .is_err());
+        edit.commit().await.unwrap();
+
+        let (_, media) = engine_view(&saved.path).unwrap();
+        assert_eq!(media.get(&id).map(Vec::as_slice), Some(D));
+        let index = inspect(&saved.path).unwrap().index;
+        let file = read_files(&index, Some(&[id])).unwrap().pop().unwrap();
+        assert_eq!(file.file_name, "d.ogg");
+        assert_eq!(file.artists, ["someone"]);
+        assert_eq!(file.hash, hash.to_string());
+        assert_eq!(file.source_url.as_deref(), Some("https://example.com"));
+    })
+}
+
+/// `replace_media`: new content, the same file (its tags and the slot it fills stay), and the old
+/// content cleared once it commits.
+#[test]
+fn replacing_a_file_keeps_everything_that_refers_to_it() {
+    smol::block_on(async {
+        let saved = Saved::new().await;
+        let mut edit = saved.open();
+        let hash = blake3::hash(b"source of d");
+        edit.replace_with_encoded(
+            saved.b,
+            &encoded(saved._tmp.path(), D, &[]),
+            &hash,
+            Some("opus"),
+        )
+        .unwrap();
+        edit.commit().await.unwrap();
+
+        let (_, media) = engine_view(&saved.path).unwrap();
+        assert_eq!(media.get(&saved.b).map(Vec::as_slice), Some(D));
+        let bytes = fs::read(&saved.path).unwrap();
+        assert!(!bytes.windows(64).any(|window| window == &B[..64]));
+
+        let index = inspect(&saved.path).unwrap().index;
+        let file = read_files(&index, Some(&[saved.b])).unwrap().pop().unwrap();
+        assert_eq!(file.tags, ["old"]);
+        assert_eq!(file.hash, hash.to_string());
+        assert_eq!(file.file_info, FileInfo::Audio { duration: 2.0 });
+        // The name keeps its stem and takes the new extension.
+        let old_name = Path::new(&file.file_name).file_stem().unwrap().to_owned();
+        assert!(file.file_name.ends_with(".opus"), "{}", file.file_name);
+        assert!(!old_name.is_empty());
+        let wallpaper: Option<u64> = index
+            .query_row("SELECT wallpaper FROM behaviour_content", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(wallpaper, Some(saved.b));
+    })
+}
