@@ -11,7 +11,7 @@ use crate::pages::{
     pack_mode::PackModePage, safety::SafetyPage, scheduling::SchedulingPage,
     window_style::WindowStylePage,
 };
-use crate::store::{EngineAction, FeedbackKind, Store, Tab};
+use crate::store::{EngineAction, Feedback, FeedbackKind, Store, Tab};
 use crate::theme::{self, c};
 use crate::ui::{self, Button, NavItem, Size, Variant};
 
@@ -26,6 +26,9 @@ pub struct Shell {
     scheduling: Option<Entity<SchedulingPage>>,
     /// The root's handle: where focus goes when a press leaves a text field.
     focus: gpui_kit::FocusHandle,
+    /// The last progress message shown, kept so it can finish its minimum time on screen after
+    /// the task that raised it has cleared it.
+    last_progress: Option<Feedback>,
 }
 
 impl Shell {
@@ -42,6 +45,7 @@ impl Shell {
             pack_mode: None,
             scheduling: None,
             focus: cx.focus_handle(),
+            last_progress: None,
         }
     }
 
@@ -165,7 +169,8 @@ impl Shell {
             let entity = self.store.clone();
             Button::new("launch", "Launch")
                 .variant(Variant::Primary)
-                .disabled(pack_name.is_none())
+                // A pack that failed to load can't be launched; the page says why.
+                .disabled(pack_name.is_none() || store.pack_problem.is_some())
                 .loading(store.engine_action == Some(EngineAction::Launch))
                 .on_click(move |_, _, cx| entity.update(cx, |store, cx| store.launch(cx)))
         }
@@ -281,7 +286,7 @@ impl Shell {
             })
     }
 
-    fn main(&self, store: &Store, page: Option<AnyElement>) -> AnyElement {
+    fn main(&self, store: &Store, page: Option<AnyElement>, loading: gpui_kit::Div) -> AnyElement {
         let centered = || {
             div()
                 .flex_1()
@@ -319,14 +324,7 @@ impl Shell {
         }
 
         if !store.ready() {
-            return centered()
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(c(theme::MUTED))
-                        .child("Loading settings..."),
-                )
-                .into_any_element();
+            return centered().child(loading).into_any_element();
         }
 
         page.unwrap_or_else(|| div().into_any_element())
@@ -382,8 +380,7 @@ impl Shell {
     }
 
     /// `TaskStatus.svelte`: the one transient message, pinned bottom-right.
-    fn task_status(&self, store: &Store) -> Option<impl IntoElement> {
-        let (feedback, queued) = store.current_feedback()?;
+    fn task_status(&self, feedback: Feedback, queued: usize) -> impl IntoElement {
         let task = feedback.task;
         let tone = match feedback.kind {
             FeedbackKind::Progress | FeedbackKind::Confirm => c(theme::MUTED),
@@ -392,7 +389,7 @@ impl Shell {
         };
         let entity = self.store.clone();
 
-        Some(
+        {
             div()
                 .absolute()
                 .right(px(18.))
@@ -417,6 +414,9 @@ impl Shell {
                 }])
                 .text_size(px(12.))
                 .text_color(tone)
+                .when(feedback.kind == FeedbackKind::Progress, |this| {
+                    this.child(ui::Spinner::new().size(px(14.)))
+                })
                 .child(div().truncate().child(feedback.message.clone()))
                 .when(queued > 0, |this| {
                     this.child(
@@ -441,8 +441,8 @@ impl Shell {
                                 }),
                         )
                     },
-                ),
-        )
+                )
+        }
     }
 }
 
@@ -454,6 +454,35 @@ impl Render for Shell {
         } else {
             None
         };
+        let store = self.store.read(cx);
+        let ready = store.ready();
+        let current = store
+            .current_feedback()
+            .map(|(feedback, queued)| (feedback.clone(), queued));
+        let progressing = matches!(&current, Some((f, _)) if f.kind == FeedbackKind::Progress);
+        if let Some((feedback, _)) = &current {
+            if feedback.kind == FeedbackKind::Progress {
+                self.last_progress = Some(feedback.clone());
+            }
+        }
+        // Progress is held back for 250ms and then kept for 300ms, so a fast task never flashes.
+        let progress_visible =
+            shared_gpui::busy::use_busy("progress-toast", progressing, window, cx);
+        let toast = match current {
+            Some((feedback, _)) if feedback.kind == FeedbackKind::Progress && !progress_visible => {
+                None
+            }
+            Some(shown) => Some(shown),
+            None if progress_visible => self.last_progress.clone().map(|f| (f, 0)),
+            None => None,
+        };
+        let loading_settings = ui::busy_status(
+            "loading-settings",
+            !ready,
+            "Loading settings...",
+            window,
+            cx,
+        );
         let store = self.store.read(cx);
         let root = div().track_focus(&self.focus);
         let root = ui::select_all_on_double_click(root);
@@ -480,9 +509,9 @@ impl Render for Shell {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .child(self.main(store, page)),
+                            .child(self.main(store, page, loading_settings)),
                     ),
             )
-            .children(self.task_status(store))
+            .children(toast.map(|(feedback, queued)| self.task_status(feedback, queued)))
     }
 }

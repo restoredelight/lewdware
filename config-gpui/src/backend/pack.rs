@@ -50,6 +50,83 @@ impl LoadedPack {
     }
 }
 
+/// Why a pack couldn't be opened, in terms of what the user can do about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PackProblem {
+    /// Made by an older Lewdware. Packs aren't migrated: the pack editor re-imports or rebuilds.
+    OldFormat { found: u8 },
+    /// Made by a newer Lewdware than this one.
+    NewerFormat { found: u8 },
+    /// The file is gone, moved, or on a drive that isn't connected.
+    Missing,
+    /// Not a Lewdware pack at all.
+    NotAPack,
+    /// The pack's own structure is damaged.
+    Damaged(String),
+    /// Anything else (permissions, a broken mode inside the pack, ...), with the reason.
+    Other(String),
+}
+
+impl PackProblem {
+    pub fn classify(error: &anyhow::Error) -> Self {
+        use shared::pack::ReadError;
+        for cause in error.chain() {
+            if let Some(read) = cause.downcast_ref::<ReadError>() {
+                return match read {
+                    ReadError::UnsupportedVersion(found) if *found < shared::pack::VERSION => {
+                        Self::OldFormat { found: *found }
+                    }
+                    ReadError::UnsupportedVersion(found) => Self::NewerFormat { found: *found },
+                    ReadError::InvalidMagic => Self::NotAPack,
+                    ReadError::DamagedHeader
+                    | ReadError::DamagedIndex
+                    | ReadError::Unrepairable
+                    | ReadError::NeverSaved => Self::Damaged(read.to_string()),
+                    ReadError::IoError(io) if io.kind() == std::io::ErrorKind::NotFound => {
+                        Self::Missing
+                    }
+                    ReadError::IoError(io) => Self::Other(io.to_string()),
+                };
+            }
+            if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+                if io.kind() == std::io::ErrorKind::NotFound {
+                    return Self::Missing;
+                }
+            }
+        }
+        Self::Other(format!("{error:#}"))
+    }
+
+    /// The headline: what is wrong with the pack.
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::OldFormat { .. } => "This pack is in an older format",
+            Self::NewerFormat { .. } => "This pack needs a newer Lewdware",
+            Self::Missing => "This pack's file can't be found",
+            Self::NotAPack => "This isn't a Lewdware pack",
+            Self::Damaged(_) => "This pack is damaged",
+            Self::Other(_) => "This pack couldn't be opened",
+        }
+    }
+
+    /// What to do about it.
+    pub fn advice(&self) -> String {
+        match self {
+            Self::OldFormat { .. } => "Lewdware can't read packs from before the current format, and doesn't convert them. Re-import it in the pack editor, or rebuild it there, then choose the new file.".into(),
+            Self::NewerFormat { .. } => "It was made with a newer version of Lewdware. Update Lewdware, or choose a different pack.".into(),
+            Self::Missing => "It may have been moved, renamed, or stored on a drive that isn't connected. Choose it again, or pick a different pack.".into(),
+            Self::NotAPack => "Choose a .lwpack file made with the pack editor.".into(),
+            Self::Damaged(reason) => format!("{reason}. Try opening it in the pack editor, or choose a different pack."),
+            Self::Other(reason) => format!("{reason}. Choose it again, or pick a different pack."),
+        }
+    }
+
+    /// The one-line form, for the toast when a freshly chosen pack is refused.
+    pub fn summary(&self) -> String {
+        format!("{}. {}", self.title(), self.advice())
+    }
+}
+
 pub fn load_pack(path: PathBuf) -> anyhow::Result<LoadedPack> {
     let (_, index) = read_index(std::fs::File::open(&path)?)?;
 
@@ -92,4 +169,49 @@ pub fn load_mode_file(path: PathBuf) -> anyhow::Result<UploadedModeEntry> {
     let mut file = std::fs::File::open(&path)?;
     let (_, metadata) = mode::read_mode_metadata(&mut file)?;
     Ok(UploadedModeEntry { path, metadata })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::pack::ReadError;
+
+    fn problem(error: ReadError) -> PackProblem {
+        PackProblem::classify(&anyhow::Error::from(error))
+    }
+
+    #[test]
+    fn an_older_format_is_called_old() {
+        assert_eq!(
+            problem(ReadError::UnsupportedVersion(1)),
+            PackProblem::OldFormat { found: 1 }
+        );
+    }
+
+    #[test]
+    fn a_newer_format_is_called_newer() {
+        assert_eq!(
+            problem(ReadError::UnsupportedVersion(shared::pack::VERSION + 1)),
+            PackProblem::NewerFormat {
+                found: shared::pack::VERSION + 1
+            }
+        );
+    }
+
+    #[test]
+    fn a_missing_file_is_missing() {
+        let error = load_pack(PathBuf::from("/nonexistent/gone.lwpack"))
+            .err()
+            .unwrap();
+        assert_eq!(PackProblem::classify(&error), PackProblem::Missing);
+    }
+
+    #[test]
+    fn a_text_file_is_not_a_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.lwpack");
+        std::fs::write(&path, vec![b'x'; 4096]).unwrap();
+        let error = load_pack(path).err().unwrap();
+        assert_eq!(PackProblem::classify(&error), PackProblem::NotAPack);
+    }
 }

@@ -22,6 +22,7 @@ use shared::mode::{
 };
 use shared::user_config::Mode;
 
+use crate::backend::pack::PackProblem;
 use crate::store::{Store, Tab};
 use crate::theme::{self, c};
 use crate::ui::{self, Button, DialogAction, SelectOption, Size, Toggle, Variant};
@@ -813,13 +814,102 @@ impl PackModePage {
         out
     }
 
+    /// The configured pack didn't load. Say what is wrong and what to do about it, with the same
+    /// actions as a working pack, and the carmine fill on choosing another: Launch is off, so
+    /// that is the live next step.
+    fn pack_problem_card(
+        &self,
+        path: &std::path::Path,
+        problem: &PackProblem,
+        busy: bool,
+        opening: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let picker = self.store.clone();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        ui::card()
+            .border_color(c(theme::DANGER_BORDER))
+            .flex_row()
+            .items_start()
+            .gap_4()
+            .p_4()
+            .child(
+                div()
+                    .size(px(40.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme::RADIUS_MD)
+                    .bg(c(theme::DANGER_BG))
+                    .text_size(px(20.))
+                    .text_color(c(theme::DANGER))
+                    .child(IconName::TriangleAlert),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(theme::DANGER))
+                            .child(problem.title()),
+                    )
+                    .child(ui::hint(problem.advice()))
+                    .child(div().mt_1().truncate().child(ui::label(name)))
+                    .child(ui::path_text(path.display().to_string()).truncate()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .self_center()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new("remove-pack", "Remove")
+                            .variant(Variant::Destructive)
+                            .size(Size::Compact)
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pending_removal = Some(Removal::Pack);
+                                window.focus(&this.dialog_focus, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("change-pack", "Choose another pack...")
+                            .variant(Variant::Primary)
+                            .size(Size::Compact)
+                            .disabled(busy && !opening)
+                            .loading(opening)
+                            .on_click(move |_, _, cx| {
+                                picker.update(cx, |store, cx| store.pick_pack(cx))
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn pack_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let busy = store.pack_busy;
+        let opening = store.pack_opening;
+        let problem = store.pack_problem.clone();
         let pack_path = store.config.as_ref().and_then(|c| c.pack_path.clone());
         let entity = self.store.clone();
 
         let body = match pack_path {
+            Some(path) if problem.is_some() => {
+                self.pack_problem_card(&path, problem.as_ref().unwrap(), busy, opening, cx)
+            }
             Some(path) => {
                 let metadata = store.pack.as_ref().map(|p| &p.metadata);
                 let name = metadata
@@ -899,7 +989,8 @@ impl PackModePage {
                             .child(
                                 Button::new("change-pack", "Change pack...")
                                     .size(Size::Compact)
-                                    .disabled(busy)
+                                    .disabled(busy && !opening)
+                                    .loading(opening)
                                     .on_click(move |_, _, cx| {
                                         picker.update(cx, |store, cx| store.pick_pack(cx))
                                     }),
@@ -929,7 +1020,8 @@ impl PackModePage {
                     Button::new("choose-pack", "Choose pack...")
                         .variant(Variant::Primary)
                         .size(Size::Compact)
-                        .disabled(busy)
+                        .disabled(busy && !opening)
+                        .loading(opening)
                         .on_click(move |_, _, cx| {
                             entity.update(cx, |store, cx| store.pick_pack(cx))
                         }),
@@ -957,6 +1049,7 @@ impl PackModePage {
         let store = self.store.read(cx);
         let current = store.config.as_ref().map(|c| c.mode.clone());
         let busy = store.mode_busy;
+        let opening = store.mode_opening;
         let choices = store.mode_choices();
         let uploader = self.store.clone();
 
@@ -1090,7 +1183,8 @@ impl PackModePage {
                     .child(
                         Button::new("upload-mode", "Upload mode")
                             .size(Size::Compact)
-                            .disabled(busy)
+                            .disabled(busy && !opening)
+                            .loading(opening)
                             .on_click(move |_, _, cx| {
                                 uploader.update(cx, |store, cx| store.upload_mode(cx))
                             }),

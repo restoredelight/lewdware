@@ -20,7 +20,7 @@ use shared::user_config::{
 
 use crate::backend::hardware;
 use crate::backend::modes;
-use crate::backend::pack::{load_mode_file, load_pack, LoadedPack, UploadedModeEntry};
+use crate::backend::pack::{load_mode_file, load_pack, LoadedPack, PackProblem, UploadedModeEntry};
 use crate::backend::schedule;
 use crate::backend::supervisor::{self, EngineStatus};
 use crate::backend::updates;
@@ -117,6 +117,7 @@ impl BuiltinModes {
 struct Loaded {
     config: AppConfig,
     pack: Option<LoadedPack>,
+    pack_problem: Option<PackProblem>,
     uploaded: Vec<UploadedModeEntry>,
 }
 
@@ -130,9 +131,13 @@ fn load_from_disk() -> Loaded {
             tracing::warn!("couldn't refresh the supervisor's login item: {error:#}");
         }
     }
+    let mut pack_problem = None;
     let pack = config.pack_path.as_ref().and_then(|path| {
         load_pack(path.clone())
-            .inspect_err(|error| tracing::error!("failed to load pack: {error}"))
+            .inspect_err(|error| {
+                tracing::error!("failed to load pack: {error:#}");
+                pack_problem = Some(PackProblem::classify(error));
+            })
             .ok()
     });
     let uploaded = config
@@ -147,6 +152,7 @@ fn load_from_disk() -> Loaded {
     Loaded {
         config,
         pack,
+        pack_problem,
         uploaded,
     }
 }
@@ -156,6 +162,8 @@ pub struct Store {
     /// `None` until the first load finishes.
     pub config: Option<AppConfig>,
     pub pack: Option<LoadedPack>,
+    /// Why the configured pack didn't load, when it didn't. The page explains it.
+    pub pack_problem: Option<PackProblem>,
     pub uploaded: Vec<UploadedModeEntry>,
     pub load_error: Option<String>,
     pub active_tab: Tab,
@@ -184,8 +192,12 @@ pub struct Store {
     pub schema: modes::Schema,
     /// A pack is being picked or opened.
     pub pack_busy: bool,
+    /// A chosen pack file is being read (not while the picker is open).
+    pub pack_opening: bool,
     /// A mode is being uploaded.
     pub mode_busy: bool,
+    /// A chosen mode file is being read (not while the picker is open).
+    pub mode_opening: bool,
     /// The window looks on offer. Static for the life of the app.
     pub themes: Vec<crate::backend::themes::ThemeEntry>,
     _status_task: Task<()>,
@@ -198,6 +210,7 @@ impl Store {
             builtin: BuiltinModes::load(),
             config: None,
             pack: None,
+            pack_problem: None,
             uploaded: Vec::new(),
             load_error: None,
             active_tab: Tab::PackMode,
@@ -217,7 +230,9 @@ impl Store {
             schedule_enable_error: None,
             schema: modes::Schema::default(),
             pack_busy: false,
+            pack_opening: false,
             mode_busy: false,
+            mode_opening: false,
             themes: crate::backend::themes::catalogue(),
             _status_task: status_task,
         };
@@ -241,6 +256,7 @@ impl Store {
                     Ok(loaded) => {
                         this.config = Some(loaded.config);
                         this.pack = loaded.pack;
+                        this.pack_problem = loaded.pack_problem;
                         this.uploaded = loaded.uploaded;
                         this.refresh_schema();
                     }
@@ -516,6 +532,7 @@ impl Store {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
+                this.pack_opening = true;
                 this.set_feedback("pack", FeedbackKind::Progress, "Opening pack...".into());
                 cx.notify();
             });
@@ -527,9 +544,11 @@ impl Store {
             .and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
                 this.pack_busy = false;
+                this.pack_opening = false;
                 match loaded {
                     Ok(pack) => {
                         this.clear_feedback("pack");
+                        this.pack_problem = None;
                         // A new pack resets the mode to what it suggests.
                         let mode = modes::initial_mode(&pack);
                         this.pack = Some(pack);
@@ -542,7 +561,7 @@ impl Store {
                     Err(error) => this.set_feedback(
                         "pack",
                         FeedbackKind::Error,
-                        format!("Couldn't open that pack: {error}"),
+                        PackProblem::classify(&error).summary(),
                     ),
                 }
                 cx.notify();
@@ -553,6 +572,7 @@ impl Store {
 
     pub fn remove_pack(&mut self, cx: &mut Context<Self>) {
         self.pack = None;
+        self.pack_problem = None;
         self.edit_config(cx, |config| {
             config.pack_path = None;
             if matches!(config.mode, Mode::Pack { .. }) {
@@ -584,6 +604,12 @@ impl Store {
                 this.update(cx, |this, _| this.uploaded.iter().any(|u| &u.path == path))
                     .unwrap_or(true)
             });
+            if picked.is_some() && !already {
+                let _ = this.update(cx, |this, cx| {
+                    this.mode_opening = true;
+                    cx.notify();
+                });
+            }
             let loaded = match picked {
                 Some(path) if !already => Some(
                     runtime::blocking(move || load_mode_file(path))
@@ -594,6 +620,7 @@ impl Store {
             };
             let _ = this.update(cx, |this, cx| {
                 this.mode_busy = false;
+                this.mode_opening = false;
                 match loaded {
                     Some(Ok(entry)) => {
                         this.uploaded.push(entry);
