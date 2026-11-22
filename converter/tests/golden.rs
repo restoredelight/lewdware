@@ -33,7 +33,7 @@ fn legacy_fixture_snapshot() {
     insta::assert_yaml_snapshot!(output);
 }
 
-/// A small synthetic pack exercising `corruption.json` + `config.json` -> `experience`: cumulative
+/// A small synthetic pack exercising `corruption.json` + `config.json` -> `timeline`: cumulative
 /// mood add/remove across 3 levels, the primary wallpaper reused by level 1 and a second wallpaper
 /// file minted its own tag+media entry for level 3, a dropped per-level `config` override
 /// (level 2's `promptMod`), a `"Popup"` trigger driving `at_popups`, `popupMod`/`delay` mapped to

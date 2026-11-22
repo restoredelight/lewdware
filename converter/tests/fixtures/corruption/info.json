@@ -1,6 +1,6 @@
 {
   "name": "Corruption Fixture Pack",
   "creator": "Test Author",
-  "description": "A small synthetic pack for converter golden tests (corruption.json + config.json -> experience).",
+  "description": "A small synthetic pack for converter golden tests (corruption.json + config.json -> timeline).",
   "version": "1.0"
 }

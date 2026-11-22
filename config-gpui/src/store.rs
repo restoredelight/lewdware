@@ -90,7 +90,7 @@ pub struct Feedback {
 /// The two built-in modes, read from the copies compiled into the app.
 pub struct BuiltinModes {
     pub sandbox: Metadata,
-    pub experience: Metadata,
+    pub timeline: Metadata,
 }
 
 impl BuiltinModes {
@@ -105,9 +105,9 @@ impl BuiltinModes {
                 include_bytes!("../../default-modes/sandbox/build/Sandbox.lwmode"),
                 "Sandbox",
             ),
-            experience: read(
-                include_bytes!("../../default-modes/experience/build/Sequence.lwmode"),
-                "Sequence",
+            timeline: read(
+                include_bytes!("../../default-modes/timeline/build/Timeline.lwmode"),
+                "Timeline",
             ),
         }
     }
@@ -415,7 +415,7 @@ impl Store {
             self.pack.as_ref(),
             &self.uploaded,
             &self.builtin.sandbox,
-            &self.builtin.experience,
+            &self.builtin.timeline,
         )
     }
 
@@ -428,7 +428,7 @@ impl Store {
                 self.pack.as_ref(),
                 &self.uploaded,
                 &self.builtin.sandbox,
-                &self.builtin.experience,
+                &self.builtin.timeline,
             ),
             None => modes::Schema::default(),
         };
@@ -443,7 +443,7 @@ impl Store {
             self.pack.as_ref(),
             &self.uploaded,
             &self.builtin.sandbox,
-            &self.builtin.experience,
+            &self.builtin.timeline,
         )?;
         Some(modes::state_key(metadata, self.pack.as_ref()))
     }

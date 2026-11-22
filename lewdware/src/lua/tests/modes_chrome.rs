@@ -135,12 +135,12 @@ fn sandbox_leaves_every_windows_look_to_the_user() {
     });
 }
 
-/// Sequence too — and this is the mode where the temptation was greatest, since the pack
+/// Timeline too — and this is the mode where the temptation was greatest, since the pack
 /// author holds design authority over everything else it does.
 #[test]
-fn sequence_leaves_every_windows_look_to_the_user() {
+fn timeline_leaves_every_windows_look_to_the_user() {
     run_test(async {
-        let owned = wrapped_experience_mode_sources(THEME_CAPTURE_WRAP);
+        let owned = wrapped_timeline_mode_sources(THEME_CAPTURE_WRAP);
         let sources = as_str_sources(&owned);
 
         let mut harness = Harness::with_pack_and_timeline(
@@ -154,7 +154,7 @@ fn sequence_leaves_every_windows_look_to_the_user() {
                 },
                 DesignValues::default(),
             ),
-            base_experience_mode_config(),
+            base_timeline_mode_config(),
             all_capabilities(),
             Volume::default(),
         );

@@ -19,7 +19,7 @@ use shared::tags::NON_POPUP_TAG;
 /// mirrors the pre-Transitions "one flat, -contained snapshot per level" schema, which is a
 /// far simpler target for `build_timeline`'s cumulative tag/anchor folding than the stage graph
 /// (transitions between stages, `end` conditions referencing the *next* stage) is. Converted to
-/// real `Stage`/`Transition`s by `levels_to_experience` once every level is resolved.
+/// real `Stage`/`Transition`s by `levels_to_timeline` once every level is resolved.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Level {
     pub(super) at_seconds: f64,
@@ -71,7 +71,7 @@ pub(super) fn mitosis(design: &DesignValues) -> Option<Mitosis> {
     }
 }
 
-/// Converts a cumulative `Vec<Level>` (see `Level`'s doc comment) into a real `Experience`:
+/// Converts a cumulative `Vec<Level>` (see `Level`'s doc comment) into a real `Timeline`:
 /// each level becomes a `Stage`, and a level's `at_seconds`/`at_popups` (the trigger for
 /// *reaching* it) becomes the *previous* stage's `StageEnd` (the condition for *leaving* it) --
 /// the last level never gets an `end`, since there's nothing after it to transition to. One
@@ -269,7 +269,7 @@ pub(super) const LEVEL_ANCHOR_CONFIG_KEYS: &[&str] = &[
 // Sensible default pacing assumed for a feature the pack clearly has content for, but that no
 // config.json/corruption.json data anywhere gives an actual chance/rate for -- see
 // `resolve_anchor_series`. Matches the same defaults already used as starting points in the pack
-// editor's Experience tab (`OptionalNumberField`'s `default` prop), for consistency between "what
+// editor's Timeline tab (`OptionalNumberField`'s `default` prop), for consistency between "what
 // a fresh toggle-on shows in the editor" and "what the converter assumes".
 pub(super) const DEFAULT_WEB_PERIOD_SECONDS: f64 = 300.0;
 pub(super) const DEFAULT_NOTIFICATION_PERIOD_SECONDS: f64 = 300.0;
@@ -392,7 +392,7 @@ pub(super) struct AnchorSeries {
 }
 
 /// Folds `corruption.json`'s levels (already parsed by `parse::corruption::load_corruption`) into
-/// a `Vec<Level>` (never empty -- see `build_experience`), resolving each level's wallpaper
+/// a `Vec<Level>` (never empty -- see `build_timeline`), resolving each level's wallpaper
 /// filename to a tag + (deduplicated) `ConvertedMedia` entry and pulling that level's own anchor
 /// values from the already-resolved `anchors` series (see `resolve_anchor_series`). `design` stays
 /// `DesignValues::default()` on every level: it isn't a pacing concept, and per-level design-value

@@ -161,7 +161,7 @@ Things that are knowingly wrong or missing, to fix before this replaces `config/
 Exercised with `ui-check.sh`, each change checked against the saved config:
 
 - **Pack & mode:** sliders (including logarithmic ones), typed numbers, enums, optional options,
-  `show_when`, collapsing groups, switching mode (Sequence pinned to the pack), permission hints
+  `show_when`, collapsing groups, switching mode (Timeline pinned to the pack), permission hints
   and their greyed-out options, removing a pack and an uploaded mode through the dialog.
 - **Safety:** recording a shortcut, the permission toggles, the wallpaper restore choice.
 - **Monitors:** select, drawing/moving/resizing an area, snapping, presets, typed values and

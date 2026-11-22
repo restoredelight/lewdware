@@ -259,7 +259,7 @@ fn splash_skips_silently_when_the_reference_does_not_resolve() {
     });
 }
 
-/// Sequence (the timeline mode) shows the pack's own splash at the start, as Sandbox does, when
+/// The Timeline mode shows the pack's own splash at the start, as Sandbox does, when
 /// the first stage doesn't ask for a splash of its own.
 #[test]
 fn timeline_mode_shows_the_default_splash_at_start() {
@@ -270,11 +270,11 @@ fn timeline_mode_shows_the_default_splash_at_start() {
         };
         let timeline = levels_to_timeline(vec![Level::default()]);
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture(true),
             content,
             timeline,
-            isolated_experience_process_config(),
+            isolated_timeline_process_config(),
             all_capabilities(),
             Volume::default(),
         );

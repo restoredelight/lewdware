@@ -39,7 +39,7 @@ pub struct LoadedPack {
 }
 
 impl LoadedPack {
-    /// A label the pack's timeline gives the Sequence mode (e.g. "Corruption"), ignored when the
+    /// A label the pack's timeline gives the Timeline mode (e.g. "Corruption"), ignored when the
     /// timeline is empty because there is no progression to name.
     pub fn timeline_label(&self) -> Option<&str> {
         self.behaviour

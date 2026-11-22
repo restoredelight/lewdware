@@ -120,10 +120,6 @@ fn pack_has_constants(content: &Content, has_timeline: bool) -> IndexMap<String,
         OptionValue::Boolean(has_timeline),
     );
     map.insert(
-        "pack_has_experience".to_string(),
-        OptionValue::Boolean(has_timeline),
-    );
-    map.insert(
         "pack_has_wallpaper".to_string(),
         OptionValue::Boolean(content.wallpaper.is_some()),
     );
@@ -269,7 +265,7 @@ mod tests {
             "pack_has_notifications",
             "pack_has_web_links",
             "pack_has_content_groups",
-            "pack_has_experience",
+            "pack_has_timeline",
             "pack_has_wallpaper",
             "pack_has_splash",
         ] {
@@ -312,10 +308,6 @@ mod tests {
         );
         assert_eq!(
             schema.pack_has.get("pack_has_timeline"),
-            Some(&OptionValue::Boolean(true))
-        );
-        assert_eq!(
-            schema.pack_has.get("pack_has_experience"),
             Some(&OptionValue::Boolean(true))
         );
         assert_eq!(
@@ -459,7 +451,7 @@ mod tests {
         }
     }
 
-    /// The facts gate Experience's movement/mitosis switches through `show_when`, so they have to
+    /// The facts gate Timeline's movement/mitosis switches through `show_when`, so they have to
     /// mean exactly "this pack can actually do it" -- a switch shown where nothing can happen is
     /// the dead toggle the honesty invariant exists to prevent.
     #[test]
@@ -554,17 +546,17 @@ mod shipped_mode_tests {
 
     /// End-to-end over the real shipped bundle: the `show_when` gating has to survive `lw mode
     /// build`'s JSONC parse and the CBOR round-trip, not just be written in `config.jsonc`. Reads
-    /// the same `Sequence.lwmode` the engine embeds.
+    /// the same `Timeline.lwmode` the engine embeds.
     ///
     /// Asserts the wiring, not the rendering -- evaluating `show_when` is the config app's job
     /// (`PackMode.svelte` seeds these facts into it). What has to be true here is that the mode
     /// names the fact, that the fact exists, and that it answers correctly for a pack that uses
     /// movement and one that does not.
     #[test]
-    fn the_shipped_sequence_mode_gates_movement_on_the_timeline() {
+    fn the_shipped_timeline_mode_gates_movement_on_the_timeline() {
         use crate::mode::{ConditionValue, ModeEntry};
 
-        let bytes = include_bytes!("../../../default-modes/experience/build/Sequence.lwmode");
+        let bytes = include_bytes!("../../../default-modes/timeline/build/Timeline.lwmode");
         let (_header, metadata) =
             crate::mode::read_mode_metadata(std::io::Cursor::new(&bytes[..])).unwrap();
 

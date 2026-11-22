@@ -35,12 +35,12 @@ CREATE TABLE pack_metadata (
     description TEXT,
     version TEXT,
     recommended_mode_kind TEXT
-        CHECK (recommended_mode_kind IS NULL OR recommended_mode_kind IN ('sandbox', 'experience', 'pack')),
+        CHECK (recommended_mode_kind IS NULL OR recommended_mode_kind IN ('sandbox', 'timeline', 'pack')),
     recommended_mode_id INTEGER,
     CHECK (
         CASE recommended_mode_kind
             WHEN 'sandbox' THEN recommended_mode_id IS NULL
-            WHEN 'experience' THEN recommended_mode_id IS NULL
+            WHEN 'timeline' THEN recommended_mode_id IS NULL
             WHEN 'pack' THEN recommended_mode_id IS NOT NULL
             ELSE recommended_mode_kind IS NULL AND recommended_mode_id IS NULL
         END

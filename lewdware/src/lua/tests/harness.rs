@@ -586,7 +586,7 @@ pub(super) struct Harness {
 impl Harness {
     /// Like `with_pack`, but also injects a custom `Timeline` section (anchors/design
     /// values) as `__lewdware_timeline` -- for exercising
-    /// `default-modes/experience/src/main.lua` end to end the same way `with_pack` exercises
+    /// `default-modes/timeline/src/main.lua` end to end the same way `with_pack` exercises
     /// Sandbox's.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn with_pack_and_timeline(

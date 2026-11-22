@@ -27,16 +27,16 @@ end
 ---   stopping/restarting the underlying interval: there's no accelerating-style state here to
 ---   reset (interaction rule 3), so a plain per-tick skip is correct.
 --- @param enabled boolean User-owned off-switch (both modes) -- read by the caller, not this
----   module, so Sandbox and Experience can share this process while each sourcing the value
+---   module, so Sandbox and Timeline can share this process while each sourcing the value
 ---   their own way (same option key in both schemas).
 --- @param frequency_seconds number Sandbox: the user's `notification_frequency` option directly.
----   Experience: the behaviour.json anchor already scaled by the user's pacing scalar (`anchor /
+---   Timeline: the behaviour.json anchor already scaled by the user's pacing scalar (`anchor /
 ---   pace`) -- this module has no opinion on where the number came from.
---- @param active_tags (fun(): string[]|nil)|nil Experience's timeline active tag set, called fresh
----   each firing (see `experience/src/timeline.lua`'s `M.tags()`). Sandbox has no timeline, so its
+--- @param active_tags (fun(): string[]|nil)|nil Timeline's timeline active tag set, called fresh
+---   each firing (see `timeline/src/timeline.lua`'s `M.tags()`). Sandbox has no timeline, so its
 ---   call site omits this.
 --- @return Interval|nil The interval driving this process (nil if `enabled` was false) -- so a
----   timeline (Experience only) can retune it via `Interval:set_duration()` on a level change,
+---   timeline (Timeline only) can retune it via `Interval:set_duration()` on a level change,
 ---   rather than this module needing any timeline awareness of its own.
 function M.start(is_dormant, enabled, frequency_seconds, active_tags, on_spawn)
 	if not enabled then return end

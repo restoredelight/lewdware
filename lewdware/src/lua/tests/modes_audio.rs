@@ -5,7 +5,7 @@ use shared::user_config::Volume;
 use super::{harness::*, mode_support::*, *};
 
 #[test]
-fn experience_stage_tag_restricts_background_audio() {
+fn timeline_stage_tag_restricts_background_audio() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] = &[("calm.ogg", &["soft"]), ("harsh.ogg", &["harsh"])];
 
@@ -14,14 +14,14 @@ fn experience_stage_tag_restricts_background_audio() {
             ..Default::default()
         }]);
 
-        let mut config = isolated_experience_process_config();
+        let mut config = isolated_timeline_process_config();
         config.insert(
             "background_audio_enabled".to_string(),
             OptionValue::Boolean(true),
         );
 
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture_with_data(MEDIA, None),
             Content::default(),
             timeline,
@@ -44,7 +44,7 @@ fn experience_stage_tag_restricts_background_audio() {
 }
 
 #[test]
-fn experience_stage_audio_switches_once_and_none_retains_it() {
+fn timeline_stage_audio_switches_once_and_none_retains_it() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] = &[("first.ogg", &[]), ("second.ogg", &[])];
         let mut timeline = levels_to_timeline(vec![
@@ -62,13 +62,13 @@ fn experience_stage_audio_switches_once_and_none_retains_it() {
         timeline.stages[1].content.audio = Some(2);
         // Third remains None: it must retain second. Repeating the second id would likewise
         // compare equal and avoid a restart.
-        let mut config = isolated_experience_process_config();
+        let mut config = isolated_timeline_process_config();
         config.insert(
             "background_audio_enabled".into(),
             OptionValue::Boolean(true),
         );
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture_with_data(MEDIA, None),
             Content::default(),
             timeline,
@@ -91,7 +91,7 @@ fn experience_stage_audio_switches_once_and_none_retains_it() {
 }
 
 #[test]
-fn experience_scheduled_sounds_count_towards_stage_end() {
+fn timeline_scheduled_sounds_count_towards_stage_end() {
     run_test(async {
         use shared::behaviour::{
             CountScope, EndStrategy, EventCountCondition, EventKind, EventSchedule, Interval,
@@ -121,10 +121,10 @@ fn experience_scheduled_sounds_count_towards_stage_end() {
             strategy: EndStrategy::Any,
         });
 
-        let mut config = isolated_experience_process_config();
+        let mut config = isolated_timeline_process_config();
         config.insert("popup_audio_enabled".into(), OptionValue::Boolean(true));
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture_with_data(MEDIA, None),
             Content::default(),
             timeline,
@@ -151,7 +151,7 @@ fn experience_scheduled_sounds_count_towards_stage_end() {
 }
 
 #[test]
-fn experience_crossfade_starts_the_next_track_before_the_transition_ends() {
+fn timeline_crossfade_starts_the_next_track_before_the_transition_ends() {
     run_test(async {
         use shared::behaviour::TransitionCategory;
 
@@ -168,13 +168,13 @@ fn experience_crossfade_starts_the_next_track_before_the_transition_ends() {
         timeline.transitions[0].duration_seconds = 1.0;
         timeline.transitions[0].affected = vec![TransitionCategory::Crossfade];
 
-        let mut config = isolated_experience_process_config();
+        let mut config = isolated_timeline_process_config();
         config.insert(
             "background_audio_enabled".into(),
             OptionValue::Boolean(true),
         );
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture_with_data(MEDIA, None),
             Content::default(),
             timeline,
@@ -222,7 +222,7 @@ fn experience_crossfade_starts_the_next_track_before_the_transition_ends() {
 /// interaction rule 5 (empty pools are skip-and-continue), applied to a loop that would
 /// otherwise have no way to restart itself.
 #[test]
-fn experience_background_audio_falls_back_when_no_track_carries_the_stages_tags() {
+fn timeline_background_audio_falls_back_when_no_track_carries_the_stages_tags() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] = &[("art.avif", &["kinky"]), ("music.ogg", &[])];
 
@@ -231,14 +231,14 @@ fn experience_background_audio_falls_back_when_no_track_carries_the_stages_tags(
             ..Default::default()
         }]);
 
-        let mut config = isolated_experience_process_config();
+        let mut config = isolated_timeline_process_config();
         config.insert(
             "background_audio_enabled".to_string(),
             OptionValue::Boolean(true),
         );
 
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture_with_data(MEDIA, None),
             Content::default(),
             timeline,

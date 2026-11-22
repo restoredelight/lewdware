@@ -42,7 +42,7 @@ pub fn mode_choices(
     pack: Option<&LoadedPack>,
     uploaded: &[UploadedModeEntry],
     sandbox: &Metadata,
-    experience: &Metadata,
+    timeline: &Metadata,
 ) -> Vec<ModeChoice> {
     let mut choices: Vec<ModeChoice> = pack
         .map(|pack| {
@@ -72,7 +72,7 @@ pub fn mode_choices(
     }));
 
     // The pack's recommendation nudges, it doesn't restrict. A pack with a timeline may relabel
-    // the Sequence mode (the Edgeware converter calls it "Corruption").
+    // the Timeline mode (the Edgeware converter calls it "Corruption").
     let recommended = pack.and_then(|p| p.recommended_mode.clone());
     let timeline_label = pack.and_then(|p| p.timeline_label());
     choices.push(ModeChoice {
@@ -83,11 +83,11 @@ pub fn mode_choices(
         recommended: matches!(recommended, Some(RecommendedMode::Sandbox)),
     });
     choices.push(ModeChoice {
-        mode: Mode::Experience,
-        name: timeline_label.unwrap_or(&experience.name).to_string(),
-        description: experience.description.clone(),
+        mode: Mode::Timeline,
+        name: timeline_label.unwrap_or(&timeline.name).to_string(),
+        description: timeline.description.clone(),
         source: Source::Builtin,
-        recommended: matches!(recommended, Some(RecommendedMode::Experience)),
+        recommended: matches!(recommended, Some(RecommendedMode::Timeline)),
     });
     choices
 }
@@ -106,7 +106,7 @@ pub fn initial_mode(pack: &LoadedPack) -> Mode {
         };
     }
     match pack.recommended_mode {
-        Some(RecommendedMode::Experience) => Mode::Experience,
+        Some(RecommendedMode::Timeline) => Mode::Timeline,
         _ => Mode::Sandbox,
     }
 }
@@ -117,11 +117,11 @@ pub fn metadata_for<'a>(
     pack: Option<&'a LoadedPack>,
     uploaded: &'a [UploadedModeEntry],
     sandbox: &'a Metadata,
-    experience: &'a Metadata,
+    timeline: &'a Metadata,
 ) -> Option<&'a Metadata> {
     match mode {
         Mode::Sandbox => Some(sandbox),
-        Mode::Experience => Some(experience),
+        Mode::Timeline => Some(timeline),
         Mode::Pack { id } => pack
             .and_then(|p| p.modes.iter().find(|m| m.metadata.id == *id))
             .map(|m| &m.metadata),
@@ -150,13 +150,13 @@ pub fn schema_for(
     pack: Option<&LoadedPack>,
     uploaded: &[UploadedModeEntry],
     sandbox: &Metadata,
-    experience: &Metadata,
+    timeline: &Metadata,
 ) -> Schema {
-    let Some(metadata) = metadata_for(mode, pack, uploaded, sandbox, experience) else {
+    let Some(metadata) = metadata_for(mode, pack, uploaded, sandbox, timeline) else {
         return Schema::default();
     };
 
-    if matches!(mode, Mode::Sandbox | Mode::Experience) {
+    if matches!(mode, Mode::Sandbox | Mode::Timeline) {
         let behaviour = pack.map(|p| p.behaviour.clone()).unwrap_or_default();
         let effective = effective_options(metadata, &behaviour);
         Schema {

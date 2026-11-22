@@ -71,7 +71,7 @@ cargo build -p lw --release --no-default-features
 Check-LastExitCode
 
 Write-Host "Building default modes..."
-foreach ($mode in @("sandbox", "experience")) {
+foreach ($mode in @("sandbox", "timeline")) {
     Push-Location "default-modes\$mode"
     & "..\..\target\release\lw.exe" mode build --builtin
     Check-LastExitCode

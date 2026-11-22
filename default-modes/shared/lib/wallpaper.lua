@@ -30,9 +30,9 @@ local function content()
 	return rawget(_G, "__lewdware_content") or {}
 end
 
---- `name_override`, if given, replaces `content().wallpaper` for this call -- Experience's
+--- `name_override`, if given, replaces `content().wallpaper` for this call -- Timeline's
 --- timeline uses this for a level's absolute `wallpaper` write (see
---- `experience/src/timeline.lua`'s `M.wallpaper()`). Sandbox has no timeline, so its call site
+--- `timeline/src/timeline.lua`'s `M.wallpaper()`). Sandbox has no timeline, so its call site
 --- never passes this, unchanged from before.
 ---@param name_override? string
 function M.apply_wallpaper(name_override)

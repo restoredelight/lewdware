@@ -178,7 +178,7 @@ fn resolve_mode_config(
 
     if !matches!(
         mode,
-        shared::user_config::Mode::Sandbox | shared::user_config::Mode::Experience
+        shared::user_config::Mode::Sandbox | shared::user_config::Mode::Timeline
     ) {
         let mode_config = resolve_options(&metadata.entries, &stored);
 
@@ -189,7 +189,7 @@ fn resolve_mode_config(
         );
     }
 
-    // Mode::Sandbox and Mode::Experience require custom options/data resolution
+    // Mode::Sandbox and Mode::Timeline require custom options/data resolution
     let behaviour = media_manager
         .get_behaviour()
         .inspect_err(|err| tracing::warn!("Failed to read the pack's behaviour document: {err}"))
@@ -223,7 +223,7 @@ fn resolve_mode_config(
 /// Slots hold ids so that renaming a file cannot break them (`design/behaviour-storage.md`, step
 /// 1), but the modes ask the media API for a *name* --
 /// `lewdware.media.get_image(content().wallpaper)` in `default-modes/shared/lib/wallpaper.lua`.
-/// Resolving on the way out keeps the private `__lewdware_content`/`__lewdware_timeline`/`__lewdware_experience`
+/// Resolving on the way out keeps the private `__lewdware_content`/`__lewdware_timeline`
 /// channels, the public Lua API and every mode exactly as they were when slots held names.
 ///
 /// A slot pointing at media the pack no longer has loses its key entirely, which reads to a mode
@@ -320,9 +320,9 @@ pub fn start_lua_thread<T: EventPoster>(
 
                 Box::new(Cursor::new(mode_data))
             }
-            shared::user_config::Mode::Experience => {
+            shared::user_config::Mode::Timeline => {
                 let mode_data =
-                    include_bytes!("../../default-modes/experience/build/Sequence.lwmode");
+                    include_bytes!("../../default-modes/timeline/build/Timeline.lwmode");
 
                 Box::new(Cursor::new(mode_data))
             }

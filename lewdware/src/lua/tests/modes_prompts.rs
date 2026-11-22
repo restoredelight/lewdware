@@ -46,7 +46,7 @@ fn prompt_dialog_spawns_with_pool_text_and_submit_label() {
 }
 
 #[test]
-fn experience_prompt_timeout_closes_the_dialog() {
+fn timeline_prompt_timeout_closes_the_dialog() {
     run_test(async {
         let content = Content {
             prompts: vec![shared::behaviour::Prompt {
@@ -64,10 +64,10 @@ fn experience_prompt_timeout_closes_the_dialog() {
             },
             DesignValues::default(),
         );
-        let mut config = isolated_experience_process_config();
+        let mut config = isolated_timeline_process_config();
         config.insert("prompts_enabled".into(), OptionValue::Boolean(true));
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture(false),
             content,
             timeline,
@@ -90,7 +90,7 @@ fn experience_prompt_timeout_closes_the_dialog() {
 }
 
 #[test]
-fn experience_scales_an_automatic_prompt_timeout() {
+fn timeline_scales_an_automatic_prompt_timeout() {
     run_test(async {
         let content = Content {
             prompts: vec![shared::behaviour::Prompt {
@@ -110,10 +110,10 @@ fn experience_scales_an_automatic_prompt_timeout() {
         );
         // A short prompt's automatic 15-second floor becomes 1.5 seconds at 0.1×.
         timeline.stages[0].prompt.timeout_multiplier = 0.1;
-        let mut config = isolated_experience_process_config();
+        let mut config = isolated_timeline_process_config();
         config.insert("prompts_enabled".into(), OptionValue::Boolean(true));
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture(false),
             content,
             timeline,
@@ -137,7 +137,7 @@ fn experience_scales_an_automatic_prompt_timeout() {
 }
 
 #[test]
-fn experience_can_disable_per_prompt_timeouts_for_a_stage() {
+fn timeline_can_disable_per_prompt_timeouts_for_a_stage() {
     run_test(async {
         let content = Content {
             prompts: vec![shared::behaviour::Prompt {
@@ -156,10 +156,10 @@ fn experience_can_disable_per_prompt_timeouts_for_a_stage() {
             DesignValues::default(),
         );
         timeline.stages[0].prompt.timeouts_enabled = false;
-        let mut config = isolated_experience_process_config();
+        let mut config = isolated_timeline_process_config();
         config.insert("prompts_enabled".into(), OptionValue::Boolean(true));
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture(false),
             content,
             timeline,
@@ -179,7 +179,7 @@ fn experience_can_disable_per_prompt_timeouts_for_a_stage() {
 }
 
 #[test]
-fn experience_prompt_timeout_combines_popup_and_sound_consequences() {
+fn timeline_prompt_timeout_combines_popup_and_sound_consequences() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] = &[("popup.avif", &[]), ("wrong.ogg", &[])];
         let content = Content {
@@ -200,12 +200,12 @@ fn experience_prompt_timeout_combines_popup_and_sound_consequences() {
         );
         timeline.stages[0].prompt.popup_burst = Some(2);
         timeline.stages[0].prompt.sound = Some(2);
-        let mut config = isolated_experience_process_config();
+        let mut config = isolated_timeline_process_config();
         config.insert("prompts_enabled".into(), OptionValue::Boolean(true));
         config.insert("popup_audio_enabled".into(), OptionValue::Boolean(true));
         config.insert("images_enabled".into(), OptionValue::Boolean(true));
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture_with_data(MEDIA, None),
             content,
             timeline,

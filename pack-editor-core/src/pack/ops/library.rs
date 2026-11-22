@@ -209,7 +209,7 @@ pub fn tag_rows(connection: &Connection) -> Result<Vec<TagRow>> {
             name: row.get(0)?,
             media_count: row.get(1)?,
             content_uses: row.get(2)?,
-            experience_uses: row.get(3)?,
+            timeline_uses: row.get(3)?,
         })
     })?;
     Ok(rows

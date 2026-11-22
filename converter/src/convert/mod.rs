@@ -48,7 +48,7 @@ pub struct ConversionOutput {
 }
 
 /// Converts an Edgeware/Edgeware++ pack into the pieces a `.lwpack` needs: media (with tags),
-/// pack metadata, and a behaviour.json `Content` + `Experience` section (`corruption.json` ->
+/// pack metadata, and a behaviour.json `Content` + `Timeline` section (`corruption.json` ->
 /// transition timeline, `config.json` -> frequency anchors).
 ///
 /// Infallible: every pack-content problem degrades to a `Warning` rather than failing the
@@ -177,11 +177,11 @@ fn build_metadata(info: InfoJson, source_name: Option<String>, has_timeline: boo
         creator: info.creator,
         description: info.description,
         version: info.version,
-        // Experience only when the pack actually designs an arc (a corruption timeline);
+        // Timeline only when the pack actually designs an arc (a corruption timeline);
         // config.json pacing alone still populates anchors but doesn't flip the recommendation --
         // see `behaviour-design/edgeware-compat.md`'s Goal section.
         recommended_mode: Some(if has_timeline {
-            RecommendedMode::Experience
+            RecommendedMode::Timeline
         } else {
             RecommendedMode::Sandbox
         }),

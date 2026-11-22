@@ -259,13 +259,13 @@ fn removing_the_recommended_mode_clears_the_recommendation_in_one_step() {
     smol::block_on(async {
         let dir = tempfile::tempdir().unwrap();
         let session = open_session(&dir).await;
-        let (session, (sandbox, sequence)) = on_ui(session, |s| {
+        let (session, (sandbox, timeline)) = on_ui(session, |s| {
             let sandbox = s
                 .add_mode(test_mode("me.one", "One", "1"))
                 .unwrap()
                 .value
                 .mode;
-            let sequence = s
+            let timeline = s
                 .add_mode(test_mode("me.two", "Two", "1"))
                 .unwrap()
                 .value
@@ -274,12 +274,12 @@ fn removing_the_recommended_mode_clears_the_recommendation_in_one_step() {
                 RecommendedMode::Pack { id: sandbox.id },
             )))
             .unwrap();
-            (sandbox, sequence)
+            (sandbox, timeline)
         })
         .await;
 
         // Removing a different mode leaves the recommendation alone.
-        let (session, _) = on_ui(session, move |s| s.remove_mode(sequence.id).unwrap()).await;
+        let (session, _) = on_ui(session, move |s| s.remove_mode(timeline.id).unwrap()).await;
         assert_eq!(
             session.metadata().recommended_mode,
             Some(RecommendedMode::Pack { id: sandbox.id })

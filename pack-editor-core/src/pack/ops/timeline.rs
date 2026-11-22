@@ -78,7 +78,7 @@ pub fn set_timeline_enabled(store: &impl Store, enabled: bool) -> Result<()> {
 }
 
 /// The mode-name override. Blank (after trimming) clears it, and the mode keeps its own name
-/// ("Sequence").
+/// ("Timeline"; a pack can relabel it).
 pub fn set_timeline_label(store: &impl Store, label: Option<&str>) -> Result<()> {
     let label = label
         .map(str::trim)

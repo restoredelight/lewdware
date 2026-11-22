@@ -74,11 +74,11 @@ end
 --- entry is eligible if its own tags are empty ("applies regardless of media/context") or
 --- intersect `media_tags`.
 ---
---- `active_tags`, if given, is the Experience timeline's current content filter (see
---- `experience/src/timeline.lua`'s `M.tags()`) -- an *additional* AND'd eligibility condition. A
+--- `active_tags`, if given, is the Timeline timeline's current content filter (see
+--- `timeline/src/timeline.lua`'s `M.tags()`) -- an *additional* AND'd eligibility condition. A
 --- filter table rather than a plain list, because a stage both includes and excludes. Sandbox has
 --- no timeline, so its callers never pass this (nil, same as an absent/baseline level in
---- Experience) -- every non-excluded, non-media-filtered entry stays eligible regardless of its own
+--- Timeline) -- every non-excluded, non-media-filtered entry stays eligible regardless of its own
 --- tags, as before.
 ---@param pool table[]
 ---@param media_tags? string[]

@@ -217,7 +217,7 @@ pub struct TagSummary {
 
 /// One tag, with everything the Tags tab shows about it.
 ///
-/// `content_uses` and `experience_uses` are separate because they answer different halves of "what
+/// `content_uses` and `timeline_uses` are separate because they answer different halves of "what
 /// breaks if I delete this?" — captions and groups on one side, which stages select which media on
 /// the other.
 #[derive(Serialize, Clone, Debug)]
@@ -225,7 +225,7 @@ pub struct TagRow {
     pub name: String,
     pub media_count: u64,
     pub content_uses: u64,
-    pub experience_uses: u64,
+    pub timeline_uses: u64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -400,7 +400,7 @@ impl MetadataEdit {
                 let (kind, id) = match value {
                     None => (None, None),
                     Some(shared::pack::RecommendedMode::Sandbox) => (Some("sandbox"), None),
-                    Some(shared::pack::RecommendedMode::Experience) => (Some("experience"), None),
+                    Some(shared::pack::RecommendedMode::Timeline) => (Some("timeline"), None),
                     Some(shared::pack::RecommendedMode::Pack { id }) => (Some("pack"), Some(*id)),
                 };
                 connection.execute(

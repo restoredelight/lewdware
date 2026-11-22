@@ -353,7 +353,7 @@ fn a_real_pack_file_yields_its_behaviour_and_the_recommended_mode_hint() {
 
     let metadata = Metadata {
         title: "test-pack".to_string(),
-        recommended_mode: Some(RecommendedMode::Experience),
+        recommended_mode: Some(RecommendedMode::Timeline),
         ..Default::default()
     };
     metadata.insert(&db).unwrap();
@@ -367,7 +367,7 @@ fn a_real_pack_file_yields_its_behaviour_and_the_recommended_mode_hint() {
     );
     assert_eq!(
         pack.metadata().recommended_mode,
-        Some(RecommendedMode::Experience)
+        Some(RecommendedMode::Timeline)
     );
 }
 

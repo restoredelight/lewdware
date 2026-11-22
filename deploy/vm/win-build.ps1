@@ -45,7 +45,7 @@ $outDir = Join-Path $root ("target\" + $(if ($Release) { "release" } else { "deb
 
 # The engine, config and shared embed the built default modes.
 if (-not $SkipModes) {
-    foreach ($m in "sandbox", "experience") {
+    foreach ($m in "sandbox", "timeline") {
         Push-Location "default-modes\$m"
         try { Run cargo @("run", "-q", "-p", "lw", "--", "mode", "build", "--builtin") } finally { Pop-Location }
     }

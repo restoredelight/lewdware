@@ -524,7 +524,7 @@ fn icon_is_surfaced_as_a_path_hint_only() {
 }
 
 #[test]
-fn no_config_or_corruption_recommends_sandbox_with_no_experience_section() {
+fn no_config_or_corruption_recommends_sandbox_with_no_timeline_section() {
     let (_dir, source) = source_with(&[]);
     let output = convert(&source);
     assert_eq!(
@@ -621,7 +621,7 @@ fn missing_delay_falls_back_to_edgewares_own_default() {
 }
 
 #[test]
-fn corruption_timeline_recommends_experience_with_cumulative_tags() {
+fn corruption_timeline_recommends_timeline_with_cumulative_tags() {
     let (_dir, source) = source_with(&[(
         "corruption.json",
         r#"{
@@ -636,7 +636,7 @@ fn corruption_timeline_recommends_experience_with_cumulative_tags() {
     let output = convert(&source);
     assert_eq!(
         output.metadata.recommended_mode,
-        Some(RecommendedMode::Experience)
+        Some(RecommendedMode::Timeline)
     );
     let timeline = output.behaviour.timeline.as_ref().unwrap();
     assert_eq!(timeline.stages.len(), 2);

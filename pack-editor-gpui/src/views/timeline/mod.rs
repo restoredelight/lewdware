@@ -1,4 +1,4 @@
-//! The timeline (shown to players as the "Sequence" mode), its stages and the transitions between
+//! The timeline (shown to players as the "Timeline" mode), its stages and the transitions between
 //! them. Ported from `pack-editor/src/lib/Experience.svelte`, `TimelineEditor.svelte`,
 //! `StageTabs.svelte`, `StageEditor.svelte`, `TransitionEditor.svelte`,
 //! `EventScheduleEditor.svelte`, `MediaSlot.svelte` and `StageMembership.svelte`.
@@ -342,7 +342,7 @@ impl TimelineView {
             let key: SharedString = "mode-name".into();
             let input = self.field(
                 Spec::new(key.clone(), snapshot.label.clone().unwrap_or_default())
-                    .placeholder("Sequence"),
+                    .placeholder("Timeline"),
                 |this, text, cx| {
                     // Blank means no override: the mode keeps its own name.
                     let text = text.to_string();

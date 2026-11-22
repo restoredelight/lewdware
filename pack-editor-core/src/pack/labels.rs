@@ -67,7 +67,7 @@ impl MediaPack {
     /// whole behaviour document, the media list, and a summary — which needed the document resident
     /// to answer a question SQL can answer directly.
     ///
-    /// `content_uses` and `experience_uses` are counted separately because they are different
+    /// `content_uses` and `timeline_uses` are counted separately because they are different
     /// answers to "what breaks if I delete this?": one is captions and groups, the other is which
     /// media a timeline stage selects.
     pub async fn get_tag_rows(&self) -> Result<Vec<TagRow>> {

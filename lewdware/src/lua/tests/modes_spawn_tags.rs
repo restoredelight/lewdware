@@ -33,12 +33,12 @@ const SPAWN_NAME_CAPTURE_WRAP: &str = r#"
 /// deterministically at every spawn decision (the engine's tag filter is a SQL
 /// `EXISTS`/`NOT EXISTS` exclusion, not a random sample), not via a racy spawn-count window.
 #[test]
-fn experience_timeline_tags_narrow_which_media_can_spawn() {
+fn timeline_tags_narrow_which_media_can_spawn() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] =
             &[("kinky.avif", &["kinky"]), ("vanilla.avif", &["vanilla"])];
 
-        let experience = levels_to_experience(vec![
+        let timeline = levels_to_timeline(vec![
             Level {
                 anchors: FrequencyAnchors {
                     popup: Some(0.05),
@@ -57,18 +57,18 @@ fn experience_timeline_tags_narrow_which_media_can_spawn() {
             },
         ]);
 
-        let mut config = base_experience_mode_config();
+        let mut config = base_timeline_mode_config();
         config.insert("max_popups".to_string(), OptionValue::Integer(1_000));
         config.insert("captions_enabled".to_string(), OptionValue::Boolean(false));
 
-        let owned = wrapped_experience_mode_sources(SPAWN_NAME_CAPTURE_WRAP);
+        let owned = wrapped_timeline_mode_sources(SPAWN_NAME_CAPTURE_WRAP);
         let sources = as_str_sources(&owned);
 
         let mut harness = Harness::with_pack_and_timeline(
             &sources,
             pack_fixture_with_data(MEDIA, None),
             Content::default(),
-            experience,
+            timeline,
             config,
             all_capabilities(),
             Volume::default(),
@@ -96,11 +96,11 @@ fn experience_timeline_tags_narrow_which_media_can_spawn() {
 /// and the clause was skipped: a stage selecting *no* content spawned from the *whole* pack.
 /// `lib/media.lua` now absorbs the mismatch, which is what that layer exists for.
 #[test]
-fn experience_stage_selecting_no_content_spawns_nothing() {
+fn timeline_stage_selecting_no_content_spawns_nothing() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] = &[("kinky.avif", &["kinky"]), ("untagged.avif", &[])];
 
-        let experience = levels_to_experience(vec![Level {
+        let timeline = levels_to_timeline(vec![Level {
             anchors: FrequencyAnchors {
                 popup: Some(0.05),
                 ..Default::default()
@@ -110,14 +110,14 @@ fn experience_stage_selecting_no_content_spawns_nothing() {
             ..Default::default()
         }]);
 
-        let mut config = base_experience_mode_config();
+        let mut config = base_timeline_mode_config();
         config.insert("max_popups".to_string(), OptionValue::Integer(1_000));
 
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture_with_data(MEDIA, None),
             Content::default(),
-            experience,
+            timeline,
             config,
             all_capabilities(),
             Volume::default(),
@@ -141,11 +141,11 @@ fn experience_stage_selecting_no_content_spawns_nothing() {
 /// The other half: `None` must keep meaning "no restriction". A fix that made an absent tag
 /// set select nothing would be the same bug with the sign flipped.
 #[test]
-fn experience_stage_with_no_tag_restriction_still_spawns_everything() {
+fn timeline_stage_with_no_tag_restriction_still_spawns_everything() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] = &[("kinky.avif", &["kinky"]), ("untagged.avif", &[])];
 
-        let experience = levels_to_experience(vec![Level {
+        let timeline = levels_to_timeline(vec![Level {
             anchors: FrequencyAnchors {
                 popup: Some(0.05),
                 ..Default::default()
@@ -154,14 +154,14 @@ fn experience_stage_with_no_tag_restriction_still_spawns_everything() {
             ..Default::default()
         }]);
 
-        let mut config = base_experience_mode_config();
+        let mut config = base_timeline_mode_config();
         config.insert("max_popups".to_string(), OptionValue::Integer(1_000));
 
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture_with_data(MEDIA, None),
             Content::default(),
-            experience,
+            timeline,
             config,
             all_capabilities(),
             Volume::default(),
@@ -185,26 +185,26 @@ fn experience_stage_with_no_tag_restriction_still_spawns_everything() {
 /// stage-tag narrowing has a fallback to the whole background pool, and "no content" must not
 /// be mistaken for "nothing matched").
 #[test]
-fn experience_stage_selecting_no_content_is_silent() {
+fn timeline_stage_selecting_no_content_is_silent() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] = &[("music.ogg", &[])];
 
-        let experience = levels_to_experience(vec![Level {
+        let timeline = levels_to_timeline(vec![Level {
             tags: Some(vec![]),
             ..Default::default()
         }]);
 
-        let mut config = isolated_experience_process_config();
+        let mut config = isolated_timeline_process_config();
         config.insert(
             "background_audio_enabled".to_string(),
             OptionValue::Boolean(true),
         );
 
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture_with_data(MEDIA, None),
             Content::default(),
-            experience,
+            timeline,
             config,
             all_capabilities(),
             Volume::default(),
@@ -228,14 +228,14 @@ fn experience_stage_selecting_no_content_is_silent() {
 /// the file still must not appear — checked at every spawn decision rather than over a time window,
 /// since a single leaked spawn is the whole bug.
 #[test]
-fn experience_stage_exclusions_keep_media_out_of_a_stage_that_includes_it() {
+fn timeline_stage_exclusions_keep_media_out_of_a_stage_that_includes_it() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] = &[
             ("kept.avif", &["kinky"]),
             ("removed.avif", &["kinky", "not-stage-1"]),
         ];
 
-        let experience = levels_to_experience(vec![Level {
+        let timeline = levels_to_timeline(vec![Level {
             anchors: FrequencyAnchors {
                 popup: Some(0.05),
                 ..Default::default()
@@ -245,11 +245,11 @@ fn experience_stage_exclusions_keep_media_out_of_a_stage_that_includes_it() {
             ..Default::default()
         }]);
 
-        let mut config = base_experience_mode_config();
+        let mut config = base_timeline_mode_config();
         config.insert("max_popups".to_string(), OptionValue::Integer(1_000));
         config.insert("captions_enabled".to_string(), OptionValue::Boolean(false));
 
-        let owned = wrapped_experience_mode_sources(
+        let owned = wrapped_timeline_mode_sources(
             r#"
                 KEPT = 0
                 REMOVED = 0
@@ -267,7 +267,7 @@ fn experience_stage_exclusions_keep_media_out_of_a_stage_that_includes_it() {
             &sources,
             pack_fixture_with_data(MEDIA, None),
             Content::default(),
-            experience,
+            timeline,
             config,
             all_capabilities(),
             Volume::default(),
@@ -291,11 +291,11 @@ fn experience_stage_exclusions_keep_media_out_of_a_stage_that_includes_it() {
 /// Exclusion is the only thing that can narrow a stage which restricts nothing — there is no
 /// inclusion list for a file to fall out of. This is what makes "Appears in" work on every stage.
 #[test]
-fn experience_stage_exclusions_work_without_any_inclusion_list() {
+fn timeline_stage_exclusions_work_without_any_inclusion_list() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] = &[("kept.avif", &[]), ("removed.avif", &["not-stage-1"])];
 
-        let experience = levels_to_experience(vec![Level {
+        let timeline = levels_to_timeline(vec![Level {
             anchors: FrequencyAnchors {
                 popup: Some(0.05),
                 ..Default::default()
@@ -305,11 +305,11 @@ fn experience_stage_exclusions_work_without_any_inclusion_list() {
             ..Default::default()
         }]);
 
-        let mut config = base_experience_mode_config();
+        let mut config = base_timeline_mode_config();
         config.insert("max_popups".to_string(), OptionValue::Integer(1_000));
         config.insert("captions_enabled".to_string(), OptionValue::Boolean(false));
 
-        let owned = wrapped_experience_mode_sources(
+        let owned = wrapped_timeline_mode_sources(
             r#"
                 KEPT = 0
                 REMOVED = 0
@@ -327,7 +327,7 @@ fn experience_stage_exclusions_work_without_any_inclusion_list() {
             &sources,
             pack_fixture_with_data(MEDIA, None),
             Content::default(),
-            experience,
+            timeline,
             config,
             all_capabilities(),
             Volume::default(),

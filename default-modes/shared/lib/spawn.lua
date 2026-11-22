@@ -1,8 +1,8 @@
 -- Shared spawn process: "open a media popup, maybe caption it, maybe move it, maybe spawn more
 -- on close" -- the mechanics both default modes share (see behaviour-design/default-mode.md's
 -- feature table, "Spawn loop | both | Process"). Each mode supplies its own scheduling policy
--- (Sandbox: spawn_mode/acceleration in its own main.lua; Experience: a fixed anchor-derived
--- interval) and design values (Sandbox: user options; Experience: behaviour.json anchors/design
+-- (Sandbox: spawn_mode/acceleration in its own main.lua; Timeline: a fixed anchor-derived
+-- interval) and design values (Sandbox: user options; Timeline: behaviour.json anchors/design
 -- values x pace) -- this module only knows how to spawn, caption, move and mitosis-trigger a
 -- single popup, not when to schedule the next one.
 
@@ -25,7 +25,7 @@ local function preferred_monitor(preference)
 end
 
 --- Accepts either a plain value (Sandbox's call site: a fixed user option) or a getter function
---- (Experience's call site: re-read the current timeline level fresh at each spawn/close
+--- (Timeline's call site: re-read the current timeline level fresh at each spawn/close
 --- decision, mirroring `active_tags`) -- lets both modes share this module's option shape without
 --- Sandbox needing any changes.
 ---@param v any
@@ -123,13 +123,13 @@ end
 --- @field popup_audio_layered boolean|nil Whether popup sounds may overlap. Absent/false keeps one
 ---   sound at a time, whatever the spawn rate -- see the spawn hook for why that is the default.
 --- @field movement_enabled boolean
---- @field movement_speed_min number|(fun(): number|nil) Sandbox: a fixed user option. Experience:
+--- @field movement_speed_min number|(fun(): number|nil) Sandbox: a fixed user option. Timeline:
 ---   a getter re-reading the current timeline level's design value fresh at each spawn (see
 ---   `resolve`) -- absent/nil degrades this sub-behaviour to inert rather than erroring.
 --- @field movement_speed_max number|(fun(): number|nil) Same shape as movement_speed_min.
 --- @field close_trigger_enabled boolean Mitosis off-switch -- user-owned in both modes.
 --- @field close_chance number|(fun(): number|nil) Mitosis probability -- Sandbox: a fixed user
----   option. Experience: a getter re-reading the current level's design value fresh at each close
+---   option. Timeline: a getter re-reading the current level's design value fresh at each close
 ---   decision (not pace-scaled -- it's a probability, not a rate).
 --- @field close_count integer|(fun(): integer|nil) Mitosis spawn count -- same ownership as
 ---   close_chance.
@@ -151,12 +151,12 @@ end
 --- @field auto_close_ms integer|nil Close each popup this long after it appears on screen. Absent =
 ---   popups stay until closed some other way. The clock starts at `on_spawn`, not at the call to
 ---   open the popup, so slow-loading media gets its full time on screen.
---- @field is_dormant fun(): boolean Sandbox: the dormancy cycle. Experience (no dormancy in this
+--- @field is_dormant fun(): boolean Sandbox: the dormancy cycle. Timeline (no dormancy in this
 ---   milestone): a function that always returns false.
 --- @field on_spawn fun(window: Window)|nil Called right after a popup is opened and captioned,
 ---   before movement/mitosis wiring -- lets the caller do its own bookkeeping (e.g. Sandbox's
----   dormancy window list, Experience's timeline popup-count trigger). Optional.
---- @field active_tags (fun(): string[]|nil)|nil Called at each spawn decision -- Experience's
+---   dormancy window list, Timeline's timeline popup-count trigger). Optional.
+--- @field active_tags (fun(): string[]|nil)|nil Called at each spawn decision -- Timeline's
 ---   timeline active tag set (nil for a level that doesn't restrict tags: unrestricted). Sandbox
 ---   has no timeline, so this is nil there. Composes with disabled content groups exactly like any
 ---   other caller-supplied tag filter (see lib/media.lua's `merge_tags`) -- no changes needed there.
@@ -305,10 +305,10 @@ function M.make_spawner(opts)
 
 		if opts.on_spawn then opts.on_spawn(window) end
 
-		-- `movement_speed_min/max` absent (Experience: no design value at the current level for
+		-- `movement_speed_min/max` absent (Timeline: no design value at the current level for
 		-- this pack) is treated the same as `movement_enabled` being off, not an error -- see
 		-- `shared/src/behaviour/schema.rs`'s `DesignValues` doc comment. `resolve` re-reads a
-		-- getter fresh (Experience) or passes a fixed value through unchanged (Sandbox).
+		-- getter fresh (Timeline) or passes a fixed value through unchanged (Sandbox).
 		local speed_min = resolve(opts.movement_speed_min)
 		local speed_max = resolve(opts.movement_speed_max)
 		if opts.movement_enabled and speed_min and speed_max then

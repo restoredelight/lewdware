@@ -389,7 +389,7 @@ fn tag_rows_count_media_and_both_halves_of_the_document() {
         let shared = rows.iter().find(|row| row.name == "shared").unwrap();
         assert_eq!(shared.media_count, 1);
         assert_eq!(shared.content_uses, 1, "the caption");
-        assert_eq!(shared.experience_uses, 1, "the stage's selection");
+        assert_eq!(shared.timeline_uses, 1, "the stage's selection");
 
         // Named by a caption and nothing else -- the row the old three-way merge existed to include.
         let caption_only = rows.iter().find(|row| row.name == "caption-only").unwrap();

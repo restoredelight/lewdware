@@ -29,7 +29,7 @@ pub use system::*;
 pub struct ApiOptions {
     pub pack_info: Option<crate::lua::PackInfo>,
     pub config: HashMap<String, OptionValue>,
-    /// The behaviour `content` section for `Mode::Sandbox` and `Mode::Experience`, already
+    /// The behaviour `content` section for `Mode::Sandbox` and `Mode::Timeline`, already
     /// resolved for Lua by `lua::lua_view` -- media slots carry file names here, not the ids the
     /// document stores.
     pub content: serde_json::Value,
@@ -82,11 +82,9 @@ pub fn create_api<T: EventPoster>(
     lua.globals().set("__lewdware_content", content_value)?;
 
     // Mirrors `__lewdware_content` for the `timeline` section -- only
-    // `default-modes/experience/src/main.lua` reads this (empty for Sandbox/custom modes).
+    // `default-modes/timeline/src/main.lua` reads this (empty for Sandbox/custom modes).
     let timeline_value = lua.to_value_with(&timeline, for_lua)?;
-    lua.globals()
-        .set("__lewdware_timeline", timeline_value.clone())?;
-    lua.globals().set("__lewdware_experience", timeline_value)?;
+    lua.globals().set("__lewdware_timeline", timeline_value)?;
 
     api_table.set("config", config.into_lua(lua)?)?;
 

@@ -65,7 +65,7 @@ jobs:
 
       - name: Build the default modes
         run: |
-          for mode in sandbox experience; do
+          for mode in sandbox timeline; do
             (cd "default-modes/$mode" && cargo run -p lw -- mode build --builtin)
           done
 
@@ -130,7 +130,7 @@ jobs:
 
       - name: Build the default modes
         run: |
-          for mode in sandbox experience; do
+          for mode in sandbox timeline; do
             (cd "default-modes/$mode" && cargo run -p lw -- mode build --builtin)
           done
 
@@ -182,7 +182,7 @@ jobs:
 
       - name: Build the default modes
         run: |
-          for mode in sandbox experience; do
+          for mode in sandbox timeline; do
             (cd "default-modes/$mode" && cargo run -p lw -- mode build --builtin)
           done
 
@@ -211,4 +211,4 @@ jobs:
         run: sudo apt-get install -y lua5.4
 
       - name: Check syntax
-        run: find default-modes/sandbox/src default-modes/experience/src default-modes/shared/lib -name '*.lua' -exec luac5.4 -p {} +
+        run: find default-modes/sandbox/src default-modes/timeline/src default-modes/shared/lib -name '*.lua' -exec luac5.4 -p {} +

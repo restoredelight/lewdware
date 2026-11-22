@@ -13,10 +13,10 @@ pub(super) const LIB_PROMPTS: &str =
     include_str!("../../../../default-modes/shared/lib/prompts.lua");
 pub(super) const LIB_NOTIFICATIONS: &str =
     include_str!("../../../../default-modes/shared/lib/notifications.lua");
-pub(super) const EXPERIENCE_TIMELINE: &str =
-    include_str!("../../../../default-modes/experience/src/timeline.lua");
-pub(super) const EXPERIENCE_MAIN: &str =
-    include_str!("../../../../default-modes/experience/src/main.lua");
+pub(super) const TIMELINE_LUA: &str =
+    include_str!("../../../../default-modes/timeline/src/timeline.lua");
+pub(super) const TIMELINE_MODE_MAIN: &str =
+    include_str!("../../../../default-modes/timeline/src/main.lua");
 pub(super) const SANDBOX_MAIN: &str =
     include_str!("../../../../default-modes/sandbox/src/main.lua");
 
@@ -70,13 +70,13 @@ pub(super) fn wrapped_default_mode_sources(setup: &str) -> Vec<(String, String)>
     sources
 }
 
-/// Like `real_default_mode_sources`, but the shipped Experience mode
-/// (`default-modes/experience/src/main.lua`) -- everything except `main.lua` is shared with
+/// Like `real_default_mode_sources`, but the shipped Timeline mode
+/// (`default-modes/timeline/src/main.lua`) -- everything except `main.lua` is shared with
 /// Sandbox (`lib/*.lua`), so both source lists point at the same files.
-pub(super) fn real_experience_mode_sources() -> Vec<(&'static str, &'static str)> {
+pub(super) fn real_timeline_mode_sources() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("main.lua", EXPERIENCE_MAIN),
-        ("timeline.lua", EXPERIENCE_TIMELINE),
+        ("main.lua", TIMELINE_MODE_MAIN),
+        ("timeline.lua", TIMELINE_LUA),
         ("lib/media.lua", LIB_MEDIA),
         ("lib/content.lua", LIB_CONTENT),
         ("lib/notifications.lua", LIB_NOTIFICATIONS),
@@ -87,13 +87,13 @@ pub(super) fn real_experience_mode_sources() -> Vec<(&'static str, &'static str)
     ]
 }
 
-/// Like `wrapped_default_mode_sources`, but for Experience (see `real_experience_mode_sources`).
-pub(super) fn wrapped_experience_mode_sources(setup: &str) -> Vec<(String, String)> {
+/// Like `wrapped_default_mode_sources`, but for Timeline (see `real_timeline_mode_sources`).
+pub(super) fn wrapped_timeline_mode_sources(setup: &str) -> Vec<(String, String)> {
     let mut sources = vec![(
         "main.lua".to_string(),
         format!("{setup}\nrequire(\"real_main\")\n"),
     )];
-    for (path, source) in real_experience_mode_sources() {
+    for (path, source) in real_timeline_mode_sources() {
         let path = if path == "main.lua" {
             "real_main.lua"
         } else {
@@ -164,11 +164,11 @@ pub(super) fn isolated_process_config() -> HashMap<String, OptionValue> {
     config
 }
 
-/// Like `base_default_mode_config`, but for Experience's meta-controls schema
-/// (`default-modes/experience/config.jsonc`): `pace = 1.0` (no scaling), image-only spawning,
-/// every off-switch on (rate/design values themselves come from the test's `Experience`
+/// Like `base_default_mode_config`, but for Timeline's meta-controls schema
+/// (`default-modes/timeline/config.jsonc`): `pace = 1.0` (no scaling), image-only spawning,
+/// every off-switch on (rate/design values themselves come from the test's `Timeline`
 /// fixture, not this config map -- see `behaviour-design/default-mode.md`, Ownership).
-pub(super) fn base_experience_mode_config() -> HashMap<String, OptionValue> {
+pub(super) fn base_timeline_mode_config() -> HashMap<String, OptionValue> {
     let mut config = HashMap::new();
     config.insert("pace".to_string(), OptionValue::Number(1.0));
     config.insert("max_popups".to_string(), OptionValue::Integer(5));
@@ -195,10 +195,10 @@ pub(super) fn base_experience_mode_config() -> HashMap<String, OptionValue> {
     config
 }
 
-/// `base_experience_mode_config()` with popup spawning turned off, mirroring
+/// `base_timeline_mode_config()` with popup spawning turned off, mirroring
 /// `isolated_process_config`'s reasoning.
-pub(super) fn isolated_experience_process_config() -> HashMap<String, OptionValue> {
-    let mut config = base_experience_mode_config();
+pub(super) fn isolated_timeline_process_config() -> HashMap<String, OptionValue> {
+    let mut config = base_timeline_mode_config();
     config.insert("images_enabled".to_string(), OptionValue::Boolean(false));
     config
 }
@@ -206,7 +206,7 @@ pub(super) fn isolated_experience_process_config() -> HashMap<String, OptionValu
 /// Test-only, cumulative-timeline-friendly shape: far terser to hand-write than a
 /// `Stage`/`Transition` graph directly, since a level is a flat, self-contained snapshot
 /// rather than needing its trigger expressed as the *previous* level's own `end` condition.
-/// `levels_to_experience` below converts a `Vec<Level>` into the real thing.
+/// `levels_to_timeline` below converts a `Vec<Level>` into the real thing.
 #[derive(Default)]
 pub(super) struct Level {
     pub(super) at_seconds: f64,
@@ -332,10 +332,6 @@ pub(super) fn levels_to_timeline(levels: Vec<Level>) -> Timeline {
         transitions,
         label: None,
     }
-}
-
-pub(super) fn levels_to_experience(levels: Vec<Level>) -> Timeline {
-    levels_to_timeline(levels)
 }
 
 /// Builds a single-level `Timeline` (just the baseline, no escalation at all) from a

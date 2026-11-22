@@ -110,7 +110,7 @@ pub enum WarningKind {
     /// `moods`/`wallpapers`/`config` sections).
     CorruptionNotConverted,
     /// `config.json` present with keys that have no Lewdware equivalent (left over once the
-    /// recognized chance-per-tick pacing keys were mapped to `experience.anchors`).
+    /// recognized chance-per-tick pacing keys were mapped to `timeline.anchors`).
     ConfigNotConverted,
     /// A file referenced by the pack's JSON (e.g. in `media_moods`) doesn't actually exist in
     /// the source.

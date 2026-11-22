@@ -85,7 +85,7 @@ impl View {
     }
 }
 
-/// Grouped by who reads them: the built-in modes (Sandbox and Sequence) use the popup and audio
+/// Grouped by who reads them: the built-in modes (Sandbox and Timeline) use the popup and audio
 /// media, the content and the timeline; custom modes draw from all the media and are bundled in
 /// Modes; tags, artists and metadata belong to the pack whichever mode runs it.
 const GROUPS: &[(&str, &[View])] = &[

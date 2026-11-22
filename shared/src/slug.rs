@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_LEN: usize = 64;
 
-/// The first segment kept for the built-in modes (`lewdware.sandbox`, `lewdware.sequence`).
+/// The first segment kept for the built-in modes (`lewdware.sandbox`, `lewdware.timeline`).
 pub const RESERVED_SEGMENT: &str = "lewdware";
 
 /// The longest the author segment of a derived slug gets, so a long author name still leaves
@@ -122,9 +122,9 @@ impl Slug {
         Self("lewdware.sandbox".to_owned())
     }
 
-    /// The built-in Sequence mode.
-    pub fn sequence() -> Self {
-        Self("lewdware.sequence".to_owned())
+    /// The built-in Timeline mode.
+    pub fn timeline() -> Self {
+        Self("lewdware.timeline".to_owned())
     }
 }
 

@@ -133,7 +133,7 @@ pub fn run() -> Result<u8> {
         .unwrap_or_default();
 
     // Applied after `load_config` so an override beats the stored setting, and before anything
-    // reads either. A pack override changes which options a per-pack mode (Sequence among them)
+    // reads either. A pack override changes which options a per-pack mode (Timeline among them)
     // gets, since those are kept under the pack's name -- which is the intended behaviour, not a
     // side effect.
     if let Some(path) = overrides.pack_path {

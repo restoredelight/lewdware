@@ -70,7 +70,7 @@ echo "🔨 Compiling applications..."
 cargo build -p lw --release --no-default-features
 
 echo "🔨 Building default modes..."
-for mode in sandbox experience; do
+for mode in sandbox timeline; do
   (cd "default-modes/$mode" && ../../target/release/lw mode build --builtin)
 done
 

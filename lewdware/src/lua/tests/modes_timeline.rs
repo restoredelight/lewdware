@@ -4,13 +4,13 @@ use shared::user_config::Volume;
 
 use super::{harness::*, mode_support::*, *};
 
-/// Minimal sources for exercising `experience/src/timeline.lua` in isolation, uncoupled from
+/// Minimal sources for exercising `timeline/src/timeline.lua` in isolation, uncoupled from
 /// the spawn loop's own timing -- most of the timeline's own state-machine behaviour (trigger
 /// evaluation, absolute-snapshot params) doesn't need a real pack or media at all.
 fn timeline_only_sources() -> Vec<(&'static str, &'static str)> {
     vec![
         ("main.lua", "require('timeline')"),
-        ("timeline.lua", EXPERIENCE_TIMELINE),
+        ("timeline.lua", TIMELINE_LUA),
     ]
 }
 
@@ -20,7 +20,7 @@ fn timeline_only_sources() -> Vec<(&'static str, &'static str)> {
 fn timeline_only_sources_initialized() -> Vec<(&'static str, &'static str)> {
     vec![
         ("main.lua", "require('timeline').init()"),
-        ("timeline.lua", EXPERIENCE_TIMELINE),
+        ("timeline.lua", TIMELINE_LUA),
     ]
 }
 
@@ -36,12 +36,12 @@ fn timeline_harness(sources: &[(&str, &str)], timeline: Timeline) -> Harness {
     )
 }
 
-/// A pack with no levels at all (the common case: most Experience packs won't design an arc,
+/// A pack with no levels at all (the common case: most Timeline packs won't design an arc,
 /// and a purely static design is just a single baseline level with no timeline levels beyond
 /// it) must leave every getter inert forever -- an empty `levels` is not a degraded case, it's
 /// the common one -- see `Timeline`'s doc comment.
 #[test]
-fn experience_timeline_with_no_levels_stays_inert_forever() {
+fn timeline_with_no_levels_stays_inert_forever() {
     run_test(async {
         let timeline = Timeline::default(); // no levels at all
         let mut harness = timeline_harness(&timeline_only_sources_initialized(), timeline);
@@ -67,7 +67,7 @@ fn experience_timeline_with_no_levels_stays_inert_forever() {
 /// the baseline (level 0); once active-time elapses past it, `anchors()`/`tags()` jump to that
 /// level's own absolute values in one step (interaction rules 1-3).
 #[test]
-fn experience_timeline_advances_on_active_time_and_applies_level_values() {
+fn timeline_advances_on_active_time_and_applies_level_values() {
     run_test(async {
         let timeline = levels_to_timeline(vec![
             Level {
@@ -110,7 +110,7 @@ fn experience_timeline_advances_on_active_time_and_applies_level_values() {
 }
 
 #[test]
-fn experience_v3_holds_stage_then_interpolates_selected_transition_values() {
+fn timeline_v3_holds_stage_then_interpolates_selected_transition_values() {
     use shared::behaviour::{
         ContentSelection, Easing, EndStrategy, EventSchedule, Events, Interval, Stage, StageEnd,
         Timeline, Transition, TransitionCategory,
@@ -200,7 +200,7 @@ fn experience_v3_holds_stage_then_interpolates_selected_transition_values() {
 /// no waiting for the time timer, and no stepping through intermediate levels (there are none
 /// here to step through, but see the order-independence test below for that half).
 #[test]
-fn experience_timeline_popup_count_trigger_advances_before_time_elapses() {
+fn timeline_popup_count_trigger_advances_before_time_elapses() {
     run_test(async {
         let timeline = levels_to_timeline(vec![
             Level {
@@ -256,7 +256,7 @@ fn experience_timeline_popup_count_trigger_advances_before_time_elapses() {
 /// `at_seconds` even when nothing ever calls `on_popup_spawned()` (the real-world case: the
 /// user disabled every popup-spawning media type). The design can't stall.
 #[test]
-fn experience_timeline_rule6_time_fallback_when_popups_never_spawn() {
+fn timeline_rule6_time_fallback_when_popups_never_spawn() {
     run_test(async {
         let timeline = levels_to_timeline(vec![
             Level::default(),
@@ -285,7 +285,7 @@ fn experience_timeline_rule6_time_fallback_when_popups_never_spawn() {
 /// straight from the baseline to level 3 (skipping level 2's own threshold) produces identical
 /// params to passing through level 2 first -- see `Level`'s doc comment.
 #[test]
-fn experience_timeline_order_independence_jumping_directly_matches_sequential() {
+fn timeline_order_independence_jumping_directly_matches_sequential() {
     run_test(async {
         fn two_level_timeline() -> Timeline {
             levels_to_timeline(vec![
@@ -362,7 +362,7 @@ fn experience_timeline_order_independence_jumping_directly_matches_sequential() 
 /// value -- otherwise every level transition would re-randomize/flicker the wallpaper even when
 /// that level doesn't touch it.
 #[test]
-fn experience_timeline_wallpaper_override_reapplies_only_when_changed() {
+fn timeline_wallpaper_override_reapplies_only_when_changed() {
     run_test(async {
         fn level_at(at_seconds: f64, wallpaper: Option<u64>) -> Level {
             Level {
@@ -380,10 +380,10 @@ fn experience_timeline_wallpaper_override_reapplies_only_when_changed() {
             level_at(4.0, Some(FIXTURE_MEDIA)), // unchanged: must not reapply
         ]);
 
-        let owned = wrapped_experience_mode_sources(WALLPAPER_CAPTURE_WRAP);
+        let owned = wrapped_timeline_mode_sources(WALLPAPER_CAPTURE_WRAP);
         let sources = as_str_sources(&owned);
 
-        let mut config = base_experience_mode_config();
+        let mut config = base_timeline_mode_config();
         config.insert("images_enabled".to_string(), OptionValue::Boolean(false));
 
         let mut harness = Harness::with_pack_and_timeline(
@@ -412,7 +412,7 @@ fn experience_timeline_wallpaper_override_reapplies_only_when_changed() {
 /// (`behaviour-design/default-mode.md`, Ownership), never something a design can spawn its way
 /// past.
 #[test]
-fn experience_timeline_max_popups_still_clamps_when_level_raises_rate() {
+fn timeline_max_popups_still_clamps_when_level_raises_rate() {
     run_test(async {
         let timeline = levels_to_timeline(vec![
             Level {
@@ -432,11 +432,11 @@ fn experience_timeline_max_popups_still_clamps_when_level_raises_rate() {
             },
         ]);
 
-        let mut config = base_experience_mode_config();
+        let mut config = base_timeline_mode_config();
         config.insert("max_popups".to_string(), OptionValue::Integer(2));
 
         let mut harness = Harness::with_pack_and_timeline(
-            &real_experience_mode_sources(),
+            &real_timeline_mode_sources(),
             pack_fixture(true),
             Content::default(),
             timeline,
@@ -474,14 +474,14 @@ fn spawned(harness: &Harness, name: &str) -> f64 {
 }
 
 /// Runs a single popup-spawning stage over `media` for a few seconds, with `config_extra` on top
-/// of the base Experience config.
+/// of the base Timeline config.
 async fn run_spawning_stage(
     media: &[(&str, &[&str])],
     level: Level,
     content: Content,
     config_extra: HashMap<String, OptionValue>,
 ) -> Harness {
-    let timeline = levels_to_experience(vec![Level {
+    let timeline = levels_to_timeline(vec![Level {
         anchors: FrequencyAnchors {
             popup: Some(0.05),
             ..Default::default()
@@ -489,12 +489,12 @@ async fn run_spawning_stage(
         ..level
     }]);
 
-    let mut config = base_experience_mode_config();
+    let mut config = base_timeline_mode_config();
     config.insert("max_popups".to_string(), OptionValue::Integer(1_000));
     config.insert("captions_enabled".to_string(), OptionValue::Boolean(false));
     config.extend(config_extra);
 
-    let owned = wrapped_experience_mode_sources(SPAWN_COUNT_WRAP);
+    let owned = wrapped_timeline_mode_sources(SPAWN_COUNT_WRAP);
     let sources = as_str_sources(&owned);
     let mut harness = Harness::with_pack_and_timeline(
         &sources,
@@ -513,7 +513,7 @@ async fn run_spawning_stage(
 /// `ContentSelection::added` and `removed` are the stage's files changed by hand: an added file
 /// spawns though the tags leave it out, a removed one never does though the tags take it in.
 #[test]
-fn experience_stage_files_added_and_removed_by_hand_override_its_tags() {
+fn timeline_stage_files_added_and_removed_by_hand_override_its_tags() {
     run_test(async {
         // Ids follow insertion order, from 1.
         const MEDIA: &[(&str, &[&str])] = &[
@@ -549,7 +549,7 @@ fn experience_stage_files_added_and_removed_by_hand_override_its_tags() {
 /// A stage whose tags select nothing still has the files added to it by hand -- and only those,
 /// not the whole pack an empty tag list means to the engine.
 #[test]
-fn experience_stage_selecting_nothing_by_tags_spawns_its_added_files() {
+fn timeline_stage_selecting_nothing_by_tags_spawns_its_added_files() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] = &[("left-out.avif", &[]), ("added.avif", &[])];
         let harness = run_spawning_stage(
@@ -572,7 +572,7 @@ fn experience_stage_selecting_nothing_by_tags_spawns_its_added_files() {
 /// Adding a file to a stage by hand joins it to the stage's tag match, not past the user's
 /// controls: a content group the user disabled still keeps it out.
 #[test]
-fn experience_stage_added_file_stays_out_when_its_content_group_is_disabled() {
+fn timeline_stage_added_file_stays_out_when_its_content_group_is_disabled() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] =
             &[("kinky.avif", &["kinky"]), ("vanilla.avif", &["vanilla"])];
@@ -608,13 +608,13 @@ fn experience_stage_added_file_stays_out_when_its_content_group_is_disabled() {
 }
 
 fn background_audio_harness(media: &[(&str, &[&str])], level: Level) -> Harness {
-    let mut config = isolated_experience_process_config();
+    let mut config = isolated_timeline_process_config();
     config.insert(
         "background_audio_enabled".to_string(),
         OptionValue::Boolean(true),
     );
     let mut harness = Harness::with_pack_and_timeline(
-        &real_experience_mode_sources(),
+        &real_timeline_mode_sources(),
         pack_fixture_with_data(media, None),
         Content::default(),
         levels_to_timeline(vec![level]),
@@ -629,7 +629,7 @@ fn background_audio_harness(media: &[(&str, &[&str])], level: Level) -> Harness 
 /// When no background track matches the stage, the fallback to the whole pool still leaves out
 /// the tracks taken out of the stage by hand.
 #[test]
-fn experience_background_audio_fallback_keeps_files_removed_by_hand_out() {
+fn timeline_background_audio_fallback_keeps_files_removed_by_hand_out() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] = &[("calm.ogg", &["soft"]), ("harsh.ogg", &["harsh"])];
         let harness = background_audio_harness(
@@ -652,7 +652,7 @@ fn experience_background_audio_fallback_keeps_files_removed_by_hand_out() {
 
 /// A stage whose tags select nothing plays only the tracks added to it by hand.
 #[test]
-fn experience_background_audio_of_a_stage_selecting_nothing_is_its_added_tracks() {
+fn timeline_background_audio_of_a_stage_selecting_nothing_is_its_added_tracks() {
     run_test(async {
         const MEDIA: &[(&str, &[&str])] = &[("first.ogg", &[]), ("added.ogg", &[])];
         let harness = background_audio_harness(

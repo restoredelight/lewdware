@@ -123,7 +123,7 @@ fn real_test_pack_converts_without_hard_error() {
         .expect("corruption.json should produce a timeline section");
     assert_eq!(
         output.metadata.recommended_mode,
-        Some(shared::pack::RecommendedMode::Experience)
+        Some(shared::pack::RecommendedMode::Timeline)
     );
     assert_eq!(timeline.stages.len(), 5);
     // Stage 1 (index 0) applies immediately, matching Edgeware's own "applied at session start"
@@ -142,7 +142,7 @@ fn real_test_pack_converts_without_hard_error() {
     assert!(!stage_5_tags.contains(&"guitar".to_string()));
 
     // No config.json in this pack, but real Edgeware still spawns popups by its own
-    // `assets/default_config.json` (popupMod 100, vidMod 10) -- an Experience-recommended
+    // `assets/default_config.json` (popupMod 100, vidMod 10) -- an Timeline-recommended
     // design with a corruption arc but zero popups ever would misrepresent the pack (see
     // `resolve_popup_anchor_series`'s doc comment). No stage's config override ever touches
     // popupMod/vidMod here, so every stage carries the same value.

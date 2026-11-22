@@ -1,11 +1,11 @@
--- Experience's ordered stage/transition state machine. A stage first remains fully active until
+-- Timeline's ordered stage/transition state machine. A stage first remains fully active until
 -- its ending condition is met. Its outgoing transition then interpolates selected numeric values;
 -- discrete values switch when that transition ends. Only after that does the next stage's own
 -- duration begin.
 
 local M = {}
 
-local timeline_raw = rawget(_G, "__lewdware_timeline") or rawget(_G, "__lewdware_experience") or {}
+local timeline_raw = rawget(_G, "__lewdware_timeline") or {}
 local timeline = timeline_raw.stages and timeline_raw or timeline_raw.timeline or timeline_raw
 local stages = timeline.stages or {}
 local transitions = timeline.transitions or {}

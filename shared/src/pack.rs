@@ -98,7 +98,7 @@ pub struct Metadata {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub enum RecommendedMode {
     Sandbox,
-    Experience,
+    Timeline,
     Pack { id: u64 },
 }
 
@@ -115,7 +115,7 @@ impl Metadata {
                 let recommended_mode = match (kind.as_deref(), id) {
                     (None, None) => None,
                     (Some("sandbox"), None) => Some(RecommendedMode::Sandbox),
-                    (Some("experience"), None) => Some(RecommendedMode::Experience),
+                    (Some("timeline"), None) => Some(RecommendedMode::Timeline),
                     (Some("pack"), Some(id)) => Some(RecommendedMode::Pack { id }),
                     _ => {
                         return Err(rusqlite::Error::FromSqlConversionFailure(
@@ -195,7 +195,7 @@ impl Metadata {
         match self.recommended_mode {
             None => (None, None),
             Some(RecommendedMode::Sandbox) => (Some("sandbox"), None),
-            Some(RecommendedMode::Experience) => (Some("experience"), None),
+            Some(RecommendedMode::Timeline) => (Some("timeline"), None),
             Some(RecommendedMode::Pack { id }) => (Some("pack"), Some(id)),
         }
     }
@@ -959,7 +959,7 @@ mod tests {
             creator: Some("Alice".to_string()),
             description: Some("A test pack".to_string()),
             version: Some("1.0.0".to_string()),
-            recommended_mode: Some(RecommendedMode::Experience),
+            recommended_mode: Some(RecommendedMode::Timeline),
         };
         let decoded = roundtrip_metadata(&original);
         assert_eq!(original, decoded);

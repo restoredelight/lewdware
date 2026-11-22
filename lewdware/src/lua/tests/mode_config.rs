@@ -87,7 +87,7 @@ fn resolve_mode_config_synthesizes_content_group_toggle_for_sandbox_mode() {
     let key = format!("{}kinky", shared::behaviour::CONTENT_GROUP_KEY_PREFIX);
 
     // No stored override -> falls back to the group's `enabled_by_default`.
-    let (config, content, _experience) = resolve_mode_config(
+    let (config, content, _timeline) = resolve_mode_config(
         &metadata,
         &shared::user_config::Mode::Sandbox,
         &HashMap::new(),
@@ -105,7 +105,7 @@ fn resolve_mode_config_synthesizes_content_group_toggle_for_sandbox_mode() {
     let mut mode_options = HashMap::new();
     mode_options.insert(key_for(&metadata), stored);
 
-    let (config, _, _experience) = resolve_mode_config(
+    let (config, _, _timeline) = resolve_mode_config(
         &metadata,
         &shared::user_config::Mode::Sandbox,
         &mode_options,
@@ -139,7 +139,7 @@ fn resolve_mode_config_hides_content_groups_from_custom_modes() {
             path: "some/mode.lwmode".into(),
         },
     ] {
-        let (config, content, _experience) = resolve_mode_config(
+        let (config, content, _timeline) = resolve_mode_config(
             &metadata,
             &mode,
             &HashMap::new(),
@@ -164,7 +164,7 @@ fn resolve_mode_config_sandbox_mode_with_no_behaviour_data() {
 
     let metadata = empty_default_mode_metadata();
 
-    let (config, content, _experience) = resolve_mode_config(
+    let (config, content, _timeline) = resolve_mode_config(
         &metadata,
         &shared::user_config::Mode::Sandbox,
         &HashMap::new(),
@@ -176,10 +176,10 @@ fn resolve_mode_config_sandbox_mode_with_no_behaviour_data() {
     assert_eq!(content, lua_view(&Content::default(), |_| None));
 }
 
-/// Sequence's options are kept per pack (its scope is "pack"): a stored value under a *different*
+/// Timeline's options are kept per pack (its scope is "pack"): a stored value under a *different*
 /// pack's name must never leak into this one's resolved config.
 #[test]
-fn resolve_mode_config_experience_mode_reads_scoped_experience_options() {
+fn resolve_mode_config_timeline_mode_reads_scoped_timeline_options() {
     let pack_file = pack_fixture_with_data(&[], None);
 
     let event_poster = EmptyPoster();
@@ -209,9 +209,9 @@ fn resolve_mode_config_experience_mode_reads_scoped_experience_options() {
         }),
     );
     let metadata = Metadata {
-        id: Slug::sequence(),
+        id: Slug::timeline(),
         scope: shared::mode::Scope::Pack,
-        name: "Experience".to_string(),
+        name: "Timeline".to_string(),
         description: None,
         version: None,
         author: None,
@@ -230,16 +230,16 @@ fn resolve_mode_config_experience_mode_reads_scoped_experience_options() {
     mode_options.insert(key_for(&metadata), this_pack_options);
     mode_options.insert(
         StateKey::new(
-            Slug::sequence(),
+            Slug::timeline(),
             shared::mode::Scope::Pack,
             Some(&Slug::parse("someone.else").unwrap()),
         ),
         other_pack_options,
     );
 
-    let (config, _content, _experience) = resolve_mode_config(
+    let (config, _content, _timeline) = resolve_mode_config(
         &metadata,
-        &shared::user_config::Mode::Experience,
+        &shared::user_config::Mode::Timeline,
         &mode_options,
         &key_for(&metadata),
         &media_manager,
@@ -248,11 +248,11 @@ fn resolve_mode_config_experience_mode_reads_scoped_experience_options() {
     assert_eq!(config.get("pace"), Some(&OptionValue::Number(2.0)));
 }
 
-/// Experience is the pack-behaviour-consuming default mode too -- content-group toggles
+/// Timeline is the pack-behaviour-consuming default mode too -- content-group toggles
 /// synthesize identically to Sandbox's (mirrors
 /// `resolve_mode_config_synthesizes_content_group_toggle_for_sandbox_mode`).
 #[test]
-fn resolve_mode_config_experience_mode_synthesizes_content_group_toggle() {
+fn resolve_mode_config_timeline_mode_synthesizes_content_group_toggle() {
     let behaviour = behaviour_with_one_content_group();
     let pack_file = pack_fixture_with_data(&[], Some(&behaviour));
 
@@ -263,9 +263,9 @@ fn resolve_mode_config_experience_mode_synthesizes_content_group_toggle() {
     let metadata = empty_default_mode_metadata();
     let key = format!("{}kinky", shared::behaviour::CONTENT_GROUP_KEY_PREFIX);
 
-    let (config, content, _experience) = resolve_mode_config(
+    let (config, content, _timeline) = resolve_mode_config(
         &metadata,
-        &shared::user_config::Mode::Experience,
+        &shared::user_config::Mode::Timeline,
         &HashMap::new(),
         &key_for(&metadata),
         &media_manager,

@@ -45,7 +45,7 @@
   Enter still handled. Tags' rename (`views/library/tags.rs`) relies on `Blur` alone and may be
   affected the same way.
 - Modes view (`views/pack/modes.rs`): recommended mode select (Automatic (Sandbox|timeline
-  label) / Sandbox / Sequence-or-pack-label / each bundled mode), mode list with author,
+  label) / Sandbox / Timeline-or-pack-label / each bundled mode), mode list with author,
   version, option count, size, "Recommended" badge, Add mode... (picker), Remove with
   confirmation, empty state.
 - Window title: `Name - Lewdware pack editor`, `*` prefix while unsaved.

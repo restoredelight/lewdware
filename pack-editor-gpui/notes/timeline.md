@@ -6,7 +6,7 @@ The Timeline view (`views/timeline/`) matches the Tauri editor's Experience, Tim
 StageTabs, StageEditor, TransitionEditor and EventScheduleEditor, apart from what's under "Not done".
 
 - **Header:** enable/disable toggle; a "Timeline is off" empty state with a "Turn on timeline" button;
-  a "Mode name" field (placeholder "Sequence"; blank clears the override).
+  a "Mode name" field (placeholder "Timeline"; blank clears the override).
 - **Stage list:** each stage with its file count ("142 files") and duration readout, and the
   transition between each pair ("immediate", "30 s", "5 min"). The selection is a raised surface.
   - Add stage: goes after the selected stage, or after a selected transition's first stage, and

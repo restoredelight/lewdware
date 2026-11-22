@@ -2,7 +2,7 @@
 
 Converts [Edgeware / Edgeware++](https://github.com/araten10/EdgewarePlusPlus)
 packs into the pieces a Lewdware `.lwpack` needs: a tagged media list, pack
-metadata, and a `behaviour.json` `Content` + `Experience` section.
+metadata, and a `behaviour.json` `Content` + `Timeline` section.
 
 It handles both the modern `index.json` layout and the legacy
 `captions.json` / `media.json` / `prompt.json` / `web.json` layouts, and reads

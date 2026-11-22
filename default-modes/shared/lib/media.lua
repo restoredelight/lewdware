@@ -1,4 +1,4 @@
--- Shared media query layer for the default modes: every media query the Sandbox/Experience
+-- Shared media query layer for the default modes: every media query the Sandbox/Timeline
 -- processes make should go through here rather than `lewdware.media.*` directly, so that
 -- author-curated content groups a user has disabled are honored consistently (see
 -- `behaviour-design/default-mode.md`, Ownership: "content groups are a behaviour feature ... not
@@ -324,7 +324,7 @@ end
 --- Picks a role-assigned popup sound for a declarative effect not attached to a popup.
 --- Goes through `M.list` so disabled content groups remain an absolute subtraction, and accepts
 --- the active stage's tags for the same reason every other timeline consumer does.
----@param tags table|nil A content filter, as `experience/src/timeline.lua`'s `M.tags()` returns.
+---@param tags table|nil A content filter, as `timeline/src/timeline.lua`'s `M.tags()` returns.
 function M.random_popup_sting(tags)
 	-- `tags` is a filter, not a plain list: a stage's exclusions have to reach the sting pool too,
 	-- or a file the author took out of this stage keeps making a noise in it.

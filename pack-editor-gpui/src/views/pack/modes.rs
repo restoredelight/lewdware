@@ -138,14 +138,14 @@ impl ModesView {
     ) -> gpui_kit::AnyElement {
         let session = self.editor.read(cx).session();
         let current = session.metadata().recommended_mode;
-        // The timeline mode ("Sequence") shows under the pack's own label for it when there is
+        // The Timeline mode shows under the pack's own label for it when there is
         // one, as the config app shows it.
         let timeline = session.read(behaviour_editor::timeline).ok().flatten();
         let timeline_name = timeline
             .as_ref()
             .and_then(|view| view.timeline.label.clone())
             .filter(|label| !label.trim().is_empty())
-            .unwrap_or_else(|| "Sequence".to_string());
+            .unwrap_or_else(|| "Timeline".to_string());
         let timeline_on = timeline.as_ref().is_some_and(|view| view.enabled);
         let automatic = format!(
             "Automatic ({})",
@@ -158,7 +158,7 @@ impl ModesView {
         let mut options = vec![
             SelectOption::new(None, automatic),
             SelectOption::new(Some(RecommendedMode::Sandbox), "Sandbox"),
-            SelectOption::new(Some(RecommendedMode::Experience), timeline_name),
+            SelectOption::new(Some(RecommendedMode::Timeline), timeline_name),
         ];
         options.extend(modes.iter().map(|mode| {
             SelectOption::new(

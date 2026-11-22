@@ -128,8 +128,8 @@ pub struct AudioDeviceChoice {
 pub enum Mode {
     #[default]
     Sandbox,
-    /// The built-in timeline mode, shown as "Sequence".
-    Experience,
+    /// The built-in Timeline mode.
+    Timeline,
     /// A mode embedded in the loaded pack, by its mode id.
     Pack { id: Slug },
     /// A standalone `.lwmode`, by path, since that's how it's found.
@@ -427,10 +427,10 @@ mod tests {
             global.storage_path(),
             PathBuf::from("mode-lewdware.sandbox/global.db")
         );
-        let per_pack = StateKey::new(Slug::sequence(), Scope::Pack, Some(&pack));
+        let per_pack = StateKey::new(Slug::timeline(), Scope::Pack, Some(&pack));
         assert_eq!(
             per_pack.storage_path(),
-            PathBuf::from("mode-lewdware.sequence/pack-me.pack.db")
+            PathBuf::from("mode-lewdware.timeline/pack-me.pack.db")
         );
     }
 

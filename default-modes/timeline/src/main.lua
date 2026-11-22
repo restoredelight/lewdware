@@ -1,4 +1,4 @@
--- Experience mode: behaviour comes from the pack author's ordered stage timeline, while the
+-- Timeline mode: behaviour comes from the pack author's ordered stage timeline, while the
 -- config app supplies only user comfort/capability controls such as pace and feature off-switches.
 
 local config = lewdware.config

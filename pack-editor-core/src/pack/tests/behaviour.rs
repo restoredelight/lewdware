@@ -955,7 +955,7 @@ fn retiring_media_another_slot_still_uses_keeps_it() {
     })
 }
 
-/// The invariant that makes retirement explicit rather than inferred: suspending the Experience
+/// The invariant that makes retirement explicit rather than inferred: suspending the Timeline
 /// section drops every stage on purpose, and a cleanup driven by "which references went away?"
 /// would delete every stage wallpaper the moment the author toggled the timeline off.
 #[test]
@@ -1244,11 +1244,11 @@ fn set_pack_data_round_trips_a_named_blob() {
 
 /// Exercises the exact path the pack editor's `get_behaviour`/`set_behaviour` Tauri commands
 /// use (`Behaviour::to_json_bytes`/`from_json_bytes` over `set_pack_data`/`get_pack_data`),
-/// with a document touching every new Content/Experience tab section -- content groups,
-/// captions, web links, and an Experience section with a timeline level -- through a real
+/// with a document touching every new Content/Timeline tab section -- content groups,
+/// captions, web links, and an Timeline section with a timeline level -- through a real
 /// save + reopen, not just an in-memory round-trip.
 #[test]
-fn content_and_experience_behaviour_survives_save_and_reopen() {
+fn content_and_timeline_behaviour_survives_save_and_reopen() {
     smol::block_on(async {
         let tmp = tempdir().unwrap();
         let data_dir = tempdir().unwrap();

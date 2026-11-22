@@ -162,7 +162,7 @@ impl VocabularyView {
                         }),
                         name: row.name,
                         content: row.content_uses,
-                        timeline: row.experience_uses,
+                        timeline: row.timeline_uses,
                     })
                     .collect()
             }),

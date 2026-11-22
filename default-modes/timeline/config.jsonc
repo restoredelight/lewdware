@@ -3,10 +3,10 @@
   // "$schema": "https://lewdware.github.com/mode.schema.json",
   "include": ["../shared", "src"],
   // Players' settings and saved progress follow this id. Changing it starts them fresh.
-  "id": "lewdware.sequence",
+  "id": "lewdware.timeline",
   // Each pack keeps its own settings and progress.
   "scope": "pack",
-  "name": "Sequence",
+  "name": "Timeline",
   "description": "Run the progression designed by the pack author, from beginning to end.",
   "version": "0.1.0",
   "author": "restoredelight",

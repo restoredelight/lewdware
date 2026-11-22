@@ -75,7 +75,7 @@ The engine, the config app and `shared`'s test suite all embed the built default
 modes, so they have to be built first -- once per mode project:
 
 ```bash
-for mode in sandbox experience; do
+for mode in sandbox timeline; do
   (cd "default-modes/$mode" && cargo run -p lw -- mode build --builtin)
 done
 ```

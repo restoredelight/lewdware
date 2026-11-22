@@ -90,7 +90,7 @@ if config.videos_enabled then table.insert(popup_types, "video") end
 
 -- ── Spawning ───────────────────────────────────────────────────────────────
 --
--- The actual spawn/caption/movement/mitosis mechanics are shared with Experience (see
+-- The actual spawn/caption/movement/mitosis mechanics are shared with Timeline (see
 -- lib/spawn.lua); this mode supplies its own values (user options) plus dormancy's window-list
 -- bookkeeping via `on_spawn`, which the shared module has no opinion on.
 
