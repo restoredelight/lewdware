@@ -153,7 +153,7 @@ impl Converter {
                             dst_w as usize,
                         );
                         let dst = &mut out[row * stride..][..tight];
-                        for (px, &a) in dst.chunks_exact_mut(4).zip(src) {
+                        for (px, &a) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
                             px[3] = a;
                         }
                     }
@@ -187,7 +187,7 @@ impl Converter {
                     for row in 0..dst_h as usize {
                         let alpha = &self.alpha_scratch[row * a_stride..][..dst_w as usize];
                         let dst = &mut out[row * stride..][..tight];
-                        for (px, &a) in dst.chunks_exact_mut(4).zip(alpha) {
+                        for (px, &a) in dst.as_chunks_mut::<4>().0.iter_mut().zip(alpha) {
                             px[3] = a;
                         }
                     }
@@ -228,7 +228,7 @@ impl Converter {
             }
 
             // BT.709 in, matching the engine's shader; full-range RGB out.
-            let bt709 = ffi::sws_getCoefficients(ffi::SWS_CS_ITU709 as i32);
+            let bt709 = ffi::sws_getCoefficients(ffi::SWS_CS_ITU709);
             ffi::sws_setColorspaceDetails(
                 self.color,
                 bt709,
@@ -257,7 +257,7 @@ impl Converter {
                     bail!("sws_getContext (alpha) failed");
                 }
                 // Alpha is full range in and out: no expansion.
-                let coeffs = ffi::sws_getCoefficients(ffi::SWS_CS_DEFAULT as i32);
+                let coeffs = ffi::sws_getCoefficients(ffi::SWS_CS_DEFAULT);
                 ffi::sws_setColorspaceDetails(
                     self.alpha,
                     coeffs,
@@ -288,6 +288,12 @@ impl Converter {
     }
 }
 
+impl Default for Converter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Drop for Converter {
     fn drop(&mut self) {
         self.free();
@@ -313,7 +319,7 @@ mod tests {
         // named RgbaImage; a swapped channel would turn this blue in the GPUI preview.
         let frame = yuv_frame(16, 16, 63, 102, 240);
         let pixels = Converter::new().convert(&frame, false, 16, 16).unwrap();
-        for pixel in pixels.chunks_exact(4) {
+        for pixel in pixels.as_chunks::<4>().0 {
             assert!(pixel[0] < 5 && pixel[1] < 5 && pixel[2] > 245, "{pixel:?}");
             assert_eq!(pixel[3], 255);
         }
@@ -327,8 +333,8 @@ mod tests {
             frame.data_mut(0)[(16 + row) * stride..(16 + row) * stride + 16].fill((row * 17) as u8);
         }
         let pixels = Converter::new().convert(&frame, true, 16, 16).unwrap();
-        for (row, pixels) in pixels.chunks_exact(16 * 4).enumerate() {
-            for pixel in pixels.chunks_exact(4) {
+        for (row, pixels) in pixels.as_chunks::<{ 16 * 4 }>().0.iter().enumerate() {
+            for pixel in pixels.as_chunks::<4>().0 {
                 assert_eq!(pixel[3], (row * 17) as u8);
                 assert!(pixel[..3].iter().all(|&channel| channel >= 254));
             }
@@ -345,7 +351,13 @@ mod tests {
             for size in [8, 16, 8] {
                 let pixels = converter.convert(&frame, true, size, size).unwrap();
                 assert_eq!(pixels.len(), (size * size * 4) as usize);
-                assert!(pixels.chunks_exact(4).all(|pixel| pixel[3] == alpha));
+                assert!(
+                    pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|pixel| pixel[3] == alpha)
+                );
             }
         }
     }

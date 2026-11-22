@@ -497,9 +497,11 @@ impl DiagnosticsPage {
                 .into_any_element()
         } else {
             let rows = shown.clone();
-            list(self.list.clone(), move |index, _, _| match rows.get(index) {
-                Some(record) => Self::log_row(record).into_any_element(),
-                None => div().into_any_element(),
+            list(self.list.clone(), move |index, _, _| {
+                match rows.get(index) {
+                    Some(record) => Self::log_row(record).into_any_element(),
+                    None => div().into_any_element(),
+                }
             })
             .size_full()
             .into_any_element()

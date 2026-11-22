@@ -133,7 +133,7 @@ async fn run_connected(
                             (&mut pause).await;
                             None
                         },
-                        async { Some(recv_or_pending(&configure).await) },
+                        async { Some(recv_or_pending(configure).await) },
                     )
                     .await;
                     match reply {
@@ -190,7 +190,7 @@ async fn run_connected(
                 Wake::Changed(changed.next().await)
             }),
             or(
-                async { Wake::Configure(recv_or_pending(&configure).await) },
+                async { Wake::Configure(recv_or_pending(configure).await) },
                 async {
                     closed.next().await;
                     Wake::Closed

@@ -1590,7 +1590,6 @@ dependencies = [
  "shared",
  "tempfile",
  "uuid",
- "walkdir",
  "zip",
 ]
 
@@ -5040,15 +5039,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "itertools"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
-dependencies = [
- "either",
-]
-
-[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5356,7 +5346,6 @@ dependencies = [
  "objc2-io-surface",
  "objc2-metal 0.3.2",
  "pollster 1.0.1",
- "r2d2",
  "rand 0.10.3",
  "rayon",
  "rodio",
@@ -5371,7 +5360,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
- "walkdir",
  "webbrowser",
  "wgpu 29.0.4",
  "windows 0.62.2",
@@ -5476,12 +5464,10 @@ dependencies = [
  "futures-util",
  "image",
  "ksni",
- "nix 0.32.0",
  "notify-rust",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
- "pollster 1.0.1",
  "rand 0.10.3",
  "rdev",
  "serde",
@@ -9094,12 +9080,9 @@ dependencies = [
  "event-listener",
  "ffmpeg-next",
  "futures-lite",
- "glob",
  "image",
  "indexmap 2.14.2",
  "interprocess",
- "itertools 0.15.0",
- "json5",
  "libc",
  "mlua",
  "nom-exif",
@@ -9112,7 +9095,6 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "uuid",
- "walkdir",
  "which",
  "windows 0.62.2",
  "winreg",

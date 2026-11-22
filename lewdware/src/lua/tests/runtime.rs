@@ -762,7 +762,7 @@ fn dead_window_semantics() {
 /// Exercises the Lua-facing side of `Window:on_click()`: registration, fan-out to multiple
 /// callbacks (fires every time, unlike `on_spawn`), and the no-op-on-closed convention.
 /// `WindowClicked` events are injected manually here -- the actual physical hit-testing (press
-/// + release inside the content area, decorations excluded) lives in the winit/egui rendering
+/// and release inside the content area, decorations excluded) lives in the winit/egui rendering
 /// layer (`window/state.rs`, `window/window_type.rs`), which this Lua-only harness
 /// doesn't exercise.
 #[test]

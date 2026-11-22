@@ -430,7 +430,7 @@ fn every_theme_renders_at_every_size() {
                     // and correctly paints nothing rather than crashing.
                     if width > 0 {
                         assert!(
-                            pixmap.data().chunks_exact(4).any(|px| px[3] > 0),
+                            pixmap.data().as_chunks::<4>().0.iter().any(|px| px[3] > 0),
                             "{theme:?} {appearance:?} at {scale}x, {width}px: nothing painted"
                         );
                     }
@@ -518,7 +518,7 @@ fn the_title_rasteriser_writes_premultiplied_pixels() {
             (0.0, size.width as f32),
         );
 
-        for (index, px) in pixmap.data().chunks_exact(4).enumerate() {
+        for (index, px) in pixmap.data().as_chunks::<4>().0.iter().enumerate() {
             let (r, g, b, a) = (px[0], px[1], px[2], px[3]);
             assert!(
                 r <= a && g <= a && b <= a,
@@ -558,7 +558,9 @@ fn a_light_title_keeps_its_antialiased_edges() {
     let reds: Vec<u8> = header
         .get_pixmap()
         .data()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|px| px[0])
         .collect();
 
@@ -659,7 +661,9 @@ fn a_clipped_title_still_draws_the_part_that_fits() {
 
         let columns: Vec<usize> = pixmap
             .data()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
             .filter(|(_, px)| px[3] > 0)
             .map(|(index, _)| index % size.width as usize)

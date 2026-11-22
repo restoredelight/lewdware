@@ -396,9 +396,11 @@ mod tests {
 
     #[test]
     fn options_round_trip_by_state_key() {
-        let mut config = AppConfig::default();
-        config.mode = Mode::Pack {
-            id: Slug::parse("me.mode").unwrap(),
+        let mut config = AppConfig {
+            mode: Mode::Pack {
+                id: Slug::parse("me.mode").unwrap(),
+            },
+            ..Default::default()
         };
         let key = StateKey::new(
             Slug::parse("me.mode").unwrap(),

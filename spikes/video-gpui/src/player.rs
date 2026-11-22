@@ -101,7 +101,7 @@ impl Player {
                     return;
                 };
                 if done {
-                    let _ = cx.update(|cx| cx.quit());
+                    cx.update(|cx| cx.quit());
                     return;
                 }
             }

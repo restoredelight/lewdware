@@ -37,7 +37,7 @@ pub struct RecvHalf {
 
 /// The sending half of a connection. Buffered: flush after writing (see [`write_line`]).
 pub struct SendHalf {
-    inner: Unblock<local_socket::SendHalf>,
+    inner: Unblock<Writer>,
     _closer: Arc<Closer>,
 }
 
@@ -80,7 +80,7 @@ struct CloseState {
 
 /// The receiving half as the pool thread sees it: stops reading once the connection is closed.
 struct Reader {
-    inner: local_socket::RecvHalf,
+    inner: Arc<local_socket::Stream>,
     state: Arc<CloseState>,
 }
 
@@ -89,7 +89,20 @@ impl io::Read for Reader {
         if self.state.closed.load(Ordering::Acquire) {
             return Ok(0);
         }
-        self.inner.read(buf)
+        (&*self.inner).read(buf)
+    }
+}
+
+/// The sending side as its pool thread sees it: writes through the shared stream.
+struct Writer(Arc<local_socket::Stream>);
+
+impl io::Write for Writer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
     }
 }
 
@@ -177,8 +190,8 @@ impl Drop for Closer {
     }
 }
 
-/// A connection, already split so its halves can be used from separate tasks. Interprocess's
-/// split halves support concurrent receive and send on every platform.
+/// A connection, already split so its halves can be used from separate tasks. Both halves share
+/// one interprocess stream: `&Stream` supports concurrent receive and send on every platform.
 pub struct Stream {
     pub recv: RecvHalf,
     pub send: SendHalf,
@@ -193,14 +206,17 @@ impl Stream {
     fn from_sync(stream: local_socket::Stream) -> io::Result<Self> {
         let state = Arc::new(CloseState::default());
         let closer = Arc::new(Closer::new(&stream, state.clone())?);
-        let (recv, send) = stream.split();
+        let stream = Arc::new(stream);
         Ok(Self {
             recv: RecvHalf {
-                inner: Unblock::new(Reader { inner: recv, state }),
+                inner: Unblock::new(Reader {
+                    inner: stream.clone(),
+                    state,
+                }),
                 _closer: closer.clone(),
             },
             send: SendHalf {
-                inner: Unblock::new(send),
+                inner: Unblock::new(Writer(stream)),
                 _closer: closer,
             },
         })

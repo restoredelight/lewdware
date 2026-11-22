@@ -529,8 +529,7 @@ fn an_edit_cannot_undo_a_backend_change_it_never_saw() {
                     Ok(())
                 },
             ))
-            .unwrap()
-            .value;
+            .unwrap();
 
         let stored = read_pack_behaviour(&pack).await;
         assert_eq!(stored.content.captions[0].text, "typed");
@@ -560,8 +559,7 @@ fn an_edit_that_changes_nothing_records_no_history_entry() {
                     Ok(())
                 },
             ))
-            .unwrap()
-            .value;
+            .unwrap();
         let id = *id.lock().unwrap();
 
         pack.session()
@@ -569,8 +567,7 @@ fn an_edit_that_changes_nothing_records_no_history_entry() {
                 "Edit caption",
                 move |tx: &Transaction<'_>| behaviour_editor::set_caption_text(tx, id, "edited"),
             ))
-            .unwrap()
-            .value;
+            .unwrap();
         let after_real_edit = pack.history_status().await.unwrap();
         assert_eq!(after_real_edit.undo_label.as_deref(), Some("Edit caption"));
 
@@ -580,8 +577,7 @@ fn an_edit_that_changes_nothing_records_no_history_entry() {
                 "Edit caption",
                 move |tx: &Transaction<'_>| behaviour_editor::set_caption_text(tx, id, "edited"),
             ))
-            .unwrap()
-            .value;
+            .unwrap();
         let after_noop = pack.history_status().await.unwrap();
         assert_eq!(
             after_noop.undo_label, after_real_edit.undo_label,
@@ -621,8 +617,7 @@ fn a_popup_view_edit_is_undoable() {
                     behaviour_editor::set_popup_scale(tx, &[media], Some(2.0))
                 },
             ))
-            .unwrap()
-            .value;
+            .unwrap();
         assert_eq!(
             read_pack_behaviour(&pack).await.content.popups[&media].scale,
             Some(2.0),
@@ -786,8 +781,7 @@ fn a_rejected_edit_leaves_the_document_untouched() {
                     Ok(())
                 },
             ))
-            .unwrap()
-            .value;
+            .unwrap();
         let good = *id.lock().unwrap();
 
         let error = pack
@@ -1077,8 +1071,7 @@ fn editing_one_stage_records_a_changeset_the_size_of_that_stage() {
                 "Rename stage",
                 |tx: &Transaction<'_>| behaviour_editor::set_stage_label(tx, "stage-7", "Renamed"),
             ))
-            .unwrap()
-            .value;
+            .unwrap();
 
         let bytes: i64 = pack
             .db_execute(|conn| {
@@ -1195,8 +1188,7 @@ fn editing_one_caption_records_a_changeset_the_size_of_that_caption() {
                     behaviour_editor::set_caption_text(tx, target, "Edited.")
                 },
             ))
-            .unwrap()
-            .value;
+            .unwrap();
 
         let bytes: i64 = pack
             .db_execute(|conn| {

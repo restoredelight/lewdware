@@ -89,7 +89,7 @@ impl SafetyPage {
             if let Err(error) =
                 runtime::run(shared::ipc::control::ensure_supervisor_running()).await
             {
-                let _ = shortcut_store.update(cx, |store, cx| {
+                shortcut_store.update(cx, |store, cx| {
                     store.stop_shortcut = Some(shared::ipc::control::StopShortcutStatus::Failed {
                         message: format!("Couldn't check the stop shortcut: {error:#}"),
                     });
@@ -115,7 +115,7 @@ impl SafetyPage {
         cx.spawn(async move |_, cx| {
             let result = runtime::run(supervisor::ask_for_input_monitoring()).await;
             if let Err(error) = result.and_then(|asked| asked) {
-                let _ = store.update(cx, |store, cx| {
+                store.update(cx, |store, cx| {
                     store.set_feedback(
                         "input-monitoring",
                         FeedbackKind::Error,
@@ -223,7 +223,7 @@ impl SafetyPage {
             })
             .await;
             if let Err(error) = result {
-                let _ = store.update(cx, |store, cx| {
+                store.update(cx, |store, cx| {
                     store.set_feedback(
                         "stop-shortcut",
                         FeedbackKind::Error,
@@ -256,7 +256,7 @@ impl SafetyPage {
             })
             .await;
             if let Err(error) = result {
-                let _ = store.update(cx, |store, cx| {
+                store.update(cx, |store, cx| {
                     store.set_feedback(
                         "stop-shortcut",
                         FeedbackKind::Error,

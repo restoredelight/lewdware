@@ -1,5 +1,6 @@
 ---
 source: converter/tests/golden.rs
+assertion_line: 20
 expression: output
 ---
 metadata:
@@ -30,40 +31,54 @@ behaviour:
           - moody
         enabled_by_default: true
     captions:
-      - text: Caption 1
+      - id: 0
+        text: Caption 1
         tags: []
-      - text: Caption 2
+      - id: 0
+        text: Caption 2
         tags: []
-      - text: Vanilla caption
+      - id: 0
+        text: Vanilla caption
         tags:
           - vanilla
-      - text: Kinky caption
+      - id: 0
+        text: Kinky caption
         tags:
           - kinky
-      - text: Close
+      - id: 0
+        text: Close
         tags: []
     prompts:
-      - text: Prompt 1
+      - id: 0
+        text: Prompt 1
         tags: []
-      - text: Prompt 2
+      - id: 0
+        text: Prompt 2
         tags: []
-      - text: Vanilla prompt 1
+      - id: 0
+        text: Vanilla prompt 1
         tags:
           - vanilla
-      - text: Vanilla prompt 2
+      - id: 0
+        text: Vanilla prompt 2
         tags:
           - vanilla
     notifications:
-      - text: Notification
+      - id: 0
+        text: Notification
         tags: []
     web_links:
-      - url: "https://duckduckgo.com/?q=edgeware packs"
+      - id: 0
+        url: "https://duckduckgo.com/?q=edgeware packs"
         tags: []
-      - url: "https://duckduckgo.com/?q=rule 34"
+      - id: 0
+        url: "https://duckduckgo.com/?q=rule 34"
         tags: []
-      - url: "https://github.com/"
+      - id: 0
+        url: "https://github.com/"
         tags: []
-      - url: "https://bsky.app/"
+      - id: 0
+        url: "https://bsky.app/"
         tags:
           - vanilla
   timeline:

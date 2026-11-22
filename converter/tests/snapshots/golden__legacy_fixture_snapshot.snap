@@ -1,5 +1,6 @@
 ---
 source: converter/tests/golden.rs
+assertion_line: 33
 expression: output
 ---
 metadata:
@@ -35,35 +36,46 @@ behaviour:
           - high
         enabled_by_default: true
     captions:
-      - text: A default caption
+      - id: 0
+        text: A default caption
         tags: []
-      - text: A low caption
+      - id: 0
+        text: A low caption
         tags:
           - low
-      - text: A high caption
+      - id: 0
+        text: A high caption
         tags:
           - high
-      - text: Click to close!
+      - id: 0
+        text: Click to close!
         tags: []
     prompts:
-      - text: A default prompt
+      - id: 0
+        text: A default prompt
         tags: []
-      - text: A high-intensity prompt
+      - id: 0
+        text: A high-intensity prompt
         tags:
           - high
     notifications:
-      - text: New notification
+      - id: 0
+        text: New notification
         tags: []
     web_links:
-      - url: "https://example.com/"
+      - id: 0
+        url: "https://example.com/"
         tags: []
-      - url: "https://github.com/"
+      - id: 0
+        url: "https://github.com/"
         tags:
           - vanilla
-      - url: "https://duckduckgo.com/?q=edgeware"
+      - id: 0
+        url: "https://duckduckgo.com/?q=edgeware"
         tags:
           - low
-      - url: "https://duckduckgo.com/?q=packs"
+      - id: 0
+        url: "https://duckduckgo.com/?q=packs"
         tags:
           - low
   timeline:

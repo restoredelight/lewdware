@@ -16,51 +16,6 @@ pub struct MediaSource {
     pub length: u64,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::{Seek, SeekFrom, Write};
-
-    #[test]
-    fn shared_file_reads_are_bounded_and_do_not_move_its_cursor() {
-        let mut file = tempfile::tempfile().unwrap();
-        file.write_all(b"prefixCONTENTsuffix").unwrap();
-        file.seek(SeekFrom::Start(2)).unwrap();
-        let source = MediaSource::from_file(file, 6, 7);
-        assert_eq!(source.read().unwrap(), b"CONTENT");
-        assert_eq!(source.clone().read().unwrap(), b"CONTENT");
-        assert_eq!(
-            source
-                .file
-                .as_ref()
-                .unwrap()
-                .try_clone()
-                .unwrap()
-                .stream_position()
-                .unwrap(),
-            2
-        );
-        assert!(
-            MediaSource::from_file(tempfile::tempfile().unwrap(), u64::MAX, 2)
-                .read()
-                .is_err()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn open_handle_survives_replacing_the_source_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("archive");
-        std::fs::write(&path, b"old generation").unwrap();
-        let source = MediaSource::from_file(File::open(&path).unwrap(), 0, 14);
-        let replacement = dir.path().join("replacement");
-        std::fs::write(&replacement, b"new generation").unwrap();
-        std::fs::rename(replacement, &path).unwrap();
-        assert_eq!(source.read().unwrap(), b"old generation");
-    }
-}
-
 impl MediaSource {
     pub fn open(&self) -> anyhow::Result<BoundedInput> {
         match &self.file {
@@ -119,5 +74,50 @@ impl MediaSource {
             );
         }
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Seek, SeekFrom, Write};
+
+    #[test]
+    fn shared_file_reads_are_bounded_and_do_not_move_its_cursor() {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"prefixCONTENTsuffix").unwrap();
+        file.seek(SeekFrom::Start(2)).unwrap();
+        let source = MediaSource::from_file(file, 6, 7);
+        assert_eq!(source.read().unwrap(), b"CONTENT");
+        assert_eq!(source.clone().read().unwrap(), b"CONTENT");
+        assert_eq!(
+            source
+                .file
+                .as_ref()
+                .unwrap()
+                .try_clone()
+                .unwrap()
+                .stream_position()
+                .unwrap(),
+            2
+        );
+        assert!(
+            MediaSource::from_file(tempfile::tempfile().unwrap(), u64::MAX, 2)
+                .read()
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_handle_survives_replacing_the_source_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive");
+        std::fs::write(&path, b"old generation").unwrap();
+        let source = MediaSource::from_file(File::open(&path).unwrap(), 0, 14);
+        let replacement = dir.path().join("replacement");
+        std::fs::write(&replacement, b"new generation").unwrap();
+        std::fs::rename(replacement, &path).unwrap();
+        assert_eq!(source.read().unwrap(), b"old generation");
     }
 }

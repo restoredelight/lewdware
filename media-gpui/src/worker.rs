@@ -78,12 +78,10 @@ impl Worker {
         thread::Builder::new()
             .name("media-preview".into())
             .spawn(move || {
-                if let Err(error) =
-                    run(source, volume, looping, target, rx, &tx, &stop, &pending)
+                if let Err(error) = run(source, volume, looping, target, rx, &tx, &stop, &pending)
+                    && !stop.load(Ordering::Acquire)
                 {
-                    if !stop.load(Ordering::Acquire) {
-                        let _ = tx.send(Event::Error(format!("{error:#}")));
-                    }
+                    let _ = tx.send(Event::Error(format!("{error:#}")));
                 }
             })?;
         Ok(Self {
@@ -131,11 +129,16 @@ fn halvings_of(image: &RenderImage) -> Vec<Arc<RenderImage>> {
     }) else {
         return Vec::new();
     };
-    smaller_copies(&full).into_iter().map(render_image).collect()
+    smaller_copies(&full)
+        .into_iter()
+        .map(render_image)
+        .collect()
 }
 
 fn render_image(bgra: image::RgbaImage) -> Arc<RenderImage> {
-    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(bgra)]))
+    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+        bgra
+    )]))
 }
 
 impl Drop for Worker {
@@ -186,7 +189,7 @@ fn run(
     ffmpeg_next::init()?;
     if source.kind == MediaKind::Image {
         let mut bgra = image::load_from_memory(&source.media.read()?)?.into_rgba8();
-        for pixel in bgra.chunks_exact_mut(4) {
+        for pixel in bgra.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         let smaller = smaller_copies(&bgra)
@@ -302,10 +305,11 @@ fn run(
                         volume,
                         to,
                     )?;
-                    if playing && !cancelled.load(Ordering::Acquire) {
-                        if let Some(a) = &audio {
-                            a.play();
-                        }
+                    if playing
+                        && !cancelled.load(Ordering::Acquire)
+                        && let Some(a) = &audio
+                    {
+                        a.play();
                     }
                     let _ = events.send(Event::Position(to));
                 }
@@ -355,23 +359,23 @@ fn run(
                             position: frame.pass_pts,
                         });
                     }
-                } else if let Some(a) = &audio {
-                    if playing {
-                        if a.empty() {
-                            playing = false;
-                            let _ = events.send(Event::Ended);
-                            continue;
-                        }
-                        let mut position = a.position();
-                        if let Some(d) = duration {
-                            if looping.load(Ordering::Relaxed) && !d.is_zero() {
-                                position = Duration::from_secs_f64(
-                                    position.as_secs_f64() % d.as_secs_f64(),
-                                );
-                            }
-                        }
-                        let _ = events.send(Event::Position(position));
+                } else if let Some(a) = &audio
+                    && playing
+                {
+                    if a.empty() {
+                        playing = false;
+                        let _ = events.send(Event::Ended);
+                        continue;
                     }
+                    let mut position = a.position();
+                    if let Some(d) = duration
+                        && looping.load(Ordering::Relaxed)
+                        && !d.is_zero()
+                    {
+                        position =
+                            Duration::from_secs_f64(position.as_secs_f64() % d.as_secs_f64());
+                    }
+                    let _ = events.send(Event::Position(position));
                 }
             }
         }

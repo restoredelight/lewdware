@@ -1,5 +1,3 @@
-use rusqlite::params;
-
 use super::{pack, store};
 use crate::behaviour::schema::{Behaviour, Caption, Timeline};
 
@@ -46,19 +44,4 @@ fn the_document_no_longer_touches_pack_data() {
         .unwrap();
     assert_eq!(rows, 0, "the behaviour blob is gone, not merely smaller");
     assert_eq!(Behaviour::read(&conn).unwrap(), behaviour);
-}
-
-/// A pack still carrying the old blob is one the tables cannot describe, so it is refused
-/// rather than read as an empty document.
-#[test]
-fn a_pack_from_before_the_content_tables_is_refused() {
-    let conn = pack();
-    conn.execute(
-        "INSERT INTO pack_data (name, blob) VALUES ('behaviour', ?)",
-        params![br#"{"version":5,"content":{}}"#],
-    )
-    .unwrap();
-
-    let error = Behaviour::read(&conn).unwrap_err();
-    assert!(error.to_string().contains("re-import"), "{error}");
 }

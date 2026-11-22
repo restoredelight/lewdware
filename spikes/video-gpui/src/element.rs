@@ -105,12 +105,11 @@ impl Element for VideoElement {
         if self.checkerboard {
             paint_checkerboard(window, fitted);
         }
-        if let Some(image) = self.image.clone() {
-            if let Err(err) =
+        if let Some(image) = self.image.clone()
+            && let Err(err) =
                 window.paint_image(fitted, fitted, Corners::default(), image, 0, false)
-            {
-                tracing::error!("paint_image: {err:#}");
-            }
+        {
+            tracing::error!("paint_image: {err:#}");
         }
         for old in self.retire.drain(..) {
             let _ = window.drop_image(old);

@@ -107,8 +107,7 @@ impl VideoDecoder {
     ) -> Result<Self> {
         let stats = Arc::new(DecodeStats::default());
         let stop = Arc::new(AtomicBool::new(false));
-        let VideoStream { rx, meta } =
-            spawn_video_stream(&opts, stats.clone(), stop.clone())?;
+        let VideoStream { rx, meta } = spawn_video_stream(&opts, stats.clone(), stop.clone())?;
 
         let audio_player = match audio_out {
             Some(out) => match AudioPlayer::new(

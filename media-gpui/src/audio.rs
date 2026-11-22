@@ -73,10 +73,7 @@ pub enum Decoded {
 impl AudioFrames {
     /// Decodes pass after pass: whether the track loops is decided as it plays (`TrackSource`),
     /// not here, where the decoder runs ahead of playback.
-    pub fn open(
-        source: MediaSource,
-        start: Duration,
-    ) -> Result<Option<Self>> {
+    pub fn open(source: MediaSource, start: Duration) -> Result<Option<Self>> {
         ffmpeg::init()?;
 
         let mut ictx = source.open()?;
@@ -105,46 +102,6 @@ impl AudioFrames {
             empty_passes: 0,
             skip_until: (!start.is_zero()).then_some(start),
         }))
-    }
-
-    pub fn next(&mut self) -> Option<Decoded> {
-        loop {
-            if let Some(buffer) = self.take_ready() {
-                self.empty_passes = 0;
-                return Some(Decoded::Samples(buffer));
-            }
-
-            if let Some(packet) = self.next_packet() {
-                if let Err(err) = self.decoder.send_packet(&packet) {
-                    tracing::error!("Failed to send packet: {err}");
-                }
-                continue;
-            }
-
-            let _ = self.decoder.send_eof();
-
-            if let Some(buffer) = self.take_ready() {
-                self.empty_passes = 0;
-                return Some(Decoded::Samples(buffer));
-            }
-
-            // CHANGED: always on to the next pass. The engine stops here when not looping, but the
-            // preview's loop button can change between the decoder reaching the end (up to the
-            // whole queue ahead, all of a short clip) and playback reaching it.
-            self.empty_passes += 1;
-            if self.empty_passes >= MAX_EMPTY_PASSES {
-                tracing::error!("audio decoded nothing over {MAX_EMPTY_PASSES} passes");
-                return None;
-            }
-
-            if let Err(err) = self.ictx.seek(0, ..0) {
-                tracing::error!("Failed to seek to start: {err}");
-            }
-            self.decoder.flush();
-            self.skip_until = None;
-
-            return Some(Decoded::Looped);
-        }
     }
 
     fn take_ready(&mut self) -> Option<SamplesBuffer> {
@@ -196,6 +153,50 @@ impl AudioFrames {
             }
         }
         None
+    }
+}
+
+impl Iterator for AudioFrames {
+    type Item = Decoded;
+
+    fn next(&mut self) -> Option<Decoded> {
+        loop {
+            if let Some(buffer) = self.take_ready() {
+                self.empty_passes = 0;
+                return Some(Decoded::Samples(buffer));
+            }
+
+            if let Some(packet) = self.next_packet() {
+                if let Err(err) = self.decoder.send_packet(&packet) {
+                    tracing::error!("Failed to send packet: {err}");
+                }
+                continue;
+            }
+
+            let _ = self.decoder.send_eof();
+
+            if let Some(buffer) = self.take_ready() {
+                self.empty_passes = 0;
+                return Some(Decoded::Samples(buffer));
+            }
+
+            // CHANGED: always on to the next pass. The engine stops here when not looping, but the
+            // preview's loop button can change between the decoder reaching the end (up to the
+            // whole queue ahead, all of a short clip) and playback reaching it.
+            self.empty_passes += 1;
+            if self.empty_passes >= MAX_EMPTY_PASSES {
+                tracing::error!("audio decoded nothing over {MAX_EMPTY_PASSES} passes");
+                return None;
+            }
+
+            if let Err(err) = self.ictx.seek(0, ..0) {
+                tracing::error!("Failed to seek to start: {err}");
+            }
+            self.decoder.flush();
+            self.skip_until = None;
+
+            return Some(Decoded::Looped);
+        }
     }
 }
 

@@ -107,10 +107,10 @@ pub fn create_new_mode(args: NewArgs) -> Result<()> {
         bail!("Directory '{}' already exists", name);
     }
 
-    if let Some(author) = author.as_deref() {
-        if let Err(error) = user_config::set_default_author(author) {
-            eprintln!("Couldn't remember the author for next time: {error:#}");
-        }
+    if let Some(author) = author.as_deref()
+        && let Err(error) = user_config::set_default_author(author)
+    {
+        eprintln!("Couldn't remember the author for next time: {error:#}");
     }
 
     fs::create_dir_all(base_path.join("src"))?;

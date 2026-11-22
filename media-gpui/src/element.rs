@@ -56,9 +56,9 @@ impl Images {
 
 fn checker_pixels(w: u32, h: u32, cell: u32) -> Vec<u8> {
     let mut bytes = vec![0; w as usize * h as usize * 4];
-    for (index, pixel) in bytes.chunks_exact_mut(4).enumerate() {
+    for (index, pixel) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = (index as u32 % w, index as u32 / w);
-        let value = if (x / cell + y / cell) % 2 == 0 {
+        let value = if (x / cell + y / cell).is_multiple_of(2) {
             217
         } else {
             166
@@ -167,10 +167,9 @@ impl Element for ImageElement {
                     .painted
                     .as_ref()
                     .is_none_or(|painted| painted.id != image.id)
+                    && let Some(old) = images.painted.replace(image)
                 {
-                    if let Some(old) = images.painted.replace(image) {
-                        let _ = window.drop_image(old);
-                    }
+                    let _ = window.drop_image(old);
                 }
             }
             Err(error) => tracing::warn!("preview paint failed: {error:#}"),
@@ -188,6 +187,6 @@ mod tests {
         assert_eq!(pixel(0, 0), pixel(2, 2));
         assert_eq!(pixel(0, 2), pixel(2, 0));
         assert_ne!(pixel(0, 0), pixel(2, 0));
-        assert!(bytes.chunks_exact(4).all(|pixel| pixel[3] == 255));
+        assert!(bytes.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
     }
 }

@@ -36,7 +36,6 @@ ashpd = { version = "0.14.0", default-features = false, features = ["async-io", 
 ksni = { version = "0.3.6", default-features = false, features = ["async-io"] }
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
 futures-util = { version = "0.3", default-features = false }
-pollster = "1.0.1"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 image = { version = "0.25.6", default-features = false, features = ["png", "ico"] }
@@ -74,7 +73,6 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 
 [target.'cfg(unix)'.dependencies]
 async-signal = "0.2"
-nix = { version = "0.32.0", features = ["signal"] }
 
 [dev-dependencies]
 tempfile = "3"

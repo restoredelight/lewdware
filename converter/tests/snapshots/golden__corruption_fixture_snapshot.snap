@@ -1,5 +1,6 @@
 ---
 source: converter/tests/golden.rs
+assertion_line: 46
 expression: output
 ---
 metadata:
@@ -30,15 +31,19 @@ behaviour:
           - corrupted
         enabled_by_default: true
     captions:
-      - text: Default caption
+      - id: 0
+        text: Default caption
         tags: []
-      - text: Vanilla caption
+      - id: 0
+        text: Vanilla caption
         tags:
           - vanilla
-      - text: Kinky caption
+      - id: 0
+        text: Kinky caption
         tags:
           - kinky
-      - text: Corrupted caption
+      - id: 0
+        text: Corrupted caption
         tags:
           - corrupted
     prompts: []
