@@ -424,7 +424,9 @@ impl ContentView {
     ) -> AnyElement {
         let multiline = field.multiline();
         let min_height = if multiline {
-            px(52.)
+            // What the open textarea measures with its two minimum rows (2 x 20px of text, 8px
+            // above and below, and the border), so the box doesn't grow when it opens.
+            px(58.)
         } else {
             theme::CONTROL_COMPACT
         };
@@ -446,7 +448,8 @@ impl ContentView {
             .border_1()
             .bg(c(theme::BG))
             .text_size(px(12.))
-            .when(!multiline, |this| this.items_center())
+            // A fixed height: the open one-line input is a pixel or two taller than the box.
+            .when(!multiline, |this| this.h(min_height).items_center())
             .when(multiline, |this| this.items_start().py(px(8.)));
         let suffix = suffix.map(ui_suffix);
         match editing {
@@ -496,6 +499,8 @@ impl ContentView {
                             .min_w_0()
                             // The input's right padding, so a suffix stays put too.
                             .when(!multiline, |this| this.pr(INPUT_PX).truncate())
+                            // The textarea's line height, so wrapped text takes the same room.
+                            .when(multiline, |this| this.line_height(px(20.)))
                             .text_color(c(if empty { theme::MUTED } else { theme::TEXT }))
                             .child(SharedString::from(if empty {
                                 placeholder.to_string()

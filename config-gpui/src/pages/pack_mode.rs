@@ -580,7 +580,9 @@ impl PackModePage {
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    // Wider than the field-to-suffix gap: the slider's track has no end cap, so it
+                    // reads as touching the field at 12px.
+                    .gap_5()
                     .when_some(controls.slider.clone(), |this, slider| {
                         this.child(
                             div().w(px(240.)).child(
