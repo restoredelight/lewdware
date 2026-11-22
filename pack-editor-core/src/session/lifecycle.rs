@@ -22,6 +22,7 @@ use crate::changes::Scope;
 use crate::encode::{self, UploadErrorPayload};
 use crate::events::{Events, ImportEvent};
 use crate::import;
+use crate::pack::ops::content::{self as content_ops, SlotImport};
 use crate::pack::ops::lifecycle::{self as ops, AddedMode, EmbeddedMode, MetadataField};
 use crate::pack::MediaPack;
 use crate::PackState;
@@ -130,6 +131,36 @@ impl Imports {
         )
     }
 
+    /// Imports `path` into `slot`: encodes it, adds it (or finds the copy the pack already has),
+    /// and points the slot at it, as one undo entry. It runs under the same lock as the batches,
+    /// so [`Self::stop`], [`Self::exclusive`] and [`Self::hold`] wait for it too, and it uses the
+    /// encoder the batches do: `encoder` resolves to it (probing it, the first time, is slow).
+    /// Afterwards, [`Session::slot_filled_by_import`] brings the session up to date.
+    ///
+    /// Not cancelled by [`Self::cancel`]: it's one file the author asked for by name.
+    pub fn into_slot(
+        &self,
+        path: PathBuf,
+        slot: MediaSlot,
+        encoder: impl Future<Output = HardwareEncoder> + Send + 'static,
+    ) -> impl Future<Output = Result<SlotImport>> + Send + 'static {
+        let pack = self.pack.clone();
+        let lock = self.lock.clone();
+        async move {
+            let encoder = encoder.await;
+            let events: Events = Arc::new(|_| {});
+            let label = content_ops::import_label(&slot);
+            let (outcome, deleted) =
+                encode::process_file_into_slot(&pack, &path, &events, encoder, &lock, slot, label)
+                    .await?;
+            Ok(SlotImport {
+                added: matches!(outcome, crate::pack::AddOutcome::Added(_)),
+                file: outcome.file().clone(),
+                deleted,
+            })
+        }
+    }
+
     /// Asks every running batch to stop. Files already in finish; the rest are never started.
     pub fn cancel(&self) {
         self.cancel.send_replace(true);
@@ -211,6 +242,9 @@ pub fn media_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     found
 }
 
+/// How long the import window stays after an import that went cleanly, so the end of it is seen.
+pub const CLEAN_IMPORT_LINGER: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Import progress across every batch running at once, as the import window shows it.
 #[derive(Clone, Debug, Default)]
 pub struct ImportProgress {
@@ -263,11 +297,17 @@ impl ImportProgress {
     pub fn has_report(&self) -> bool {
         self.skipped > 0 || !self.errors.is_empty()
     }
+
+    /// Imports ran and all ended with nothing to report: the import window shows this for a few
+    /// seconds ([`CLEAN_IMPORT_LINGER`]), then the editor resets the progress.
+    pub fn finished_cleanly(&self) -> bool {
+        self.batches == 0 && self.total > 0 && !self.has_report()
+    }
 }
 
 // ── Edgeware ────────────────────────────────────────────────────────────────────────────────
 
-pub use converter::{Warning as ConversionWarning, WarningKind};
+pub use converter::{group_warnings, Warning as ConversionWarning, WarningGroup, WarningKind};
 
 /// A short, sentence-case name for a kind of conversion warning, for grouping them in a list.
 pub fn warning_kind_label(kind: WarningKind) -> &'static str {

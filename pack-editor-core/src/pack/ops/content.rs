@@ -459,52 +459,7 @@ pub struct SlotImport {
     pub deleted: Option<u64>,
 }
 
-/// Imports `path` into `slot`: encodes it, adds it (or finds the copy the pack already has), and
-/// points the slot at it, as one undo entry. Not a synchronous edit like the rest of this module:
-/// it runs ffmpeg, so it belongs on a background runtime, and its writes go through the pack's
-/// own pool. Afterwards, `Session::slot_filled_by_import` brings the session up to date.
-///
-/// The gpui editor's way into `encode::process_file_into_slot`, which wants the Tauri app's
-/// shared state: this supplies the pack, an encoder (detected once per process) and an upload
-/// lock of its own. Once the gpui editor has a general import pipeline, the two should share one
-/// lock, as the Tauri editor's commands do.
-pub async fn import_into_slot(
-    pack: std::sync::Arc<crate::pack::MediaPack>,
-    path: &std::path::Path,
-    slot: MediaSlot,
-) -> Result<SlotImport> {
-    use async_lock::{Mutex, OnceCell, RwLock};
-    use shared::encode::HardwareEncoder;
-    use std::sync::{Arc, LazyLock};
-
-    static ENCODER: OnceCell<HardwareEncoder> = OnceCell::new();
-    static UPLOAD_LOCK: LazyLock<Arc<RwLock<()>>> = LazyLock::new(|| Arc::new(RwLock::new(())));
-
-    let encoder = ENCODER
-        .get_or_init(|| async {
-            // A panic while probing falls back to software, as it did when the join failed.
-            blocking::unblock(|| std::panic::catch_unwind(HardwareEncoder::detect_and_test))
-                .await
-                .unwrap_or(HardwareEncoder::SoftwareFallback)
-        })
-        .await
-        .clone();
-    let state: crate::PackState = Arc::new(Mutex::new(Some(pack)));
-    let events: crate::events::Events = Arc::new(|_| {});
-    let label = slot_label(&slot).to_string();
-    let (outcome, deleted) = crate::encode::process_file_into_slot(
-        &state,
-        path,
-        &events,
-        encoder,
-        &UPLOAD_LOCK,
-        slot,
-        label,
-    )
-    .await?;
-    Ok(SlotImport {
-        added: matches!(outcome, crate::pack::AddOutcome::Added(_)),
-        file: outcome.file().clone(),
-        deleted,
-    })
+/// The undo entry's name for importing a file into `slot` ("Set wallpaper").
+pub fn import_label(slot: &MediaSlot) -> String {
+    slot_label(slot).to_string()
 }

@@ -139,6 +139,9 @@ pub(crate) struct MediaSlotView {
     thumbnails: HashMap<u64, Option<Arc<Image>>>,
     picker: Option<Picker>,
     dialog_focus: FocusHandle,
+    /// The slot's row, focused when a link selects the slot (`reveal`): it then shows the focus
+    /// edge until focus moves on.
+    focus: FocusHandle,
     uploading: bool,
     /// Worth saying and not otherwise shown: the uploaded file was already in the pack.
     note: Option<SharedString>,
@@ -167,6 +170,7 @@ impl MediaSlotView {
             thumbnails: HashMap::new(),
             picker: None,
             dialog_focus: cx.focus_handle(),
+            focus: cx.focus_handle(),
             uploading: false,
             note: None,
             viewer: None,
@@ -182,6 +186,12 @@ impl MediaSlotView {
             self.empty_note = empty_note;
             cx.notify();
         }
+    }
+
+    /// Selects the slot, as a link to it does: its row takes focus (and so its edge lights).
+    pub fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// Closes the picker, as when the host switches to something else.
@@ -268,7 +278,6 @@ impl MediaSlotView {
         self.note = None;
         let slot = self.slot.clone();
         let (filter, extensions) = content_ops::slot_file_filter(&slot);
-        let pack = self.editor.read(cx).pack().clone();
         self._upload = Some(cx.spawn_in(window, async move |this, cx| {
             let picked = runtime::run(async move {
                 rfd::AsyncFileDialog::new()
@@ -287,13 +296,19 @@ impl MediaSlotView {
                     return;
                 }
             };
-            let _ = this.update(cx, |this, cx| {
+            // Through the editor's import pipeline, so it takes turns with batches, saves and
+            // closing, and shares their encoder.
+            let importing = this.update(cx, |this, cx| {
                 this.uploading = true;
                 cx.notify();
+                this.editor.read(cx).import_into_slot(path, slot)
             });
+            let Ok(importing) = importing else {
+                return;
+            };
             let result = runtime::run(async move {
                 let _awake = keep_awake::acquire("Importing media into a pack").await;
-                content_ops::import_into_slot(pack, &path, slot).await
+                importing.await
             })
             .await
             .and_then(|result| result);
@@ -675,6 +690,8 @@ impl Render for MediaSlotView {
             .gap_2()
             .child(
                 div()
+                    .id(SharedString::from(format!("{key}-row")))
+                    .track_focus(&self.focus)
                     .p_2()
                     .flex()
                     .flex_wrap()
@@ -683,6 +700,7 @@ impl Render for MediaSlotView {
                     .rounded(theme::RADIUS_SM)
                     .border_1()
                     .border_color(c(theme::BORDER))
+                    .focus(|style| style.border_color(c(theme::FOCUS)))
                     .bg(c(theme::BG))
                     .child(identity)
                     .child(actions),
