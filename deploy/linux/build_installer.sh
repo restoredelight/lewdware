@@ -219,9 +219,11 @@ fi
 # There is no IPC request that shuts the daemon itself down (only StopSession), so the
 # supervisor has to be killed outright. If pkill isn't installed this degrades to leaving it
 # running until the next reboot, which is why it isn't a hard failure.
-for image in lewdware-engine lewdware-supervisor lewdware; do
-  pkill -x "$image" >/dev/null 2>&1 || true
-done
+#
+# The engine and the supervisor go by their path: `pkill -x` compares the kernel's process name,
+# which is cut to 15 characters ("lewdware-superv"), so it never matched the supervisor.
+pkill -f '^/usr/lib/lewdware/lewdware-(engine|supervisor)( |$)' >/dev/null 2>&1 || true
+pkill -x lewdware >/dev/null 2>&1 || true
 
 # Never fail the package operation over this.
 exit 0
@@ -291,9 +293,8 @@ if [ -x "\$SUPERVISOR" ]; then
   "\$SUPERVISOR" stop >/dev/null 2>&1 || true
   sleep 2
 fi
-for image in lewdware-engine lewdware-supervisor lewdware; do
-  pkill -x "\$image" >/dev/null 2>&1 || true
-done
+pkill -f '^/usr/lib/lewdware/lewdware-(engine|supervisor)( |\$)' >/dev/null 2>&1 || true
+pkill -x lewdware >/dev/null 2>&1 || true
 exit 0
 
 %preun
@@ -302,9 +303,8 @@ if [ -x "\$SUPERVISOR" ]; then
   "\$SUPERVISOR" stop >/dev/null 2>&1 || true
   sleep 2
 fi
-for image in lewdware-engine lewdware-supervisor lewdware; do
-  pkill -x "\$image" >/dev/null 2>&1 || true
-done
+pkill -f '^/usr/lib/lewdware/lewdware-(engine|supervisor)( |\$)' >/dev/null 2>&1 || true
+pkill -x lewdware >/dev/null 2>&1 || true
 exit 0
 
 %files
