@@ -74,6 +74,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("n"), app::NewPack, context),
         KeyBinding::new(key("o"), app::OpenPack, context),
         KeyBinding::new(key("i"), app::ImportFiles, context),
+        KeyBinding::new(key("shift-i"), app::ImportFolder, context),
     ];
     if !cfg!(target_os = "macos") {
         bindings.push(KeyBinding::new("ctrl-y", app::Redo, context));

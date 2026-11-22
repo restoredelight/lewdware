@@ -1047,7 +1047,7 @@ struct RadioGroup<T: PartialEq + Clone + 'static> {
 /// Where the arrow keys take a roving-focus group from `from`, one step in `delta` (1 or -1),
 /// skipping what `enabled` rules out and wrapping at the ends. `None` when nowhere else is
 /// enabled.
-fn step_enabled(
+pub fn step_enabled(
     from: usize,
     delta: isize,
     count: usize,
@@ -1056,6 +1056,54 @@ fn step_enabled(
     (1..count)
         .map(|step| (from as isize + delta * step as isize).rem_euclid(count as isize) as usize)
         .find(|&index| enabled(index))
+}
+
+/// What a key does to an open menu of rows (a [`Select`]'s, the pack editor's `Menu`).
+pub enum MenuKey {
+    /// Not a menu key: let it through.
+    Ignore,
+    /// Ours but nothing to do (Enter with nothing highlighted).
+    Swallow,
+    Close,
+    /// Move the highlight to this row.
+    Highlight(usize),
+    /// Run this row and close.
+    Pick(usize),
+}
+
+/// Up/Down move the highlight over the `enabled` rows of `count`, wrapping, from `highlight` (or
+/// to the first row when there is none); Home/End jump to the ends; Enter or Space picks the
+/// highlighted row; Escape closes. Modified keys are not ours.
+pub fn menu_key(
+    key: &gpui_kit::Keystroke,
+    highlight: Option<usize>,
+    count: usize,
+    enabled: impl Fn(usize) -> bool,
+) -> MenuKey {
+    if key.modifiers.control || key.modifiers.platform {
+        return MenuKey::Ignore;
+    }
+    let first = (0..count).find(|&index| enabled(index));
+    match key.key.as_str() {
+        "escape" => MenuKey::Close,
+        "down" | "up" => {
+            let delta = if key.key == "down" { 1 } else { -1 };
+            let next = match highlight {
+                Some(from) => step_enabled(from, delta, count, &enabled),
+                None => first,
+            };
+            next.map_or(MenuKey::Swallow, MenuKey::Highlight)
+        }
+        "home" => first.map_or(MenuKey::Swallow, MenuKey::Highlight),
+        "end" => (0..count)
+            .rev()
+            .find(|&index| enabled(index))
+            .map_or(MenuKey::Swallow, MenuKey::Highlight),
+        "enter" | "space" => highlight
+            .filter(|&index| enabled(index))
+            .map_or(MenuKey::Swallow, MenuKey::Pick),
+        _ => MenuKey::Ignore,
+    }
 }
 
 /// The arrow keys' direction: down and right step forward, up and left back.
@@ -1435,46 +1483,25 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
                         if modifiers.control || modifiers.platform {
                             return;
                         }
-                        match key {
-                            "escape" => {
-                                // Only the menu closes, not a dialog the select sits in.
+                        match menu_key(&event.keystroke, highlight, choices.len(), enabled) {
+                            MenuKey::Ignore => {}
+                            MenuKey::Swallow => cx.stop_propagation(),
+                            // Only the menu closes, not a dialog the select sits in.
+                            MenuKey::Close => {
                                 cx.stop_propagation();
                                 set_open(cx, false);
                             }
-                            "down" | "up" => {
+                            MenuKey::Highlight(index) => {
                                 cx.stop_propagation();
-                                let delta = if key == "down" { 1 } else { -1 };
-                                let next = match highlight {
-                                    Some(from) => step_enabled(from, delta, choices.len(), enabled),
-                                    None => (0..choices.len()).find(|&index| enabled(index)),
-                                };
-                                if next.is_some() {
-                                    set_highlight(cx, next);
+                                set_highlight(cx, Some(index));
+                            }
+                            MenuKey::Pick(index) => {
+                                cx.stop_propagation();
+                                set_open(cx, false);
+                                if let Some(on_change) = &on_change {
+                                    on_change(choices[index].0.clone(), window, cx);
                                 }
                             }
-                            "home" | "end" => {
-                                cx.stop_propagation();
-                                let indices = 0..choices.len();
-                                let target = if key == "home" {
-                                    indices.clone().find(|&index| enabled(index))
-                                } else {
-                                    indices.rev().find(|&index| enabled(index))
-                                };
-                                if target.is_some() {
-                                    set_highlight(cx, target);
-                                }
-                            }
-                            "enter" | "space" => {
-                                cx.stop_propagation();
-                                // Nothing highlighted (opened by mouse): leave it open.
-                                if let Some(index) = highlight.filter(|&index| enabled(index)) {
-                                    set_open(cx, false);
-                                    if let Some(on_change) = &on_change {
-                                        on_change(choices[index].0.clone(), window, cx);
-                                    }
-                                }
-                            }
-                            _ => {}
                         }
                     })
             });
@@ -2096,6 +2123,15 @@ impl RenderOnce for DialogFocusScope {
             DialogFocusState
         });
         div().absolute().size_0()
+    }
+}
+
+/// Takes keyboard focus for `focus` when it first draws and gives it back to what had it when it
+/// stops drawing: the same hand-over a dialog does, for any popup that holds focus while open (a
+/// context menu). Put it in the popup's element tree; `focus` must be tracked by the popup.
+pub fn focus_scope(focus: &gpui_kit::FocusHandle) -> impl IntoElement {
+    DialogFocusScope {
+        focus: focus.clone(),
     }
 }
 

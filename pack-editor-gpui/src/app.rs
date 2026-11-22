@@ -479,6 +479,14 @@ impl Root {
         if editor.read(cx).saving.is_some() {
             return;
         }
+        tracing::info!(
+            "import picker requested ({})",
+            if folder { "folder" } else { "files" }
+        );
+        // For `scripts/ui-check.sh`, which must not open a file picker on the real desktop.
+        if std::env::var_os("LEWDWARE_NO_FILE_PICKER").is_some() {
+            return;
+        }
         cx.spawn(async move |_, cx| {
             let picked = runtime::run(async move {
                 let dialog = rfd::AsyncFileDialog::new();

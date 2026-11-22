@@ -496,6 +496,15 @@ impl MediaBrowser {
                 self.context = None;
                 self.clear_selection(window, cx);
             }
+            // The menu key or Shift+F10: the right-click menu, over the active tile. The grid
+            // doesn't know where a tile is on screen, so it opens a little in from the top left.
+            "menu" | "f10" if keystroke.key == "menu" || keystroke.modifiers.shift => {
+                cx.stop_propagation();
+                let id = self.selection.active.or(self.selection.primary);
+                let size = window.viewport_size();
+                let at = gpui_kit::point(size.width * 0.3, size.height * 0.3);
+                self.open_context(id, at, window, cx);
+            }
             "space" => {
                 if let Some(active) = self.selection.active {
                     cx.stop_propagation();
@@ -946,7 +955,8 @@ impl MediaBrowser {
             "media-rows",
             self.list.clone(),
             &self.selection,
-            self.focus.is_focused(window),
+            // The active tile's ring is for keyboard users; a click shows only the selection.
+            self.focus.is_focused(window) && window.last_input_was_keyboard(),
             &self.editor,
             |_| TileMark::default(),
             |this: &mut Self, id, event, window, cx| this.click(id, event, window, cx),
@@ -962,12 +972,11 @@ impl MediaBrowser {
         let editor = self.editor.clone();
         let browser = cx.weak_entity();
         let selection = Rc::new(self.selection.clone());
-        let focused = self.focus.is_focused(window);
+        let focused = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let measured = self.grid.measured_flag();
         let owner = cx.weak_entity();
         let playing = self.inspector.read(cx).playing(cx);
         let items = uniform_list_rows(list.len(), move |range, _, cx| {
-            let editor_entity = editor.clone();
             let editor = editor.read(cx);
             let media = editor.session().media();
             range
@@ -978,7 +987,6 @@ impl MediaBrowser {
                         &selection,
                         focused,
                         browser.clone(),
-                        editor_entity.clone(),
                         playing == Some(file.id),
                     )
                     .into_any_element()
@@ -1037,14 +1045,16 @@ fn list_words(items: &[String]) -> String {
     }
 }
 
-/// One row in the Audio list: name, length and size, and its role as a two-state control that
-/// acts on this row alone (the inspector changes a whole selection).
+/// One row in the Audio list: name, length and size, and its role. The role is changed in the
+/// inspector, which acts on the whole selection.
+///
+/// `focused` means the list has keyboard focus: the active row's ring is for keyboard users, so a
+/// mouse click (which focuses the list too) shows only the selection.
 fn audio_row(
     file: &MediaFile,
     selection: &Selection,
     focused: bool,
     browser: gpui_kit::WeakEntity<MediaBrowser>,
-    editor: Entity<Editor>,
     playing: bool,
 ) -> impl IntoElement {
     let id = file.id;
@@ -1054,36 +1064,6 @@ fn audio_row(
     let duration = match file.file_info {
         FileInfo::Audio { duration } => format_duration(duration),
         _ => String::new(),
-    };
-    let role_button = |label: &'static str, on: bool, popup: bool| {
-        let editor = editor.clone();
-        div()
-            .id((label, id as usize))
-            .focus_ring()
-            .px_2()
-            .py(px(3.))
-            .rounded(theme::RADIUS_SM)
-            .text_size(px(11.5))
-            .border_1()
-            // The chosen role is raised, not red: the accent belongs to selection.
-            .when(on, |this| {
-                this.bg(c(theme::SURFACE_RAISED))
-                    .border_color(c(theme::BORDER_STRONG))
-                    .text_color(c(theme::TEXT))
-            })
-            .when(!on, |this| {
-                this.border_color(gpui_kit::transparent_black())
-                    .text_color(c(theme::MUTED))
-                    .cursor_pointer()
-                    .hover(|style| style.text_color(c(theme::TEXT)))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        editor.update(cx, |editor, cx| {
-                            editor.apply(cx, |session| session.set_popup_audio(&[id], popup))
-                        });
-                    })
-            })
-            .child(label)
     };
     let play = {
         let browser = browser.clone();
@@ -1155,7 +1135,15 @@ fn audio_row(
                 .when(selected, |this| this.bg(c(theme::ACCENT_HOVER)))
                 .when(active, |this| this.bg(c(theme::FOCUS))),
         )
-        .when(active, |this| this.border_1().border_color(c(theme::FOCUS)))
+        .when(active, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(c(theme::FOCUS)),
+            )
+        })
         .child(play)
         .child(
             div()
@@ -1179,15 +1167,9 @@ fn audio_row(
         .child(
             div()
                 .flex_none()
-                .flex()
-                .gap(px(2.))
-                .p(px(2.))
-                .rounded(theme::RADIUS_SM)
-                .border_1()
-                .border_color(c(theme::BORDER))
-                .bg(c(theme::BG))
-                .child(role_button("Background", !popup, false))
-                .child(role_button("Popup", popup, true)),
+                .text_size(px(12.))
+                .text_color(c(theme::MUTED))
+                .child(if popup { "Popup" } else { "Background" }),
         )
         .child(div().flex_1())
         .cursor_pointer()

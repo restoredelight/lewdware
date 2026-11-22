@@ -117,6 +117,16 @@ const GROUPS: &[(&str, &[View])] = &[
     ("Pack", &[View::Tags, View::Artists, View::Metadata]),
 ];
 
+/// A menu row's shortcut hint, as `lib.rs` binds it: Ctrl (Cmd on macOS) and `keys`.
+fn shortcut(keys: &str) -> String {
+    let modifier = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    format!("{modifier}+{keys}")
+}
+
 /// The "Import" menu, in the media tabs' toolbars.
 pub fn import_menu(disabled: bool) -> Menu {
     let dispatch = |action: Box<dyn gpui_kit::Action>| {
@@ -126,14 +136,11 @@ pub fn import_menu(disabled: bool) -> Menu {
         .variant(Variant::Secondary)
         .icon(IconName::Upload)
         .disabled(disabled)
-        .entry(MenuEntry::item(
-            "Add files...",
-            dispatch(Box::new(ImportFiles)),
-        ))
-        .entry(MenuEntry::item(
-            "Add folder...",
-            dispatch(Box::new(ImportFolder)),
-        ))
+        .entry(MenuEntry::item("Add files...", dispatch(Box::new(ImportFiles))).hint(shortcut("I")))
+        .entry(
+            MenuEntry::item("Add folder...", dispatch(Box::new(ImportFolder)))
+                .hint(shortcut("Shift+I")),
+        )
 }
 
 /// The open pack's shell, so a view can switch to another (the Tags view's "Media" menu, the

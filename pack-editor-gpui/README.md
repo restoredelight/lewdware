@@ -144,8 +144,11 @@ bounded file handles from the model, including saved archives, rather than start
   10,000-file pack blocks for 100-200 ms until `Editor` can run writes in the background.
 - **Keyboard:** Tab/Shift+Tab walk every control and text field with a focus ring (see
   `shared-ui/DESIGN.md`); dialogs trap Tab. The media grid is one tab stop (arrows, Space, Delete act
-  on it while it has focus). Not tab stops yet: the grid's individual tiles, context-menu rows, the
-  stage timeline's drag handles; and the one-off rows built here don't scroll into view when
+  on it while it has focus; the menu key or Shift+F10 opens the right-click menu). The toolbar
+  menus and the context menu are driven like `ui::Select` (first row highlighted when opened by key,
+  arrows/Home/End, Enter or Space, Escape, Tab closes); Ctrl+Shift+I imports a folder. Set
+  `LEWDWARE_NO_FILE_PICKER=1` to make the import actions only log, for `ui-check.sh`. Not tab stops
+  yet: the grid's individual tiles, the stage timeline's drag handles; and the one-off rows built here don't scroll into view when
   focused (the shared controls do).
 - **Not verified end to end:** a held arrow key's pacing (the headless X server doesn't
   auto-repeat; `key_repeat.rs` is unit-tested), the 3 s linger of a clean import (unit-tested
