@@ -156,3 +156,6 @@ icon: ~
 warnings:
   - kind: ConfigNotConverted
     message: "config.json's other setting(s) (capPopChance, corruptionMode) have no Lewdware equivalent and were dropped"
+    topic: ~
+    item: ~
+    count: 1

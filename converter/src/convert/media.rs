@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::model::{EdgewareIndex, Warning, WarningKind};
+use crate::model::{EdgewareIndex, Warning, WarningKind, WarningTopic};
 use crate::source::PackSource;
 use shared::behaviour::MediaSlot;
 use shared::tags::NON_POPUP_TAG;
@@ -118,8 +118,11 @@ pub(super) fn discover_media(
         .map(|dir| source.list_dir(dir).len())
         .sum();
     if skipped > 0 {
-        warnings.push(Warning::new(
+        warnings.push(Warning::for_topic(
             WarningKind::UnsupportedFeatureDropped,
+            WarningTopic::Subliminals,
+            "hypno folder",
+            skipped,
             format!(
                 "{skipped} hypno/subliminal file(s) were skipped (subliminals aren't supported)"
             ),

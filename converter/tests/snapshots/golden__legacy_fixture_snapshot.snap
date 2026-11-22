@@ -138,9 +138,21 @@ icon: ~
 warnings:
   - kind: UnsupportedFeatureDropped
     message: "1 subliminal(s) for \"default\" were dropped (subliminals aren't supported)"
+    topic: Subliminals
+    item: default
+    count: 1
   - kind: UnsupportedFeatureDropped
     message: "1 denial caption(s) for \"default\" were dropped (denial/blur isn't supported yet)"
+    topic: DenialCaptions
+    item: default
+    count: 1
   - kind: UnsupportedFeatureDropped
     message: "\"high\"'s multi-click dismissal (max: 3) isn't supported and was dropped"
+    topic: MultiClickDismissal
+    item: high
+    count: 1
   - kind: UnsupportedFeatureDropped
     message: "1 hypno/subliminal file(s) were skipped (subliminals aren't supported)"
+    topic: Subliminals
+    item: hypno folder
+    count: 1

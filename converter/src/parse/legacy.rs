@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::model::{EdgewareIndex, Warning, WarningKind, WebEntry};
+use crate::model::{EdgewareIndex, Warning, WarningKind, WarningTopic, WebEntry};
 use crate::source::PackSource;
 
 use super::try_load_json5;
@@ -50,8 +50,11 @@ fn warn_malformed_object(warnings: &mut Vec<Warning>, file: &str) {
 
 fn warn_if_tuned(max_clicks: u32, mood_label: &str, warnings: &mut Vec<Warning>) {
     if max_clicks > 1 {
-        warnings.push(Warning::new(
+        warnings.push(Warning::for_topic(
             WarningKind::UnsupportedFeatureDropped,
+            WarningTopic::MultiClickDismissal,
+            mood_label,
+            1,
             format!(
                 "\"{mood_label}\"'s multi-click dismissal (max: {max_clicks}) isn't supported and was dropped"
             ),
@@ -107,8 +110,11 @@ fn load_captions(source: &dyn PackSource, index: &mut EdgewareIndex, warnings: &
     }
 
     if !index.default.subliminals.is_empty() {
-        warnings.push(Warning::new(
+        warnings.push(Warning::for_topic(
             WarningKind::UnsupportedFeatureDropped,
+            WarningTopic::Subliminals,
+            "default",
+            index.default.subliminals.len(),
             format!(
                 "{} subliminal(s) for \"default\" were dropped (subliminals aren't supported)",
                 index.default.subliminals.len()
@@ -117,8 +123,11 @@ fn load_captions(source: &dyn PackSource, index: &mut EdgewareIndex, warnings: &
     }
 
     if !index.default.denial.is_empty() {
-        warnings.push(Warning::new(
+        warnings.push(Warning::for_topic(
             WarningKind::UnsupportedFeatureDropped,
+            WarningTopic::DenialCaptions,
+            "default",
+            index.default.denial.len(),
             format!(
                 "{} denial caption(s) for \"default\" were dropped (denial/blur isn't supported yet)",
                 index.default.denial.len()

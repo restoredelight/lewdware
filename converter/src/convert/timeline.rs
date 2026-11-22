@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use super::*;
-use crate::model::{CorruptionLevel, EdgewareIndex, Warning, WarningKind};
+use crate::model::{CorruptionLevel, EdgewareIndex, Warning, WarningKind, WarningTopic};
 use crate::source::PackSource;
 use serde_json::{Map, Value};
 use shared::behaviour::Content;
@@ -491,8 +491,11 @@ pub(super) fn build_timeline(
                 .collect();
             if !leftover.is_empty() {
                 leftover.sort_unstable();
-                warnings.push(Warning::new(
+                warnings.push(Warning::for_topic(
                     WarningKind::UnsupportedFeatureDropped,
+                    WarningTopic::LevelSettings,
+                    format!("level {} ({})", i + 1, leftover.join(", ")),
+                    1,
                     format!(
                         "corruption.json level {}'s config override(s) ({}) have no Lewdware \
                          equivalent and were dropped",
@@ -565,8 +568,11 @@ pub(super) fn warn_untagged_media_moods(
         .collect();
     missing.sort_by(|a, b| a.0.cmp(b.0));
     for (file, mood) in missing {
-        warnings.push(Warning::new(
+        warnings.push(Warning::for_topic(
             WarningKind::UnreadableMediaFile,
+            WarningTopic::MissingMediaFile,
+            file.as_str(),
+            1,
             format!("\"{file}\" (tagged \"{mood}\") is referenced but isn't in the pack"),
         ));
     }
@@ -617,8 +623,11 @@ pub(super) fn resolve_wallpaper(
     warnings: &mut Vec<Warning>,
 ) -> Option<String> {
     let Some(name) = root.resolve(file) else {
-        warnings.push(Warning::new(
+        warnings.push(Warning::for_topic(
             WarningKind::UnreadableMediaFile,
+            WarningTopic::MissingWallpaper,
+            file,
+            1,
             format!("corruption.json references wallpaper \"{file}\" which wasn't found"),
         ));
         return None;

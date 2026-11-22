@@ -21,5 +21,5 @@ mod slug;
 mod source;
 
 pub use convert::{ConversionOutput, ConvertedMedia, convert};
-pub use model::{Warning, WarningKind};
+pub use model::{Warning, WarningGroup, WarningKind, WarningTopic, group_warnings};
 pub use source::{DirSource, PackSource, ZipSource};

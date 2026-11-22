@@ -1,0 +1,26 @@
+---
+source: converter/tests/golden.rs
+expression: "converter::group_warnings(&output.warnings)"
+---
+- kind: UnsupportedFeatureDropped
+  topic: Subliminals
+  message: "2 subliminals were left out: Lewdware doesn't support subliminals"
+  count: 2
+  examples:
+    - default
+    - hypno folder
+  more: 0
+- kind: UnsupportedFeatureDropped
+  topic: DenialCaptions
+  message: "1 denial caption was left out: denial captions (blur on denial) aren't supported yet"
+  count: 1
+  examples:
+    - default
+  more: 0
+- kind: UnsupportedFeatureDropped
+  topic: MultiClickDismissal
+  message: 1 mood that needs several clicks to dismiss a popup in Edgeware; here one click closes it
+  count: 1
+  examples:
+    - high
+  more: 0

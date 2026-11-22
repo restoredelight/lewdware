@@ -31,6 +31,11 @@ fn legacy_fixture_snapshot() {
     let source = DirSource::new(fixture_path("legacy"));
     let output = convert(&source);
     insta::assert_yaml_snapshot!(output);
+    // What the user is shown: one entry per kind of problem.
+    insta::assert_yaml_snapshot!(
+        "legacy_fixture_grouped_warnings",
+        converter::group_warnings(&output.warnings)
+    );
 }
 
 /// A small synthetic pack exercising `corruption.json` + `config.json` -> `timeline`: cumulative

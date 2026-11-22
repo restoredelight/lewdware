@@ -196,3 +196,27 @@ fn real_test_pack_converts_without_hard_error() {
 
     assert!(!output.media.is_empty());
 }
+
+/// The warnings a user sees, grouped: one entry per kind of problem.
+#[test]
+fn real_test_pack_warnings_are_grouped() {
+    let path = real_pack_zip_path();
+    if !path.exists() {
+        eprintln!("skipping: {} not present", path.display());
+        return;
+    }
+    let source = ZipSource::open(&path).expect("readable zip");
+    let output = convert(&source);
+    let groups = converter::group_warnings(&output.warnings);
+    for g in &groups {
+        eprintln!("[{:?}] {}", g.kind, g.summary());
+    }
+    assert!(groups.len() <= output.warnings.len());
+    let topics: Vec<_> = groups.iter().filter_map(|g| g.topic).collect();
+    for (i, topic) in topics.iter().enumerate() {
+        assert!(
+            !topics[..i].contains(topic),
+            "{topic:?} appears in two groups"
+        );
+    }
+}
