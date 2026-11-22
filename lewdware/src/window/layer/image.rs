@@ -160,29 +160,42 @@ mod tests {
     /// Render an image layer through the production `draw_wgpu` path into an offscreen target,
     /// with decorations composited on top, and read the result back.
     fn render_decorated_image(rgba: [u8; 4]) -> Option<Vec<u8>> {
+        render_window(rgba, 1.0, false, true)
+    }
+
+    /// The same, for a window at `opacity` on a transparent surface of the given alpha mode.
+    /// Mirrors `Popup::render_gpu`: content with the content pipeline, then the decorations (if
+    /// any) with the overlay pipeline.
+    fn render_window(
+        rgba: [u8; 4],
+        opacity: f32,
+        premultiplied_alpha: bool,
+        decorated: bool,
+    ) -> Option<Vec<u8>> {
         let wgpu = wgpu_state()?;
 
         let mut target = RenderTarget::offscreen(
             wgpu.clone(),
             PhysicalSize::new(OUTER_W, OUTER_H),
             wgpu::Color::TRANSPARENT,
-        );
+        )
+        .with_premultiplied_alpha(premultiplied_alpha);
 
         let init = LayerInit {
             backend: BackendInit::Gpu {
                 wgpu: &wgpu,
                 format: target.surface_format().unwrap(),
-                premultiplied_alpha: false,
+                premultiplied_alpha,
                 force_opaque: false,
             },
             content: CONTENT,
-            opacity: 1.0,
+            opacity,
         };
 
-        let layer = ImageLayer::new(&init, solid_image(rgba)).unwrap();
+        let mut layer = ImageLayer::new(&init, solid_image(rgba)).unwrap();
 
         let mut decorations = Decorations::new(
-            true,
+            decorated,
             Theme::Plain.metrics(),
             Theme::Plain.chrome(Appearance::Light),
             PhysicalSize::new(IMG_W, IMG_H),
@@ -191,25 +204,170 @@ mod tests {
             true,
             RedrawRequester::detached(),
         );
-        decorations.attach(&target, PhysicalSize::new(OUTER_W, OUTER_H), 1.0);
-        decorations.prepare_gpu(&wgpu.queue, 1.0);
+        decorations.attach(&target, PhysicalSize::new(OUTER_W, OUTER_H), opacity);
+        decorations.prepare_gpu(&wgpu.queue, opacity);
 
         let pipeline = target.rgba_pipeline();
+        let overlay_pipeline = target.overlay_pipeline();
         let frame = GpuFrame {
             wgpu: &wgpu,
             pipeline: &pipeline,
             content: CONTENT,
-            opacity: 1.0,
+            opacity,
         };
+        layer.prepare_gpu(&frame).unwrap();
 
         target
             .draw_wgpu(|rpass| {
                 layer.draw_gpu(rpass, &frame);
-                decorations.draw_gpu(rpass, &pipeline);
+                decorations.draw_gpu(rpass, &overlay_pipeline);
             })
             .unwrap();
 
         Some(target.read_back())
+    }
+
+    /// sRGB encode/decode of one 8-bit channel: the offscreen target is `Rgba8UnormSrgb`, so the
+    /// shader's linear output is stored encoded, while alpha is stored as is.
+    fn to_linear(v: u8) -> f32 {
+        let c = v as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn to_srgb(l: f32) -> u8 {
+        let c = if l <= 0.0031308 {
+            l * 12.92
+        } else {
+            1.055 * l.powf(1.0 / 2.4) - 0.055
+        };
+        (c.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+
+    fn assert_near(actual: [u8; 4], expected: [u8; 4], what: &str) {
+        for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
+            assert!(
+                a.abs_diff(e) <= 3,
+                "{what}: channel {i} was {actual:?}, expected {expected:?}"
+            );
+        }
+    }
+
+    /// A white image at half opacity on a premultiplied transparent surface must store
+    /// `rgb * 0.5` with alpha 0.5. Blending the shader's already-premultiplied output with
+    /// straight alpha blending stored `rgb * 0.25`.
+    #[test]
+    fn faded_image_on_premultiplied_surface_is_not_darkened() {
+        let Some(pixels) = render_window([255, 255, 255, 255], 0.5, true, false) else {
+            eprintln!("no wgpu adapter; skipping");
+            return;
+        };
+
+        let half = to_srgb(0.5);
+        assert_near(
+            pixel_at(&pixels, CONTENT.x + 2, CONTENT.y + 2),
+            [half, half, half, 128],
+            "premultiplied, opacity 0.5",
+        );
+    }
+
+    /// The straight-alpha surface wants the colour untouched and only the alpha scaled; the
+    /// blend used to scale the colour by alpha as well.
+    #[test]
+    fn faded_image_on_straight_surface_keeps_its_colour() {
+        let Some(pixels) = render_window([255, 255, 255, 255], 0.5, false, false) else {
+            eprintln!("no wgpu adapter; skipping");
+            return;
+        };
+
+        assert_near(
+            pixel_at(&pixels, CONTENT.x + 2, CONTENT.y + 2),
+            [255, 255, 255, 128],
+            "straight, opacity 0.5",
+        );
+    }
+
+    /// A soft PNG edge (alpha 0.5 texel) at full window opacity is the same case as a fade.
+    #[test]
+    fn soft_edge_pixels_follow_the_surface_alpha_mode() {
+        let half = to_srgb(0.5);
+
+        let Some(pre) = render_window([255, 255, 255, 128], 1.0, true, false) else {
+            eprintln!("no wgpu adapter; skipping");
+            return;
+        };
+        let [r, ..] = pixel_at(&pre, CONTENT.x, CONTENT.y);
+        // 128/255 is not exactly 0.5, so allow a little more than `assert_near`.
+        assert!(r.abs_diff(half) <= 4, "premultiplied soft edge was {r}");
+
+        let Some(straight) = render_window([255, 255, 255, 128], 1.0, false, false) else {
+            return;
+        };
+        assert_near(
+            pixel_at(&straight, CONTENT.x, CONTENT.y),
+            [255, 255, 255, 128],
+            "straight soft edge",
+        );
+    }
+
+    /// Opaque content at full opacity is stored as it is, whatever the alpha mode.
+    #[test]
+    fn opaque_image_is_unchanged() {
+        for premultiplied in [false, true] {
+            let Some(pixels) = render_window([255, 0, 0, 255], 1.0, premultiplied, false) else {
+                eprintln!("no wgpu adapter; skipping");
+                return;
+            };
+            assert_near(
+                pixel_at(&pixels, CONTENT.x + 1, CONTENT.y + 1),
+                [255, 0, 0, 255],
+                "opaque",
+            );
+        }
+    }
+
+    /// The decoration overlay is drawn over the content and over the cleared background, at the
+    /// window's opacity. Against the same window rendered fully opaque, every pixel must be
+    /// that, faded once: premultiplied surfaces store `rgb * 0.5`, straight ones the same rgb
+    /// with half the alpha. Pixels inside the content rect (where the overlay is empty) must
+    /// still show the content rather than be dimmed or erased by the overlay quad.
+    #[test]
+    fn overlay_is_composited_once_over_content_and_background() {
+        const OPACITY: f32 = 0.5;
+        let image = [255, 255, 255, 255];
+
+        let Some(full) = render_window(image, 1.0, false, true) else {
+            eprintln!("no wgpu adapter; skipping");
+            return;
+        };
+        let pre = render_window(image, OPACITY, true, true).unwrap();
+        let straight = render_window(image, OPACITY, false, true).unwrap();
+
+        let mut checked_header = false;
+        for y in 0..OUTER_H {
+            for x in 0..OUTER_W {
+                let [r, g, b, a] = pixel_at(&full, x, y);
+                if a != 255 {
+                    continue; // anti-aliased corners: skip, they are exercised by the above
+                }
+                let fade = |c: u8| to_srgb(to_linear(c) * OPACITY);
+                assert_near(
+                    pixel_at(&pre, x, y),
+                    [fade(r), fade(g), fade(b), 128],
+                    &format!("premultiplied overlay ({x}, {y})"),
+                );
+                assert_near(
+                    pixel_at(&straight, x, y),
+                    [r, g, b, 128],
+                    &format!("straight overlay ({x}, {y})"),
+                );
+                checked_header |= (BORDER..BORDER + HEADER_PX).contains(&y);
+            }
+        }
+        assert!(checked_header, "no header pixels were compared");
     }
 
     /// Render an image layer alone into a target larger than it, so anything drawn outside its

@@ -7,6 +7,44 @@ use anyhow::Result;
 use wgpu::InstanceDescriptor;
 use winit::event_loop::OwnedDisplayHandle;
 
+/// How the shared RGBA quad pipeline combines its output with what is already in the target.
+///
+/// `rgba.wgsl` does the alpha work itself: it folds the window's opacity into alpha and emits
+/// rgb premultiplied by it on a `PreMultiplied` surface, or straight on a `PostMultiplied` one.
+/// A blend state must therefore never apply alpha a second time to the quad that lands on the
+/// cleared target (`ALPHA_BLENDING` there gave `rgb * a * a` on a premultiplied surface and
+/// `rgb * a` where a straight surface wants plain `rgb`, darkening every fade and soft edge on
+/// a transparent window).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum QuadBlend {
+    /// No blending. For the content quad (image, egui), the first thing drawn into a cleared
+    /// target: there is nothing worth mixing with, and the shader's output is already exactly
+    /// what the surface wants stored. The video pipelines do the same.
+    Replace,
+    /// `src + dst * (1 - src.a)` on both colour and alpha, for the decoration overlay drawn
+    /// after the content.
+    ///
+    /// On a `PreMultiplied` surface the shader's output is premultiplied, so this is the exact
+    /// "over". On a `PostMultiplied` (straight) surface the shader's rgb is straight, and a
+    /// fixed-function blend cannot do a general straight "over" (that divides by the result
+    /// alpha). It does not need to: the overlay only meets two kinds of destination. Over the
+    /// content its texels are empty (rgb 0, alpha 0), which leaves the content untouched; over
+    /// the cleared background the destination is 0, so the straight source is stored as is,
+    /// whatever its alpha. (`ALPHA_BLENDING` here dimmed the whole header by the window's
+    /// opacity.) For a non-transparent window the shader's alpha is 1, so this just stores the
+    /// source, as `ALPHA_BLENDING` did.
+    Over,
+}
+
+impl QuadBlend {
+    fn state(self) -> Option<wgpu::BlendState> {
+        match self {
+            Self::Replace => None,
+            Self::Over => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        }
+    }
+}
+
 /// A struct holding wgpu resources that should be shared between windows.
 pub struct WgpuState {
     pub instance: wgpu::Instance,
@@ -21,8 +59,9 @@ pub struct WgpuState {
     pub window_bind_group_layout: wgpu::BindGroupLayout,
     pub shader: wgpu::ShaderModule,
     pub pipeline_layout: wgpu::PipelineLayout,
-    pub pipelines:
-        std::sync::Mutex<std::collections::HashMap<wgpu::TextureFormat, Arc<wgpu::RenderPipeline>>>,
+    pub pipelines: std::sync::Mutex<
+        std::collections::HashMap<(wgpu::TextureFormat, QuadBlend), Arc<wgpu::RenderPipeline>>,
+    >,
 
     // YUV420P video renderer resources (4 bindings: Y, Cb, Cr, sampler)
     pub yuv_bind_group_layout: wgpu::BindGroupLayout,
@@ -603,10 +642,14 @@ impl WgpuState {
             .clone()
     }
 
-    pub fn get_pipeline(&self, format: wgpu::TextureFormat) -> Arc<wgpu::RenderPipeline> {
+    pub fn get_pipeline(
+        &self,
+        format: wgpu::TextureFormat,
+        blend: QuadBlend,
+    ) -> Arc<wgpu::RenderPipeline> {
         let mut pipelines = self.pipelines.lock().unwrap();
         pipelines
-            .entry(format)
+            .entry((format, blend))
             .or_insert_with(|| {
                 let pipeline =
                     self.device
@@ -624,7 +667,7 @@ impl WgpuState {
                                 entry_point: Some("fs_main"),
                                 targets: &[Some(wgpu::ColorTargetState {
                                     format,
-                                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                                    blend: blend.state(),
                                     write_mask: wgpu::ColorWrites::ALL,
                                 })],
                                 compilation_options: Default::default(),

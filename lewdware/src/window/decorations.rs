@@ -135,7 +135,9 @@ impl Decorations {
         changed
     }
 
-    /// Composite the overlay over the content already in the pass.
+    /// Composite the overlay over the content already in the pass. `pipeline` must be the
+    /// target's overlay pipeline (`RenderTarget::overlay_pipeline`), which blends; the content
+    /// pipeline replaces.
     pub fn draw_gpu(&self, rpass: &mut wgpu::RenderPass<'static>, pipeline: &wgpu::RenderPipeline) {
         if let Some(overlay) = self.inner.as_ref().and_then(|inner| inner.overlay.as_ref()) {
             overlay.render(rpass, pipeline);

@@ -7,7 +7,7 @@ use shared::once;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::window::Window;
 
-use crate::wgpu::WgpuState;
+use crate::wgpu::{QuadBlend, WgpuState};
 use crate::window::opts::WindowOpts;
 use crate::window::redraw::RedrawRequester;
 use crate::window::surface::{Buffer, Surface};
@@ -147,10 +147,19 @@ impl RenderTarget {
         }
     }
 
-    /// The shared RGBA blit pipeline for this surface's format. Panics on a CPU target.
+    /// The shared RGBA blit pipeline for the *content* quad: the first thing drawn into the
+    /// freshly cleared target, so it replaces rather than blends (see [`QuadBlend::Replace`]).
+    /// Panics on a CPU target.
     pub fn rgba_pipeline(&self) -> std::sync::Arc<wgpu::RenderPipeline> {
         self.wgpu_state()
-            .get_pipeline(self.surface_format().unwrap())
+            .get_pipeline(self.surface_format().unwrap(), QuadBlend::Replace)
+    }
+
+    /// The RGBA blit pipeline for quads composited *over* what is already in the pass (the
+    /// decoration overlay); see [`QuadBlend::Over`] for why one blend serves every alpha mode.
+    pub fn overlay_pipeline(&self) -> std::sync::Arc<wgpu::RenderPipeline> {
+        self.wgpu_state()
+            .get_pipeline(self.surface_format().unwrap(), QuadBlend::Over)
     }
 
     /// Whether the surface was configured with `CompositeAlphaMode::PreMultiplied`. If so, the
@@ -399,6 +408,13 @@ impl RenderTarget {
             premultiplied_alpha: false,
             force_opaque: false,
         }
+    }
+
+    /// Treat this target as a `CompositeAlphaMode::PreMultiplied` surface (the default is
+    /// straight, i.e. `PostMultiplied`).
+    pub fn with_premultiplied_alpha(mut self, premultiplied: bool) -> Self {
+        self.premultiplied_alpha = premultiplied;
+        self
     }
 
     /// Read the rendered texture back as RGBA rows, tightly packed.

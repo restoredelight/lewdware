@@ -153,6 +153,7 @@ impl Popup {
     ) -> Result<RenderOutcome> {
         let wgpu = self.target.wgpu_state().clone();
         let pipeline = self.target.rgba_pipeline();
+        let overlay_pipeline = self.target.overlay_pipeline();
 
         let frame = GpuFrame {
             wgpu: &wgpu,
@@ -185,7 +186,7 @@ impl Popup {
         let decorations = self.state.decorations();
         self.target.draw_wgpu_into(batch, |rpass| {
             layer.draw_gpu(rpass, &frame);
-            decorations.draw_gpu(rpass, &pipeline);
+            decorations.draw_gpu(rpass, &overlay_pipeline);
         })?;
 
         self.layer.flush_events(&self.state);
