@@ -35,7 +35,7 @@ use shared::encode::FileInfo;
 use crate::editor::{Editor, EditorEvent};
 use crate::icons::icon;
 use crate::theme::{self, c};
-use crate::ui::{self, Button, Size, Variant};
+use crate::ui::{self, Button, KeyboardFocus as _, Size, Variant};
 use crate::views::library::viewer::{Viewer, ViewerEvent};
 use crate::{keep_awake, runtime};
 
@@ -426,6 +426,7 @@ impl MediaSlotView {
                 // the carmine edge on a raised surface.
                 div()
                     .id(SharedString::from(format!("{key}-pick-{id}")))
+                    .focus_ring()
                     .min_w_0()
                     .p(px(4.))
                     .flex()
@@ -584,6 +585,7 @@ impl Render for MediaSlotView {
                     .child(
                         div()
                             .id(SharedString::from(format!("{key}-view")))
+                            .focus_ring()
                             .flex_none()
                             .size(px(THUMB))
                             .p(px(2.))

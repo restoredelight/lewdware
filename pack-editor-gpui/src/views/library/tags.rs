@@ -480,12 +480,11 @@ impl VocabularyView {
                     )
                     .child(
                         IconButton::new(id("delete"), gpui_kit::assets::IconName::Trash, "Delete")
-                            .on_click(move |_, window, cx| {
+                            .on_click(move |_, _, cx| {
                                 let row = delete_row.clone();
                                 delete.update(cx, |this, cx| {
                                     this.menu = None;
                                     this.deleting = Some(row);
-                                    window.focus(&this.dialog_focus, cx);
                                     cx.notify();
                                 })
                             }),

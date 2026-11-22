@@ -26,7 +26,7 @@ use shared::behaviour::SpawnRegion;
 use super::{Field, Viewer};
 use crate::icons::icon;
 use crate::theme::{self, c};
-use crate::ui::{self, Button, Size, Variant};
+use crate::ui::{self, Button, KeyboardFocus as _, Size, Variant};
 
 /// The popup's titlebar in the frame.
 const MINI_HEADER_H: f32 = 18.;
@@ -519,6 +519,7 @@ impl Viewer {
                     let pin = entity.clone();
                     div()
                         .id(SharedString::from(format!("pin-{row}-{column}")))
+                        .focus_ring()
                         .size(px(20.))
                         .flex()
                         .items_center()

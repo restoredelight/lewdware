@@ -42,7 +42,7 @@ use shared::behaviour::{Stage, Transition};
 use crate::editor::{CommitPending, Editor, EditorEvent};
 use crate::shell::View;
 use crate::theme::{self, c};
-use crate::ui::{self, Button, DialogAction, Size, Toggle, Variant};
+use crate::ui::{self, Button, DialogAction, KeyboardFocus as _, Size, Toggle, Variant};
 use crate::views::media_slot::MediaSlotView;
 
 use fields::Spec;
@@ -267,7 +267,6 @@ impl TimelineView {
             has_wallpaper: stage.content.wallpaper.is_some(),
             has_audio: stage.content.audio.is_some(),
         });
-        window.focus(&self.dialog_focus, cx);
         cx.notify();
     }
 
@@ -601,6 +600,7 @@ impl TimelineView {
         let id = transition.id.clone();
         div()
             .id(("transition-row", index))
+            .focus_ring_flat()
             .flex_none()
             .h(px(26.))
             .flex()

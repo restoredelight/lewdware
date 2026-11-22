@@ -20,6 +20,7 @@ use pack_editor_core::pack::ops::content::EntryKind;
 
 use super::ContentView;
 use crate::theme::{self, c};
+use crate::ui::KeyboardFocus as _;
 
 /// One editable field in the view.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -541,6 +542,7 @@ impl ContentView {
                 .child(
                     div()
                         .id(SharedString::from(format!("{:?}-remove-{index}", field)))
+                        .focus_ring_flat()
                         .size(px(20.))
                         .flex()
                         .items_center()
@@ -692,6 +694,7 @@ impl ContentView {
                 let field = field.clone();
                 div()
                     .id(field.element_id())
+                    .focus_ring()
                     .h(px(26.))
                     .px_2()
                     .flex()

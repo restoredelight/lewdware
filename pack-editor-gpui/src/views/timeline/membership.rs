@@ -19,7 +19,7 @@ use shared::behaviour::editor as queries;
 
 use crate::editor::{Editor, EditorEvent};
 use crate::theme::{self, c};
-use crate::ui;
+use crate::ui::{self, KeyboardFocus as _};
 
 /// A stage membership strip for `media`. See the module docs for mounting it.
 pub fn stage_membership(
@@ -103,6 +103,7 @@ impl Render for StageMembership {
             let reset_stage = stage.clone();
             div()
                 .id(("membership-stage", index))
+                .focus_ring_flat()
                 .h(px(28.))
                 .px_1()
                 .flex()
@@ -125,6 +126,7 @@ impl Render for StageMembership {
                     this.child(ui::readout("by hand").flex_none()).child(
                         div()
                             .id(("membership-reset", index))
+                            .focus_ring_flat()
                             .flex_none()
                             .text_size(px(11.5))
                             .text_color(c(theme::MUTED))

@@ -9,7 +9,7 @@ use shared::behaviour::ContentGroup;
 use super::fields::{format_seconds, Field};
 use super::{ContentView, Removal, Tab};
 use crate::theme::{self, c};
-use crate::ui::{self, Button, Size, Variant};
+use crate::ui::{self, Button, KeyboardFocus as _, Size, Variant};
 
 fn capitalised(noun: &str) -> String {
     let mut chars = noun.chars();
@@ -201,6 +201,7 @@ impl ContentView {
             self.tag_field(Field::GroupTag(key.clone()), &group.tags, cx),
             div()
                 .id(SharedString::from(format!("group-enabled-{key}")))
+                .focus_ring_flat()
                 .flex()
                 .items_center()
                 .gap_2()

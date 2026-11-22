@@ -8,7 +8,7 @@ use shared::behaviour::MediaSlot;
 use super::fields::Spec;
 use super::TimelineView;
 use crate::theme::{self, c};
-use crate::ui;
+use crate::ui::{self, KeyboardFocus as _};
 use crate::views::media_slot::{slot_key, MediaSlotView, SlotEvent};
 
 /// A toggle's handler with access to the view, as `cx.listener` gives a click's.
@@ -223,6 +223,7 @@ impl TimelineView {
                     .child(
                         div()
                             .id(SharedString::from(format!("{key}-remove-{index}")))
+                            .focus_ring_flat()
                             .size(px(22.))
                             .flex()
                             .items_center()

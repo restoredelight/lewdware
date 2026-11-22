@@ -37,6 +37,7 @@ use shared::encode::FileInfo;
 use crate::editor::{CommitPending, Editor, EditorEvent};
 use crate::icons::icon;
 use crate::key_repeat::{KeyRepeater, Press};
+use crate::ui::KeyboardFocus as _;
 use crate::views::timeline::{stage_membership, StageMembership};
 
 pub(crate) enum ViewerEvent {
@@ -885,6 +886,7 @@ impl Viewer {
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         div()
             .id(id)
+            .focus_ring_flat()
             .occlude()
             .size(px(size))
             .flex()

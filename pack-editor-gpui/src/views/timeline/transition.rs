@@ -9,7 +9,7 @@ use super::fields::{labelled, number_text, Spec};
 use super::widgets::{field_grid, note, section};
 use super::{editor_panel, Snapshot, TimelineView};
 use crate::theme::{self, c};
-use crate::ui::{self, Select, SelectOption};
+use crate::ui::{self, KeyboardFocus as _, Select, SelectOption};
 
 /// The gradual changes, grouped as the author sees them, with the broad category early editor
 /// builds stored for the whole group.
@@ -82,6 +82,7 @@ impl TimelineView {
             let stage = stage.to_string();
             div()
                 .id(SharedString::from(format!("{id}-{key}")))
+                .focus_ring_flat()
                 .cursor_pointer()
                 .underline()
                 .child(label.to_string())
@@ -179,6 +180,7 @@ impl TimelineView {
                 let (category, toggle_id) = (*category, id.clone());
                 div()
                     .id(SharedString::from(format!("{id}-gradual-{category:?}")))
+                    .focus_ring_flat()
                     .min_w(px(180.))
                     .h(px(28.))
                     .flex()

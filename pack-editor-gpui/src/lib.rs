@@ -32,6 +32,7 @@ pub fn run() {
             gpui_kit::init(cx);
             theme::install(cx);
             bind_keys(cx);
+            shared_gpui::ui::init(cx);
 
             let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
             let options = WindowOptions {

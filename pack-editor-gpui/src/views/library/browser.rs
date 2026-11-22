@@ -39,7 +39,9 @@ use crate::editor::{Editor, EditorEvent};
 use crate::key_repeat::{KeyRepeater, Press};
 use crate::menu::{ContextMenu, MenuEntry};
 use crate::theme::{self, c};
-use crate::ui::{self, Button, DialogAction, Select, SelectOption, Size, Variant};
+use crate::ui::{
+    self, Button, DialogAction, KeyboardFocus as _, Select, SelectOption, Size, Variant,
+};
 
 const AUDIO_ROW_H: f32 = 52.;
 
@@ -186,7 +188,8 @@ impl MediaBrowser {
             list: Rc::new(Vec::new()),
             total: 0,
             grid: MediaGrid::new(),
-            focus: cx.focus_handle(),
+            // A tab stop: the arrows, Space and Delete act on the grid while it has focus.
+            focus: cx.focus_handle().tab_stop(true),
             search,
             inspector,
             viewer: None,
@@ -525,7 +528,7 @@ impl MediaBrowser {
 
     // ── Removing ────────────────────────────────────────────────────────────────────────────
 
-    fn request_removal(&mut self, ids: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
+    fn request_removal(&mut self, ids: Vec<u64>, _window: &mut Window, cx: &mut Context<Self>) {
         let session = self.editor.read(cx).session();
         let ids: Vec<u64> = ids
             .into_iter()
@@ -544,7 +547,6 @@ impl MediaBrowser {
             ids,
             clears: clears.into_iter().collect(),
         });
-        window.focus(&self.dialog_focus, cx);
         cx.notify();
     }
 
@@ -685,6 +687,7 @@ impl MediaBrowser {
         let close = cx.entity();
         let trigger = div()
             .id(SharedString::from(format!("filter-{label}")))
+            .focus_ring()
             .h(theme::CONTROL_COMPACT)
             .px(px(10.))
             .flex()
@@ -751,6 +754,7 @@ impl MediaBrowser {
                         let entity = entity.clone();
                         div()
                             .id(("filter-option", index))
+                            .focus_ring_flat()
                             .px_2()
                             .py(px(6.))
                             .flex()
@@ -1055,6 +1059,7 @@ fn audio_row(
         let editor = editor.clone();
         div()
             .id((label, id as usize))
+            .focus_ring()
             .px_2()
             .py(px(3.))
             .rounded(theme::RADIUS_SM)
@@ -1085,6 +1090,7 @@ fn audio_row(
         let name = file.file_name.clone();
         div()
             .id(("audio-play", id as usize))
+            .focus_ring()
             .flex_none()
             .size(px(28.))
             .flex()
@@ -1233,6 +1239,7 @@ impl Render for MediaBrowser {
                     .min_h_0()
                     .flex()
                     .track_focus(&self.focus)
+                    .focus_visible(ui::focus_ring_flat)
                     .on_key_down(move |event, window, cx| {
                         entity.update(cx, |this, cx| this.key_down(event, window, cx))
                     })

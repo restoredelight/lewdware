@@ -30,7 +30,7 @@ use shared::behaviour::ContentGroup;
 use crate::editor::{CommitPending, Editor, EditorEvent};
 use crate::shell::View;
 use crate::theme::{self, c};
-use crate::ui::{self, Button, DialogAction, Size, Variant};
+use crate::ui::{self, Button, DialogAction, KeyboardFocus as _, Size, Variant};
 
 use fields::{Editing, Field};
 use slots::SlotsState;
@@ -391,7 +391,6 @@ impl ContentView {
         match removing {
             Some(removing) => {
                 self.removing = Some(removing);
-                self.dialog_focus.focus(window, cx);
                 cx.notify();
             }
             None => self.remove(removal, cx),
@@ -441,6 +440,7 @@ impl ContentView {
                         let active = tab == self.tab;
                         div()
                             .id(tab.id())
+                            .focus_ring_flat()
                             .w_full()
                             .px_2()
                             .py(px(7.))
@@ -569,6 +569,7 @@ impl ContentView {
         let open = self.toggle_menu_open;
         let trigger = div()
             .id("toggle-tag")
+            .focus_ring()
             .h(theme::CONTROL_COMPACT)
             .px_3()
             .flex()
@@ -633,6 +634,7 @@ impl ContentView {
                     .children(available.into_iter().enumerate().map(|(index, tag)| {
                         div()
                             .id(index)
+                            .focus_ring_flat()
                             .px_2()
                             .py(px(6.))
                             .rounded(theme::RADIUS_SM)

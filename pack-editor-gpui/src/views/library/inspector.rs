@@ -31,7 +31,7 @@ use super::{format_duration, format_size, plural};
 use crate::editor::{CommitPending, Editor, EditorEvent};
 use crate::shell::{Reveal, View};
 use crate::theme::{self, c};
-use crate::ui::{self, Button, RadioOption, Size, Variant};
+use crate::ui::{self, Button, KeyboardFocus as _, RadioOption, Size, Variant};
 use crate::views::timeline::{stage_membership, StageMembership};
 
 pub(crate) const WIDTH: f32 = 320.;
@@ -584,6 +584,7 @@ impl Inspector {
     ) -> impl IntoElement {
         div()
             .id(id)
+            .focus_ring_flat()
             .size(theme::CONTROL_COMPACT)
             .flex_none()
             .flex()
@@ -657,6 +658,7 @@ impl Inspector {
                 .child(
                     div()
                         .id((SharedString::from(format!("{kind_id}-remove")), index))
+                        .focus_ring_flat()
                         .size(px(22.))
                         .flex()
                         .items_center()
@@ -685,6 +687,7 @@ impl Inspector {
                 let small_button = |id: SharedString, icon| {
                     div()
                         .id((id, index))
+                        .focus_ring()
                         .size(px(22.))
                         .flex()
                         .items_center()
@@ -901,6 +904,7 @@ impl Inspector {
                                 let editor = editor.clone();
                                 div()
                                     .id(("used-as", index))
+                                    .focus_ring()
                                     .px(px(6.))
                                     .py(px(3.))
                                     .rounded(theme::RADIUS_SM)

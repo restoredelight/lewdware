@@ -123,8 +123,8 @@ bounded file handles from the model, including saved archives, rather than start
    `Lewdware.app`, whose core it loads; the `.dmg` is gone. Windows: `installer.iss` installs
    `lewdware-pack-editor.exe` with its own icon, Start menu entry and AppUserModelID.
 5. ~~Delete `pack-editor/` and the parts of `shared-ui/` only it used.~~ Done.
-6. ~~Port what's missing and work through the caveats below.~~ Done apart from Tab between
-   fields. The Tauri editor's **update check** is `Root::check_for_update` in `app.rs`: it asks the
+6. ~~Port what's missing and work through the caveats below.~~ Done, Tab between
+   fields included. The Tauri editor's **update check** is `Root::check_for_update` in `app.rs`: it asks the
    same manifest as the config app (`docs/src/data/latest.json`, via `shared::updates`) and shows a
    banner above the window. The installers are shared, so one release, one manifest.
 7. Build each installer once and install it.
@@ -142,7 +142,11 @@ bounded file handles from the model, including saved archives, rather than start
   the field unfocused. Ctrl+Z inside a focused field undoes the field's text, not the pack.
 - **Bulk edits run on the UI thread**: tagging, removing or restricting a stage across a
   10,000-file pack blocks for 100-200 ms until `Editor` can run writes in the background.
-- **Not ported yet:** Tab between fields (another agent's focus/keyboard pass).
+- **Keyboard:** Tab/Shift+Tab walk every control and text field with a focus ring (see
+  `shared-ui/DESIGN.md`); dialogs trap Tab. The media grid is one tab stop (arrows, Space, Delete act
+  on it while it has focus). Not tab stops yet: the grid's individual tiles, context-menu rows, the
+  stage timeline's drag handles; and the one-off rows built here don't scroll into view when
+  focused (the shared controls do).
 - **Not verified end to end:** a held arrow key's pacing (the headless X server doesn't
   auto-repeat; `key_repeat.rs` is unit-tested), the 3 s linger of a clean import (unit-tested
   `ImportProgress::finished_cleanly`; the headless check has no media it can encode), and a stage

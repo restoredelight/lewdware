@@ -19,7 +19,7 @@ use pack_editor_core::session::lifecycle::{
 };
 
 use crate::theme::{self, c};
-use crate::ui::{Button, Size, Variant};
+use crate::ui::{Button, KeyboardFocus as _, Size, Variant};
 
 type Handler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 
@@ -158,6 +158,7 @@ fn title_button(
 ) -> AnyElement {
     div()
         .id(id)
+        .focus_ring_flat()
         .size(px(22.))
         .flex_none()
         .flex()
@@ -336,6 +337,7 @@ impl ImportWindow {
                         this.child(
                             div()
                                 .id("import-errors-toggle")
+                                .focus_ring_flat()
                                 .flex()
                                 .items_center()
                                 .gap(px(5.))

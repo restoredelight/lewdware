@@ -14,7 +14,7 @@ use shared::encode::FileInfo;
 use super::{Field, Viewer, RAIL_W};
 use crate::icons::icon;
 use crate::theme::{self, c};
-use crate::ui::{self, Button, Select, SelectOption, Size};
+use crate::ui::{self, Button, KeyboardFocus as _, Select, SelectOption, Size};
 
 #[derive(Clone, Copy, PartialEq)]
 enum MonitorChoice {
@@ -306,6 +306,7 @@ impl Viewer {
                 this.child(
                     div()
                         .id(SharedString::from(format!("clear-{field:?}")))
+                        .focus_ring_flat()
                         .flex_none()
                         .mr_1()
                         .size(px(24.))
@@ -379,6 +380,7 @@ fn check_row(
     };
     div()
         .id(id)
+        .focus_ring_flat()
         .flex()
         .items_start()
         .gap(px(9.))

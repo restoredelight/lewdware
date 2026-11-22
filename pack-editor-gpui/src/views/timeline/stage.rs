@@ -21,7 +21,7 @@ use super::fields::{labelled, number_text, parse_number, Spec};
 use super::widgets::{field_grid, listen_bool, note, section, toggle_row, SlotSpec};
 use super::{Snapshot, StageTab, TimelineView};
 use crate::theme::{self, c};
-use crate::ui::{self, Button, Select, SelectOption, Size, Toggle, Variant};
+use crate::ui::{self, Button, KeyboardFocus as _, Select, SelectOption, Size, Toggle, Variant};
 
 /// Whether a stage shows the whole pack or the files its tags pick.
 #[derive(Clone, Copy, PartialEq)]
@@ -193,6 +193,7 @@ impl TimelineView {
             let active = self.stage_tab == tab;
             div()
                 .id(SharedString::from(format!("{id}-tab-{label}")))
+                .focus_ring_flat()
                 .h(px(32.))
                 .px(px(2.))
                 .flex()
@@ -340,6 +341,7 @@ impl TimelineView {
             let content = content.clone();
             ui::readout(text)
                 .id(SharedString::from(format!("{id}-{key}")))
+                .focus_ring_flat()
                 .underline()
                 .cursor_pointer()
                 .hover(|style| style.text_color(c(theme::TEXT)))
@@ -1380,6 +1382,7 @@ impl TimelineView {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("{id}-next")))
+                                    .focus_ring_flat()
                                     .text_color(c(theme::TEXT))
                                     .underline()
                                     .cursor_pointer()
@@ -1392,6 +1395,7 @@ impl TimelineView {
                     .child(
                         div()
                             .id(SharedString::from(format!("{id}-transition")))
+                            .focus_ring_flat()
                             .h(px(30.))
                             .px(px(9.))
                             .flex()

@@ -33,7 +33,7 @@ use uuid::Uuid;
 use crate::editor::{Editor, SaveProgress};
 use crate::shell::Shell;
 use crate::theme::{self, c};
-use crate::ui::{self, Button, DialogAction, Size, Variant};
+use crate::ui::{self, Button, DialogAction, KeyboardFocus as _, Size, Variant};
 use crate::{keep_awake, runtime};
 
 actions!(
@@ -282,6 +282,7 @@ impl Root {
                 .child(
                     div()
                         .id("download-update")
+                        .focus_ring_flat()
                         .font_weight(FontWeight::MEDIUM)
                         .underline()
                         .cursor_pointer()
@@ -292,6 +293,7 @@ impl Root {
                 .child(
                     div()
                         .id("dismiss-update")
+                        .focus_ring_flat()
                         .size(px(24.))
                         .flex()
                         .items_center()
@@ -419,8 +421,6 @@ impl Root {
             // On the next frame: the editor's first render (this one) creates its view, which
             // takes focus.
             self.stale_draft_focused = true;
-            let focus = self.dialog_focus.clone();
-            window.on_next_frame(move |window, cx| window.focus(&focus, cx));
         }
         let (ok, close) = (cx.entity(), cx.entity());
         Some(ui::dialog(
@@ -766,7 +766,7 @@ impl Root {
 
     // ── Closing ─────────────────────────────────────────────────────────────────────────────
 
-    fn request_close(&mut self, intent: CloseIntent, window: &mut Window, cx: &mut Context<Self>) {
+    fn request_close(&mut self, intent: CloseIntent, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor() else {
             if intent == CloseIntent::Window {
                 cx.quit();
@@ -784,7 +784,6 @@ impl Root {
         }
         if editor.read(cx).pack().is_untitled() {
             self.confirm_close = Some(CloseDialog::Draft(intent));
-            window.focus(&self.dialog_focus, cx);
             cx.notify();
         } else {
             // Commits what autosave hasn't yet, then closes.
@@ -1014,6 +1013,7 @@ impl Root {
             let source = std::cell::RefCell::new(source);
             div()
                 .id(("recent", index))
+                .focus_ring_flat()
                 .flex()
                 .items_center()
                 .gap_3()
@@ -1181,7 +1181,6 @@ impl Root {
         let name = editor.read(cx).pack().title();
         if !self.save_modal_focused {
             self.save_modal_focused = true;
-            window.focus(&self.dialog_focus, cx);
         }
         let status = match (progress.copied * 100).checked_div(progress.total) {
             Some(percent) => format!("Copying media... {percent}%"),
