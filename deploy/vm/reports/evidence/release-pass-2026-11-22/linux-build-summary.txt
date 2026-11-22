@@ -1,0 +1,7 @@
+   Bundling: /lib/x86_64-linux-gnu/libbsd.so.0
+   Bundling: /lib/x86_64-linux-gnu/libmd.so.0
+dpkg-deb: building package 'lewdware' in 'dist/lewdware_0.0.2_x86_64.deb'.
+Debian package created!
+RPM package created!
+Portable tar.gz package created!
+SUCCESS: All Linux target packages staged/created in dist!

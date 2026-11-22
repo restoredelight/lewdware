@@ -1,0 +1,28 @@
+# Fedora 44 Plasma guest, lewdware-0.0.2-1 rpm built from 4a70beb, as user tester.
+$ lw pack new test.lwpack --title "Release pass" --author tester
+created test.lwpack (tester.release-pass)
+$ lw pack add test.lwpack media --tag pass
+media/B.png: the encode worker exited with exit status: 101: thread '<unnamed>' (1961) panicked at shared/src/encode/paths.rs:37:17:
+avifenc binary not found. Please install avifenc or set the AVIFENC_PATH environment variable.
+media/img3.png: the encode worker exited with exit status: 101: (same panic)
+media/img4.png: the encode worker exited with exit status: 101: (same panic)
+nothing was changed
+$ ls /usr/lib/lewdware/binaries
+lewdware-avifenc
+
+# Diagnosis check: put the bundled sidecar's directory on PATH, which the worker does search.
+$ PATH=/usr/lib/lewdware/binaries:$PATH lw pack add test.lwpack media --tag pass
+added A.png
+added B.png
+added aud1.wav
+skipped media/img1.png: already in the pack as A.png
+skipped media/img2.png: already in the pack as B.png
+added img3.png
+added img4.png
+added vid1.mp4
+$ lw pack info test.lwpack
+title:       Release pass
+name:        tester.release-pass
+author:      tester
+media:       6 files (4 images, 1 video, 1 audio)
+size:        599 KB (238 KB unused)

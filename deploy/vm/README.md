@@ -270,6 +270,7 @@ Stop timed scenarios before their Lua exit if avoiding the old CI restart bug.
 
 ## Test history
 
+- [2026-11-22 Pre-release pass: first shared-core Linux rpm on Fedora Plasma Wayland (partial)](reports/release-pass-2026-11-22.md)
 - [2026-11-14 Batched frame submission on Debian Xfce and Windows](reports/frame-batching-2026-11-14.md)
 - [2026-11-10 Fedora Plasma wallpaper, color plugin, recovery and fallback](reports/fedora-plasma-2026-11-10.md)
 - [2026-11-09 Debian Xfce wallpaper, crash recovery, and verified baseline](reports/debian-xfce-2026-11-09.md)
