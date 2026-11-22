@@ -13,6 +13,151 @@ use crate::theme::{self, c};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+// ── Keyboard focus ──────────────────────────────────────────────────────────────────────────
+//
+// Every control here is a tab stop and draws a focus ring for keyboard focus only (gpui's
+// `focus_visible`: a click focuses a control without ringing it). Tab and Shift+Tab walk the
+// controls in tree order, which is visual order, text inputs included. gpui activates a focused
+// element's `on_click` on Space/Enter by itself, so buttons, toggles and nav items need nothing
+// more; the controls that choose among options (`radio_group`, `Select`, `segmented_toggles`)
+// add arrow keys.
+//
+// An app opts in once, by calling `ui::init(cx)` at startup. Dialogs trap Tab themselves.
+
+gpui_kit::actions!(shared_gpui, [FocusNext, FocusPrev]);
+
+/// Binds Tab and Shift+Tab to moving focus. Call once at startup, before opening a window.
+///
+/// A single-line text field gets the keystroke first (its Indent action) but passes it on, so Tab
+/// leaves the field instead of typing a tab; a multi-line field keeps it for indenting. Nothing
+/// else needs to handle it: an action no element took moves focus in the active window, which
+/// includes the case where nothing is focused, so Tab always has somewhere to start. A dialog
+/// takes it first and keeps focus inside (see [`dialog_window`]).
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        gpui_kit::KeyBinding::new("tab", FocusNext, None),
+        gpui_kit::KeyBinding::new("shift-tab", FocusPrev, None),
+    ]);
+    cx.on_action(|_: &FocusNext, cx| move_focus(cx, Window::focus_next));
+    cx.on_action(|_: &FocusPrev, cx| move_focus(cx, Window::focus_prev));
+}
+
+/// Moves focus in the active window. Deferred: an app-level action runs while its window is
+/// still borrowed by the key dispatch.
+fn move_focus(cx: &mut App, advance: fn(&mut Window, &mut App)) {
+    cx.defer(move |cx| {
+        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+            return;
+        };
+        window.update(cx, |_, window, cx| advance(window, cx)).ok();
+    });
+}
+
+fn ring_shadow(spread: Pixels) -> Vec<gpui_kit::BoxShadow> {
+    // A hard ring, not a glow: no blur, one flat colour (`shared-ui/DESIGN.md`, Keyboard focus).
+    // Inset, so it takes no room, can't be clipped by a parent, and shows on a control with no
+    // background of its own.
+    vec![gpui_kit::BoxShadow {
+        color: c(theme::FOCUS),
+        offset: gpui_kit::point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: spread,
+        inset: true,
+    }]
+}
+
+/// The keyboard focus ring for a control that has a 1px border: the border turns hot pink and a
+/// 1px ring inside it makes the edge 2px. Use as `.focus_visible(ui::focus_ring)`.
+pub fn focus_ring(style: gpui_kit::StyleRefinement) -> gpui_kit::StyleRefinement {
+    style
+        .border_color(c(theme::FOCUS))
+        .shadow(ring_shadow(px(1.)))
+}
+
+/// [`focus_ring`] for a control with no border (a nav row, an icon button): a 2px ring inside.
+pub fn focus_ring_flat(style: gpui_kit::StyleRefinement) -> gpui_kit::StyleRefinement {
+    style.shadow(ring_shadow(px(2.)))
+}
+
+/// Makes a clickable element reachable by keyboard: a tab stop with the focus ring, which Space
+/// and Enter then click (gpui does that for any focused element with an `on_click`). The element
+/// needs an `.id(..)`. For the ad-hoc clickable rows that aren't one of the components here.
+pub trait KeyboardFocus: InteractiveElement {
+    /// For an element with a 1px border.
+    fn focus_ring(self) -> Self {
+        self.tab_index(0).focus_visible(focus_ring)
+    }
+
+    /// For an element with no border.
+    fn focus_ring_flat(self) -> Self {
+        self.tab_index(0).focus_visible(focus_ring_flat)
+    }
+
+    /// The arrow keys move focus to the previous or next tab stop, for a list of rows that are
+    /// each a tab stop (the mode picker, the theme cards).
+    fn arrows_move_focus(self) -> Self {
+        self.on_key_down(|event, window, cx| {
+            let Some(delta) = arrow_delta(event) else {
+                return;
+            };
+            cx.stop_propagation();
+            if delta > 0 {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+        })
+    }
+}
+
+impl<E: InteractiveElement> KeyboardFocus for E {}
+
+/// Whether `handle` has the keyboard's focus, which is when its ring shows.
+pub fn focus_visible(handle: &gpui_kit::FocusHandle, window: &Window) -> bool {
+    handle.is_focused(window) && window.last_input_was_keyboard()
+}
+
+/// The focus handle of a control with element id `id`, kept in window state for as long as the
+/// control is drawn. A tab stop unless `tab_stop` is false.
+fn use_focus(
+    id: &ElementId,
+    tab_stop: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::FocusHandle {
+    window
+        .use_keyed_state(SharedString::from(format!("{id:?}-focus")), cx, |_, cx| {
+            cx.focus_handle()
+        })
+        .read(cx)
+        .clone()
+        .tab_stop(tab_stop)
+}
+
+/// A child for a focusable control (which must be `.relative()`) that, when keyboard focus
+/// arrives on it, asks the scrolling area around it to bring it into view (see [`page`]).
+fn reveal_on_focus(
+    id: &ElementId,
+    handle: &gpui_kit::FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::Canvas<()> {
+    let seen = window.use_keyed_state(SharedString::from(format!("{id:?}-seen")), cx, |_, _| false);
+    let handle = handle.clone();
+    gpui_kit::canvas(
+        move |bounds, window, cx| {
+            let focused = focus_visible(&handle, window);
+            let was = seen.update(cx, |seen, _| std::mem::replace(seen, focused));
+            if focused && !was {
+                window.request_autoscroll(bounds.dilate(px(8.)));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Variant {
     /// Carmine fill: the single primary action on a surface.
@@ -105,6 +250,8 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let inert = self.disabled || self.loading;
+        let handle = use_focus(&self.id, true, window, cx);
+        let reveal = (!inert).then(|| reveal_on_focus(&self.id, &handle, window, cx));
         let spinning = crate::busy::use_busy(
             ElementId::from((self.id.clone(), "busy")),
             self.loading,
@@ -144,6 +291,7 @@ impl RenderOnce for Button {
 
         div()
             .id(self.id)
+            .focus_visible(focus_ring)
             .flex()
             .items_center()
             .justify_center()
@@ -187,8 +335,10 @@ impl RenderOnce for Button {
                     .child(self.label),
             )
             .when(self.disabled, |this| this.opacity(0.45))
+            .children(reveal)
             .when(!inert, |this| {
-                this.cursor_pointer()
+                this.track_focus(&handle)
+                    .cursor_pointer()
                     .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
                     .when_some(self.on_click, |this, handler| {
                         this.on_click(move |event, window, cx| handler(event, window, cx))
@@ -312,10 +462,14 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tooltip = self.tooltip;
+        let handle = use_focus(&self.id, true, window, cx);
+        let reveal = (!self.disabled).then(|| reveal_on_focus(&self.id, &handle, window, cx));
         div()
             .id(self.id)
+            .relative()
+            .focus_visible(focus_ring_flat)
             .flex_none()
             .size(theme::CONTROL_COMPACT)
             .flex()
@@ -328,8 +482,10 @@ impl RenderOnce for IconButton {
                 this.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             })
             .when(self.disabled, |this| this.opacity(0.45))
+            .children(reveal)
             .when(!self.disabled, |this| {
-                this.cursor_pointer()
+                this.track_focus(&handle)
+                    .cursor_pointer()
                     .hover(|style| {
                         style
                             .bg(c(theme::SURFACE_RAISED))
@@ -380,9 +536,14 @@ impl NavItem {
 }
 
 impl RenderOnce for NavItem {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = use_focus(&self.id, true, window, cx);
+        let reveal = reveal_on_focus(&self.id, &handle, window, cx);
         div()
             .id(self.id)
+            .track_focus(&handle)
+            .focus_visible(focus_ring_flat)
+            .relative()
             .w_full()
             .flex()
             .items_center()
@@ -406,6 +567,7 @@ impl RenderOnce for NavItem {
             .hover(|style| style.text_color(c(theme::TEXT)))
             .children(self.icon.map(|name| icon(name).size(px(15.))))
             .child(div().min_w_0().truncate().child(self.label))
+            .child(reveal)
             .when_some(self.on_click, |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })
@@ -520,6 +682,22 @@ fn combo_keys(combo: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
+mod focus_tests {
+    use super::step_enabled;
+
+    #[test]
+    fn arrows_skip_disabled_and_wrap() {
+        let enabled = |i: usize| i != 1;
+        assert_eq!(step_enabled(0, 1, 4, enabled), Some(2));
+        assert_eq!(step_enabled(3, 1, 4, enabled), Some(0));
+        assert_eq!(step_enabled(0, -1, 4, enabled), Some(3));
+        assert_eq!(step_enabled(2, -1, 4, enabled), Some(0));
+        assert_eq!(step_enabled(0, 1, 1, |_| true), None);
+        assert_eq!(step_enabled(0, 1, 2, |i| i == 0), None);
+    }
+}
+
+#[cfg(test)]
 mod keycap_tests {
     use super::*;
 
@@ -582,66 +760,127 @@ pub fn seam() -> gpui_kit::Div {
     div().h(px(1.)).w_full().bg(c(theme::BORDER))
 }
 
-/// The standard page frame: a scrolling column with a title and lede, capped at 896px wide.
+/// A page's scrolling column. It owns its scroll position so that a control or text field that
+/// takes keyboard focus out of view can scroll it back (`Window::request_autoscroll`, which the
+/// controls here and gpui-component's inputs call).
+#[derive(IntoElement)]
+struct Page {
+    id: &'static str,
+    title: Option<(&'static str, &'static str)>,
+    sections: Vec<gpui_kit::AnyElement>,
+}
+
+impl RenderOnce for Page {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll = window
+            .use_keyed_state(
+                SharedString::from(format!("{}-scroll", self.id)),
+                cx,
+                |_, _| gpui_kit::ScrollHandle::new(),
+            )
+            .read(cx)
+            .clone();
+        let handle = scroll.clone();
+        let title = self.title;
+        div()
+            .id(self.id)
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(
+                div()
+                    .id(SharedString::from(format!("{}-area", self.id)))
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .child(
+                        div()
+                            .mx_auto()
+                            .w_full()
+                            .max_w(px(896.))
+                            .p_8()
+                            .flex()
+                            .flex_col()
+                            .gap_6()
+                            .when_some(title, |this, (title, lede)| {
+                                this.child(
+                                    div()
+                                        .max_w(px(672.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(6.))
+                                        .child(page_title(title))
+                                        .when(!lede.is_empty(), |this| {
+                                            this.child(hint(lede).text_size(px(13.)))
+                                        }),
+                                )
+                            })
+                            .children(self.sections),
+                    ),
+            )
+            // After the content, so the content has asked by the time this looks.
+            .child(
+                gpui_kit::canvas(
+                    move |_, window, _| {
+                        if let Some(wanted) = window.take_autoscroll() {
+                            reveal(&handle, wanted, window);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .vertical_scrollbar(&scroll)
+    }
+}
+
+/// Scrolls `area` by the least that brings `wanted` (window coordinates) into view.
+fn reveal(area: &gpui_kit::ScrollHandle, wanted: gpui_kit::Bounds<Pixels>, window: &mut Window) {
+    let view = area.bounds();
+    let mut offset = area.offset();
+    let before = offset.y;
+    if wanted.top() < view.top() {
+        offset.y += view.top() - wanted.top();
+    } else if wanted.bottom() > view.bottom() {
+        offset.y -= wanted.bottom() - view.bottom();
+    }
+    offset.y = offset.y.clamp(-area.max_offset().y, px(0.));
+    if offset.y != before {
+        area.set_offset(offset);
+        window.refresh();
+    }
+}
+
 /// A scrolling page of sections with no title over them: the pack editor's tabs, whose names
 /// the sidebar already shows.
 pub fn page_body(
     id: &'static str,
     sections: impl IntoIterator<Item = gpui_kit::AnyElement>,
 ) -> impl IntoElement {
-    div()
-        .id(id)
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scrollbar()
-        .child(
-            div()
-                .mx_auto()
-                .w_full()
-                .max_w(px(896.))
-                .p_8()
-                .flex()
-                .flex_col()
-                .gap_6()
-                .children(sections),
-        )
+    Page {
+        id,
+        title: None,
+        sections: sections.into_iter().collect(),
+    }
 }
 
+/// The standard page frame: a scrolling column with a title and lede, capped at 896px wide.
 pub fn page(
     id: &'static str,
     title: &'static str,
     lede: &'static str,
     sections: impl IntoIterator<Item = gpui_kit::AnyElement>,
 ) -> impl IntoElement {
-    div()
-        .id(id)
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scrollbar()
-        .child(
-            div()
-                .mx_auto()
-                .w_full()
-                .max_w(px(896.))
-                .p_8()
-                .flex()
-                .flex_col()
-                .gap_6()
-                .child(
-                    div()
-                        .max_w(px(672.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(page_title(title))
-                        .when(!lede.is_empty(), |this| {
-                            this.child(hint(lede).text_size(px(13.)))
-                        }),
-                )
-                .children(sections),
-        )
+    Page {
+        id,
+        title: Some((title, lede)),
+        sections: sections.into_iter().collect(),
+    }
 }
 
+type ChoiceHandler<T> = std::rc::Rc<dyn Fn(T, &mut Window, &mut App) + 'static>;
+type ToggleIndexHandler = std::rc::Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>;
 type ToggleHandler = Box<dyn Fn(bool, &mut Window, &mut App) + 'static>;
 
 /// `shared-ui/Toggle.svelte`. The track fills with the accent when on -- the one place outside
@@ -676,10 +915,15 @@ impl Toggle {
 }
 
 impl RenderOnce for Toggle {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let checked = self.checked;
+        let interactive = !self.disabled && self.on_change.is_some();
+        let handle = use_focus(&self.id, true, window, cx);
+        let reveal = interactive.then(|| reveal_on_focus(&self.id, &handle, window, cx));
         div()
             .id(self.id)
+            .relative()
+            .focus_visible(focus_ring)
             .flex_none()
             .w(px(34.))
             .h(px(20.))
@@ -699,11 +943,13 @@ impl RenderOnce for Toggle {
             } else {
                 theme::MUTED
             })))
+            .children(reveal)
             .when(self.disabled, |this| this.opacity(0.45))
             .when(!self.disabled, |this| {
                 this.cursor_pointer()
                     .when_some(self.on_change, |this, handler| {
-                        this.on_click(move |_, window, cx| handler(!checked, window, cx))
+                        this.track_focus(&handle)
+                            .on_click(move |_, window, cx| handler(!checked, window, cx))
                     })
             })
     }
@@ -761,57 +1007,166 @@ pub fn radio_mark(checked: bool) -> gpui_kit::Div {
 }
 
 /// `shared-ui/RadioGroup.svelte`: a column of options, the mark filling with the accent.
+///
+/// By keyboard it is one tab stop, on the chosen option (the first, when none is); the arrow
+/// keys move the choice to the next or previous enabled option, wrapping, as native radios do.
+/// Space or Enter on an option chooses it.
 pub fn radio_group<T: PartialEq + Clone + 'static>(
     id: &'static str,
     selected: &T,
     options: Vec<RadioOption<T>>,
     on_change: impl Fn(T, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let on_change = std::rc::Rc::new(on_change);
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .children(options.into_iter().enumerate().map(move |(index, option)| {
-            let checked = &option.value == selected;
-            let on_change = on_change.clone();
-            let value = option.value.clone();
-            div()
-                .id((id, index))
-                .w_full()
-                .min_h(theme::CONTROL_NORMAL)
-                .px_3()
-                .py_2()
-                .flex()
-                .items_center()
-                .gap_3()
-                .rounded(theme::RADIUS_MD)
-                .when(checked, |this| this.bg(c(theme::SURFACE_RAISED)))
-                .child(radio_mark(checked))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .when(checked, |this| this.font_weight(FontWeight::MEDIUM))
-                                .child(option.label),
-                        )
-                        .when_some(option.description, |this, description| {
-                            this.child(hint(description))
-                        }),
-                )
-                .when(option.disabled, |this| this.opacity(0.45))
-                .when(!option.disabled && !checked, |this| {
-                    this.cursor_pointer()
-                        .hover(|style| style.bg(c(theme::SURFACE_RAISED)))
-                        .on_click(move |_, window, cx| on_change(value.clone(), window, cx))
-                })
-        }))
+    RadioGroup {
+        id,
+        selected: selected.clone(),
+        options,
+        on_change: std::rc::Rc::new(on_change),
+    }
+}
+
+#[derive(IntoElement)]
+struct RadioGroup<T: PartialEq + Clone + 'static> {
+    id: &'static str,
+    selected: T,
+    options: Vec<RadioOption<T>>,
+    on_change: ChoiceHandler<T>,
+}
+
+/// Where the arrow keys take a roving-focus group from `from`, one step in `delta` (1 or -1),
+/// skipping what `enabled` rules out and wrapping at the ends. `None` when nowhere else is
+/// enabled.
+fn step_enabled(
+    from: usize,
+    delta: isize,
+    count: usize,
+    enabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    (1..count)
+        .map(|step| (from as isize + delta * step as isize).rem_euclid(count as isize) as usize)
+        .find(|&index| enabled(index))
+}
+
+/// The arrow keys' direction: down and right step forward, up and left back.
+fn arrow_delta(event: &gpui_kit::KeyDownEvent) -> Option<isize> {
+    if event.keystroke.modifiers.modified() {
+        return None;
+    }
+    match event.keystroke.key.as_str() {
+        "down" | "right" => Some(1),
+        "up" | "left" => Some(-1),
+        _ => None,
+    }
+}
+
+impl<T: PartialEq + Clone + 'static> RenderOnce for RadioGroup<T> {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            selected,
+            options,
+            on_change,
+        } = self;
+        let count = options.len();
+        let chosen = options.iter().position(|option| option.value == selected);
+        // The one tab stop: the chosen option, or the first enabled when nothing is chosen.
+        let stop = chosen.or_else(|| options.iter().position(|option| !option.disabled));
+        let handles: Vec<gpui_kit::FocusHandle> = (0..count)
+            .map(|index| {
+                window
+                    .use_keyed_state(
+                        (SharedString::from(format!("{id}-focus")), index),
+                        cx,
+                        |_, cx| cx.focus_handle(),
+                    )
+                    .read(cx)
+                    .clone()
+                    .tab_stop(stop == Some(index))
+            })
+            .collect();
+        let reveals: Vec<_> = handles
+            .iter()
+            .enumerate()
+            .map(|(index, handle)| {
+                reveal_on_focus(&ElementId::from((id, index)), handle, window, cx)
+            })
+            .collect();
+        let mut reveals = reveals.into_iter().map(Some).collect::<Vec<_>>();
+        let handles = std::rc::Rc::new(handles);
+        let values: std::rc::Rc<Vec<(T, bool)>> = std::rc::Rc::new(
+            options
+                .iter()
+                .map(|option| (option.value.clone(), option.disabled))
+                .collect(),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(options.into_iter().enumerate().map(move |(index, option)| {
+                let checked = chosen == Some(index);
+                let click = on_change.clone();
+                let keys = on_change.clone();
+                let value = option.value.clone();
+                let values = values.clone();
+                let handles = handles.clone();
+                let handle = handles[index].clone();
+                div()
+                    .id((id, index))
+                    .track_focus(&handle)
+                    .focus_visible(focus_ring_flat)
+                    .relative()
+                    .w_full()
+                    .min_h(theme::CONTROL_NORMAL)
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .rounded(theme::RADIUS_MD)
+                    .when(checked, |this| this.bg(c(theme::SURFACE_RAISED)))
+                    .child(radio_mark(checked))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .when(checked, |this| this.font_weight(FontWeight::MEDIUM))
+                                    .child(option.label),
+                            )
+                            .when_some(option.description, |this, description| {
+                                this.child(hint(description))
+                            }),
+                    )
+                    .children(reveals[index].take())
+                    .when(option.disabled, |this| this.opacity(0.45))
+                    .when(!option.disabled && !checked, |this| {
+                        this.cursor_pointer()
+                            .hover(|style| style.bg(c(theme::SURFACE_RAISED)))
+                            .on_click(move |_, window, cx| click(value.clone(), window, cx))
+                    })
+                    .when(!option.disabled, |this| {
+                        this.on_key_down(move |event, window, cx| {
+                            let Some(delta) = arrow_delta(event) else {
+                                return;
+                            };
+                            cx.stop_propagation();
+                            let Some(next) =
+                                step_enabled(index, delta, values.len(), |i| !values[i].1)
+                            else {
+                                return;
+                            };
+                            keys(values[next].0.clone(), window, cx);
+                            window.focus(&handles[next], cx);
+                        })
+                    })
+            }))
+    }
 }
 
 pub struct SelectOption<T> {
@@ -846,6 +1201,11 @@ impl<T> SelectOption<T> {
 
 /// `shared-ui/Select.svelte`: a trigger showing the current choice and a menu under it. Whether
 /// the menu is open is kept in keyed window state, so callers only own the value.
+///
+/// By keyboard the trigger is a tab stop. Space, Enter, Down, Up and Alt+Down open the menu;
+/// focus stays on the trigger while it is open, and the arrow keys (and Home and End) move a
+/// highlight through the enabled options, Enter or Space picks the highlighted one, and Escape
+/// closes the menu. Tabbing away closes it too.
 #[derive(IntoElement)]
 pub struct Select<T: PartialEq + Clone + 'static> {
     id: ElementId,
@@ -890,14 +1250,45 @@ impl<T: PartialEq + Clone + 'static> Select<T> {
 impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let open_state = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
-        let open = *open_state.read(cx) && !self.disabled;
-        // Opening the menu focuses the select, so Escape reaches it and can close the menu.
+        // The trigger holds focus the whole time, the menu open or not, so the keys reach it and
+        // Escape closes the menu with focus still on the trigger.
         let focus = window.use_keyed_state(
             SharedString::from(format!("{:?}-focus", self.id)),
             cx,
             |_, cx| cx.focus_handle(),
         );
-        let focus = focus.read(cx).clone();
+        let focus = focus.read(cx).clone().tab_stop(!self.disabled);
+        // A menu doesn't outlive the focus: tabbing away from an open one closes it.
+        let wanted = *open_state.read(cx);
+        let open = wanted && !self.disabled && focus.is_focused(window);
+        if wanted && !open {
+            let stale = open_state.clone();
+            window.defer(cx, move |_, cx| {
+                stale.update(cx, |open, cx| {
+                    *open = false;
+                    cx.notify();
+                })
+            });
+        }
+        // The option the keyboard is on while the menu is open; `None` when it was opened by
+        // mouse, which highlights by hover.
+        let highlight_state = window.use_keyed_state(
+            SharedString::from(format!("{:?}-highlight", self.id)),
+            cx,
+            |_, _| None::<usize>,
+        );
+        let highlight = if open {
+            *highlight_state.read(cx)
+        } else {
+            None
+        };
+        // Scrolls the highlighted option into view.
+        let scroll = window.use_keyed_state(
+            SharedString::from(format!("{:?}-scroll", self.id)),
+            cx,
+            |_, _| gpui_kit::ScrollHandle::new(),
+        );
+        let scroll = scroll.read(cx).clone();
         // Where the select was last drawn, so the menu can open leftwards from its right edge
         // when there's no room to the right. (gpui's own fit flips it to end at the select's
         // left edge, a menu-width away from it.)
@@ -920,8 +1311,22 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
         // level with the buttons and fields around it. (It was bare text for a while; beside
         // boxed controls that read as a stray label.)
         let toggle_state = open_state.clone();
+        let choices: std::rc::Rc<Vec<(T, bool)>> = std::rc::Rc::new(
+            self.options
+                .iter()
+                .map(|option| (option.value.clone(), option.disabled))
+                .collect(),
+        );
+        let selected_index = self
+            .options
+            .iter()
+            .position(|option| option.value == self.selected);
+        let reveal = reveal_on_focus(&self.id, &focus, window, cx);
         let trigger = div()
             .id("trigger")
+            .track_focus(&focus)
+            .focus_visible(focus_ring)
+            .relative()
             .h(theme::CONTROL_COMPACT)
             .px(px(10.))
             .flex()
@@ -953,32 +1358,132 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
                     .size(px(14.)),
                 ),
             )
+            .child(reveal)
             .when(self.disabled, |this| this.opacity(0.45))
             .when(!self.disabled, |this| {
                 let focus = focus.clone();
-                this.cursor_pointer().on_click(move |_, window, cx| {
-                    let opening = !*toggle_state.read(cx);
-                    toggle_state.update(cx, |open, cx| {
-                        *open = opening;
-                        cx.notify();
-                    });
-                    if opening {
-                        window.focus(&focus, cx);
-                    }
-                })
+                let on_change = self.on_change.clone();
+                let key_state = open_state.clone();
+                let key_highlight = highlight_state.clone();
+                let key_scroll = scroll.clone();
+                this.cursor_pointer()
+                    .on_click(move |event, window, cx| {
+                        // Space and Enter open it on key down (below); the click they make on
+                        // release would close it again.
+                        if matches!(event, ClickEvent::Keyboard(_)) {
+                            return;
+                        }
+                        let opening = !*toggle_state.read(cx);
+                        toggle_state.update(cx, |open, cx| {
+                            *open = opening;
+                            cx.notify();
+                        });
+                        highlight_state.update(cx, |highlight, _| *highlight = None);
+                        if opening {
+                            window.focus(&focus, cx);
+                        }
+                    })
+                    .on_key_down(move |event, window, cx| {
+                        let key = event.keystroke.key.as_str();
+                        let modifiers = event.keystroke.modifiers;
+                        let set_open = |cx: &mut App, open: bool| {
+                            key_state.update(cx, |state, cx| {
+                                *state = open;
+                                cx.notify();
+                            });
+                        };
+                        let set_highlight = |cx: &mut App, index: Option<usize>| {
+                            key_highlight.update(cx, |state, cx| {
+                                *state = index;
+                                cx.notify();
+                            });
+                            if let Some(index) = index {
+                                key_scroll.scroll_to_item(index);
+                            }
+                        };
+                        let enabled = |index: usize| !choices[index].1;
+                        if !open {
+                            let opens = match key {
+                                "space" | "enter" => !modifiers.modified(),
+                                "up" | "down" => {
+                                    !(modifiers.control || modifiers.platform || modifiers.shift)
+                                }
+                                _ => false,
+                            };
+                            if opens {
+                                cx.stop_propagation();
+                                set_open(cx, true);
+                                // From the current choice, or the first one there is.
+                                let start = selected_index
+                                    .filter(|&index| enabled(index))
+                                    .or_else(|| (0..choices.len()).find(|&index| enabled(index)));
+                                set_highlight(cx, start);
+                            }
+                            return;
+                        }
+                        if modifiers.control || modifiers.platform {
+                            return;
+                        }
+                        match key {
+                            "escape" => {
+                                // Only the menu closes, not a dialog the select sits in.
+                                cx.stop_propagation();
+                                set_open(cx, false);
+                            }
+                            "down" | "up" => {
+                                cx.stop_propagation();
+                                let delta = if key == "down" { 1 } else { -1 };
+                                let next = match highlight {
+                                    Some(from) => step_enabled(from, delta, choices.len(), enabled),
+                                    None => (0..choices.len()).find(|&index| enabled(index)),
+                                };
+                                if next.is_some() {
+                                    set_highlight(cx, next);
+                                }
+                            }
+                            "home" | "end" => {
+                                cx.stop_propagation();
+                                let indices = 0..choices.len();
+                                let target = if key == "home" {
+                                    indices.clone().find(|&index| enabled(index))
+                                } else {
+                                    indices.rev().find(|&index| enabled(index))
+                                };
+                                if target.is_some() {
+                                    set_highlight(cx, target);
+                                }
+                            }
+                            "enter" | "space" => {
+                                cx.stop_propagation();
+                                // Nothing highlighted (opened by mouse): leave it open.
+                                if let Some(index) = highlight.filter(|&index| enabled(index)) {
+                                    set_open(cx, false);
+                                    if let Some(on_change) = &on_change {
+                                        on_change(choices[index].0.clone(), window, cx);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    })
             });
 
         let menu = open.then(|| {
             let close_state = open_state.clone();
-            let list = div()
+            // The scroll area is tracked here, rather than by `overflow_y_scrollbar`, so the
+            // keyboard can scroll the highlighted row into view.
+            let area = div()
                 .id("menu-list")
-                .min_w(px(200.))
-                .max_w(MENU_MAX_WIDTH)
                 .max_h(px(280.))
                 .p_1()
-                .overflow_y_scrollbar()
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
                 .children(self.options.into_iter().enumerate().map(|(index, option)| {
                     let selected = option.value == self.selected;
+                    // The keyboard's row once it has one; else the current choice.
+                    let raised = highlight.map_or(selected, |highlighted| highlighted == index);
                     let on_change = self.on_change.clone();
                     let open_state = open_state.clone();
                     let value = option.value;
@@ -992,10 +1497,8 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
                         .flex_col()
                         .gap(px(2.))
                         // The current choice is a raised row, as in the sidebar.
-                        .when(selected, |this| {
-                            this.bg(c(theme::SURFACE_HIGHLIGHT))
-                                .font_weight(FontWeight::MEDIUM)
-                        })
+                        .when(raised, |this| this.bg(c(theme::SURFACE_HIGHLIGHT)))
+                        .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
                         // Only the description wraps; the label stays on one line, so a long
                         // explanation grows the row down instead of squeezing the name it
                         // belongs to.
@@ -1022,6 +1525,12 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
                                 })
                         })
                 }));
+            let list = div()
+                .relative()
+                .min_w(px(200.))
+                .max_w(MENU_MAX_WIDTH)
+                .child(area)
+                .vertical_scrollbar(&scroll);
             // Scrolled by an inner box, framed by an outer one: the scrollbar wrapper keeps the
             // caller's size but not its other styles.
             let menu = floating(
@@ -1040,20 +1549,6 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for Select<T> {
 
         div()
             .id(self.id)
-            .track_focus(&focus)
-            .when(open, |this| {
-                let escape_state = open_state.clone();
-                this.on_key_down(move |event, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        // Only the menu closes, not a dialog the select sits in.
-                        cx.stop_propagation();
-                        escape_state.update(cx, |open, cx| {
-                            *open = false;
-                            cx.notify();
-                        });
-                    }
-                })
-            })
             .relative()
             .flex()
             .min_w_0()
@@ -1079,25 +1574,86 @@ const MENU_MAX_WIDTH: Pixels = px(360.);
 /// A row of joined buttons, each its own on/off switch (the days of a week): any number can be
 /// on, and a click flips one. An "on" segment is raised with a carmine underline. For picking
 /// one of several options use [`Select`], or [`radio_group`] when every option should show.
+///
+/// By keyboard every segment is a tab stop, the arrow keys move focus along the row, and Space or
+/// Enter flips the focused one.
 pub fn segmented_toggles(
     id: impl Into<SharedString>,
     options: Vec<(SharedString, bool)>,
     on_toggle: impl Fn(usize, &mut Window, &mut App) + 'static,
-) -> gpui_kit::Div {
-    let id: SharedString = id.into();
-    let on_toggle = std::rc::Rc::new(on_toggle);
-    let count = options.len();
-    segment_row().children(
-        options
-            .into_iter()
+) -> impl IntoElement {
+    SegmentedToggles {
+        id: id.into(),
+        options,
+        on_toggle: std::rc::Rc::new(on_toggle),
+    }
+}
+
+#[derive(IntoElement)]
+struct SegmentedToggles {
+    id: SharedString,
+    options: Vec<(SharedString, bool)>,
+    on_toggle: ToggleIndexHandler,
+}
+
+impl RenderOnce for SegmentedToggles {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            options,
+            on_toggle,
+        } = self;
+        let count = options.len();
+        let handles: std::rc::Rc<Vec<gpui_kit::FocusHandle>> = std::rc::Rc::new(
+            (0..count)
+                .map(|index| {
+                    window
+                        .use_keyed_state(
+                            (SharedString::from(format!("{id}-focus")), index),
+                            cx,
+                            |_, cx| cx.focus_handle(),
+                        )
+                        .read(cx)
+                        .clone()
+                        .tab_stop(true)
+                })
+                .collect(),
+        );
+        let reveals: Vec<_> = handles
+            .iter()
             .enumerate()
-            .map(move |(index, (label, on))| {
-                let on_toggle = on_toggle.clone();
-                segment((id.clone(), index), index + 1 == count, label, on)
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| on_toggle(index, window, cx))
-            }),
-    )
+            .map(|(index, handle)| {
+                reveal_on_focus(&ElementId::from((id.clone(), index)), handle, window, cx)
+            })
+            .collect();
+        let mut reveals = reveals.into_iter().map(Some).collect::<Vec<_>>();
+        segment_row().children(
+            options
+                .into_iter()
+                .enumerate()
+                .map(move |(index, (label, on))| {
+                    let on_toggle = on_toggle.clone();
+                    let handle = handles[index].clone();
+                    let handles = handles.clone();
+                    segment((id.clone(), index), index + 1 == count, label, on)
+                        .track_focus(&handle)
+                        .focus_visible(focus_ring_flat)
+                        .children(reveals[index].take())
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| on_toggle(index, window, cx))
+                        .on_key_down(move |event, window, cx| {
+                            let Some(delta) = arrow_delta(event) else {
+                                return;
+                            };
+                            cx.stop_propagation();
+                            let next = index as isize + delta;
+                            if (0..handles.len() as isize).contains(&next) {
+                                window.focus(&handles[next as usize], cx);
+                            }
+                        })
+                }),
+        )
+    }
 }
 
 fn segment_row() -> gpui_kit::Div {
@@ -1429,8 +1985,11 @@ impl DialogAction {
 /// the design. A slim titlebar with a carmine dot and a mono title, sharp corners, a hard offset
 /// shadow, and one faded echo frame behind it, as though an earlier popup were still there.
 ///
-/// Drawn over the whole window. `on_close` runs for the backdrop, the close button and Escape;
-/// Escape needs the caller to focus `focus` when the dialog opens.
+/// Drawn over the whole window. `on_close` runs for the backdrop, the close button and Escape.
+/// Focus moves to `focus` (the dialog's own handle, which the caller holds) when it opens, so Escape
+/// reaches it and Tab starts inside it; it stays inside while the dialog is up; and it goes back to
+/// where it was when the dialog stops being drawn. A caller that focuses `focus` itself when
+/// opening makes this start from the dialog and so skips the return; leave that to this.
 pub fn dialog(
     title: impl Into<SharedString>,
     description: impl Into<SharedString>,
@@ -1457,6 +2016,78 @@ pub fn dialog(
     dialog_window(title, px(400.), body, on_close, focus, window)
 }
 
+/// Moves focus with `advance` (next or previous tab stop) but keeps it inside `container`, a
+/// dialog's handle: a modal's controls are the only ones Tab reaches. gpui offers no list of the
+/// tab stops to pick from, so this advances until focus lands inside, which only the last
+/// published focus is seen of.
+fn trap_focus(
+    container: &gpui_kit::FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+    advance: fn(&mut Window, &mut App),
+) {
+    advance(window, cx);
+    let mut visited = Vec::new();
+    while !container.contains_focused(window, cx) {
+        let focused = window.focused(cx);
+        // Round the whole window and never inside (a dialog with nothing to tab to).
+        if visited.contains(&focused) {
+            window.focus(container, cx);
+            break;
+        }
+        visited.push(focused);
+        advance(window, cx);
+    }
+}
+
+/// Moves focus into a dialog when it first draws, and back to where it was when it stops
+/// drawing. Lives in the dialog's element tree so its state exists exactly as long as the dialog.
+#[derive(IntoElement)]
+struct DialogFocusScope {
+    focus: gpui_kit::FocusHandle,
+}
+
+struct DialogFocusState;
+
+impl RenderOnce for DialogFocusScope {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = self.focus;
+        window.use_keyed_state("dialog-focus-scope", cx, move |window, cx| {
+            // What had focus before, unless the caller already moved it into the dialog.
+            let previous = window
+                .focused(cx)
+                .filter(|handle| *handle != focus)
+                .map(|handle| handle.downgrade());
+            let window_handle = window.window_handle();
+            let target = focus.clone();
+            window.defer(cx, move |window, cx| {
+                if !target.contains_focused(window, cx) {
+                    window.focus(&target, cx);
+                }
+            });
+            cx.on_release(move |_, cx| {
+                cx.defer(move |cx| {
+                    window_handle
+                        .update(cx, |_, window, cx| {
+                            // Only if nothing took focus since: the dialog's own controls are gone
+                            // by now, so focus is on the dialog's handle or nowhere.
+                            let adrift = window.focused(cx).is_none_or(|now| now == focus);
+                            if let Some(previous) = previous.and_then(|weak| weak.upgrade()) {
+                                if adrift {
+                                    window.focus(&previous, cx);
+                                }
+                            }
+                        })
+                        .ok();
+                });
+            })
+            .detach();
+            DialogFocusState
+        });
+        div().absolute().size_0()
+    }
+}
+
 /// The width a [`dialog_window`] of `width` actually gets in this window: it keeps a margin.
 pub fn dialog_width(width: Pixels, window: &Window) -> Pixels {
     width.min(window.viewport_size().width - px(48.))
@@ -1478,6 +2109,7 @@ pub fn dialog_window(
     let button_close = on_close.clone();
     let key_close = on_close.clone();
     let panel_width = dialog_width(width, window);
+    let (next_focus, prev_focus) = (focus.clone(), focus.clone());
 
     let panel = div()
         .id("dialog-panel")
@@ -1538,6 +2170,7 @@ pub fn dialog_window(
                 .child(
                     div()
                         .id("dialog-close")
+                        .focus_ring_flat()
                         .size(px(24.))
                         .mr(px(-4.))
                         .flex()
@@ -1565,6 +2198,12 @@ pub fn dialog_window(
                 div()
                     .id("dialog-backdrop")
                     .track_focus(focus)
+                    .on_action(move |_: &FocusNext, window, cx| {
+                        trap_focus(&next_focus, window, cx, Window::focus_next)
+                    })
+                    .on_action(move |_: &FocusPrev, window, cx| {
+                        trap_focus(&prev_focus, window, cx, Window::focus_prev)
+                    })
                     .occlude()
                     .w(viewport.width)
                     .h(viewport.height)
@@ -1579,6 +2218,9 @@ pub fn dialog_window(
                         if event.keystroke.key == "escape" {
                             key_close(window, cx);
                         }
+                    })
+                    .child(DialogFocusScope {
+                        focus: focus.clone(),
                     })
                     .child(
                         div()
