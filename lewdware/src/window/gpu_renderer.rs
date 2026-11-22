@@ -27,6 +27,9 @@ pub struct WindowUniform {
     pub opacity: f32,
     pub premultiplied: u32,
     pub force_opaque: u32,
+    /// Non-zero when the sampled texture holds premultiplied alpha (egui's output, the decoration
+    /// overlay) rather than straight (decoded images). Only `rgba.wgsl` reads it.
+    pub source_premultiplied: u32,
 }
 
 pub enum GpuRendererType {
@@ -54,6 +57,7 @@ impl GpuRenderer {
                 opacity,
                 premultiplied: premultiplied_alpha as u32,
                 force_opaque: force_opaque as u32,
+                source_premultiplied: 0,
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -129,6 +133,7 @@ impl GpuRenderer {
                 opacity,
                 premultiplied: premultiplied_alpha as u32,
                 force_opaque: force_opaque as u32,
+                source_premultiplied: 0,
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });

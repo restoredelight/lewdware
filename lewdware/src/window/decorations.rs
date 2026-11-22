@@ -255,13 +255,16 @@ fn paint_border_rgba(width: u32, height: u32, rings: &[BorderRing], thickness: u
     data
 }
 
+/// The colour as a premultiplied texel, like everything else in the overlay texture (the header
+/// pixmap is tiny-skia's, which is premultiplied).
 fn to_rgba(color: crate::lua::Color) -> [u8; 4] {
-    let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let a = color.a.clamp(0.0, 1.0);
+    let channel = |v: f32| (v.clamp(0.0, 1.0) * a * 255.0).round() as u8;
     [
         channel(color.r),
         channel(color.g),
         channel(color.b),
-        channel(color.a),
+        (a * 255.0).round() as u8,
     ]
 }
 
@@ -336,6 +339,9 @@ impl DecorationOverlay {
                 opacity,
                 premultiplied: premultiplied_alpha as u32,
                 force_opaque: force_opaque as u32,
+                // The header is a tiny-skia pixmap and the border is painted premultiplied to
+                // match, so the whole overlay texture is premultiplied.
+                source_premultiplied: 1,
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });

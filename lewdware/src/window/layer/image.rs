@@ -172,6 +172,22 @@ mod tests {
         premultiplied_alpha: bool,
         decorated: bool,
     ) -> Option<Vec<u8>> {
+        render_window_with(
+            rgba,
+            opacity,
+            premultiplied_alpha,
+            decorated,
+            Theme::Plain.chrome(Appearance::Light),
+        )
+    }
+
+    fn render_window_with(
+        rgba: [u8; 4],
+        opacity: f32,
+        premultiplied_alpha: bool,
+        decorated: bool,
+        chrome: shared::theme::Chrome,
+    ) -> Option<Vec<u8>> {
         let wgpu = wgpu_state()?;
 
         let mut target = RenderTarget::offscreen(
@@ -197,7 +213,7 @@ mod tests {
         let mut decorations = Decorations::new(
             decorated,
             Theme::Plain.metrics(),
-            Theme::Plain.chrome(Appearance::Light),
+            chrome,
             PhysicalSize::new(IMG_W, IMG_H),
             1.0,
             None,
@@ -327,6 +343,225 @@ mod tests {
                 "opaque",
             );
         }
+    }
+
+    /// Draw one texel as a full-target quad with the content pipeline and read it back, with the
+    /// shader's flags set directly: the egui layer and the decoration overlay differ from an
+    /// image only in these.
+    fn render_texel(
+        texel: [u8; 4],
+        source_premultiplied: bool,
+        opacity: f32,
+        premultiplied_alpha: bool,
+        force_opaque: bool,
+    ) -> Option<[u8; 4]> {
+        use wgpu::util::DeviceExt;
+
+        use crate::window::gpu_renderer::WindowUniform;
+
+        let wgpu = wgpu_state()?;
+        let size = PhysicalSize::new(4, 4);
+        let mut target = RenderTarget::offscreen(wgpu.clone(), size, wgpu::Color::TRANSPARENT)
+            .with_premultiplied_alpha(premultiplied_alpha);
+
+        let texture = wgpu.device.create_texture_with_data(
+            &wgpu.queue,
+            &wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &texel,
+        );
+        let view = texture.create_view(&Default::default());
+        let bind_group = wgpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &wgpu.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&wgpu.sampler),
+                },
+            ],
+        });
+        let uniform = wgpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::bytes_of(&WindowUniform {
+                    opacity,
+                    premultiplied: premultiplied_alpha as u32,
+                    force_opaque: force_opaque as u32,
+                    source_premultiplied: source_premultiplied as u32,
+                }),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let window_bind_group = wgpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &wgpu.window_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
+        });
+
+        let pipeline = target.rgba_pipeline();
+        target
+            .draw_wgpu(|rpass| {
+                rpass.set_pipeline(&pipeline);
+                rpass.set_bind_group(0, &bind_group, &[]);
+                rpass.set_bind_group(1, &window_bind_group, &[]);
+                rpass.draw(0..4, 0..1);
+            })
+            .unwrap();
+
+        let pixels = target.read_back();
+        let i = ((size.width + 1) * 4) as usize;
+        Some([pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]])
+    }
+
+    /// A translucent white texel (alpha 128/255) as a straight texture stores it, and as a
+    /// premultiplied one does (every channel scaled by alpha).
+    const WHITE_STRAIGHT: [u8; 4] = [255, 255, 255, 128];
+    const WHITE_PREMULTIPLIED: [u8; 4] = [128, 128, 128, 128];
+    const A: f32 = 128.0 / 255.0;
+
+    fn grey(v: u8, a: u8) -> [u8; 4] {
+        [v, v, v, a]
+    }
+
+    /// egui and the header store premultiplied texels. On a premultiplied surface that is
+    /// `rgb * a` once, not `rgb * a * a` (which came out at 95 rather than 189).
+    #[test]
+    fn premultiplied_source_is_not_premultiplied_twice() {
+        let Some(px) = render_texel(WHITE_PREMULTIPLIED, true, 1.0, true, false) else {
+            eprintln!("no wgpu adapter; skipping");
+            return;
+        };
+        assert_near(
+            px,
+            grey(to_srgb(A), 128),
+            "premultiplied source, premultiplied surface",
+        );
+
+        let faded = render_texel(WHITE_PREMULTIPLIED, true, 0.5, true, false).unwrap();
+        assert_near(faded, grey(to_srgb(A * 0.5), 64), "the same, faded");
+    }
+
+    /// A straight surface wants the colour back un-premultiplied, with only alpha scaled.
+    #[test]
+    fn premultiplied_source_on_a_straight_surface_is_unpremultiplied() {
+        let Some(px) = render_texel(WHITE_PREMULTIPLIED, true, 1.0, false, false) else {
+            eprintln!("no wgpu adapter; skipping");
+            return;
+        };
+        assert_near(px, WHITE_STRAIGHT, "premultiplied source, straight surface");
+
+        let faded = render_texel(WHITE_PREMULTIPLIED, true, 0.5, false, false).unwrap();
+        assert_near(faded, [255, 255, 255, 64], "the same, faded");
+    }
+
+    /// Straight and premultiplied texels describing the same colour must store the same thing.
+    #[test]
+    fn both_source_kinds_agree() {
+        for premultiplied_alpha in [false, true] {
+            let Some(straight) =
+                render_texel(WHITE_STRAIGHT, false, 1.0, premultiplied_alpha, false)
+            else {
+                eprintln!("no wgpu adapter; skipping");
+                return;
+            };
+            let premultiplied =
+                render_texel(WHITE_PREMULTIPLIED, true, 1.0, premultiplied_alpha, false).unwrap();
+            assert_near(premultiplied, straight, "same colour, either source kind");
+        }
+    }
+
+    /// Opaque and fully transparent texels are the same either way, and a non-transparent
+    /// window (alpha forced to 1) shows the colour scaled onto black.
+    #[test]
+    fn opaque_transparent_and_forced_opaque_texels() {
+        for source_premultiplied in [false, true] {
+            for premultiplied_alpha in [false, true] {
+                let Some(px) = render_texel(
+                    [255, 0, 0, 255],
+                    source_premultiplied,
+                    1.0,
+                    premultiplied_alpha,
+                    false,
+                ) else {
+                    eprintln!("no wgpu adapter; skipping");
+                    return;
+                };
+                assert_near(px, [255, 0, 0, 255], "opaque texel");
+
+                let none = render_texel(
+                    [0, 0, 0, 0],
+                    source_premultiplied,
+                    1.0,
+                    premultiplied_alpha,
+                    false,
+                )
+                .unwrap();
+                assert_near(none, [0, 0, 0, 0], "transparent texel");
+            }
+
+            let texel = if source_premultiplied {
+                WHITE_PREMULTIPLIED
+            } else {
+                WHITE_STRAIGHT
+            };
+            let forced = render_texel(texel, source_premultiplied, 1.0, false, true).unwrap();
+            assert_near(forced, grey(to_srgb(A), 255), "forced opaque");
+        }
+    }
+
+    /// An anti-aliased header edge is a translucent premultiplied texel in the overlay. A
+    /// half-transparent white border over the cleared background must store `rgb * a` once on a
+    /// premultiplied surface, and plain white at half alpha on a straight one.
+    #[test]
+    fn translucent_decoration_edge_is_stored_once() {
+        use shared::theme::{BorderRing, Chrome};
+
+        const RING: BorderRing = BorderRing::Uniform(crate::lua::Color {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.5,
+        });
+        static RINGS: [BorderRing; BORDER as usize] = [RING; BORDER as usize];
+        let chrome = || Chrome {
+            border: &RINGS[..],
+            ..Theme::Plain.chrome(Appearance::Light)
+        };
+
+        let Some(pre) = render_window_with([255, 0, 0, 255], 1.0, true, true, chrome()) else {
+            eprintln!("no wgpu adapter; skipping");
+            return;
+        };
+        let half = to_srgb(128.0 / 255.0);
+        assert_near(
+            pixel_at(&pre, 0, 3),
+            grey(half, 128),
+            "premultiplied border",
+        );
+
+        let straight = render_window_with([255, 0, 0, 255], 1.0, false, true, chrome()).unwrap();
+        assert_near(pixel_at(&straight, 0, 3), WHITE_STRAIGHT, "straight border");
     }
 
     /// The decoration overlay is drawn over the content and over the cleared background, at the

@@ -82,13 +82,7 @@ impl EguiGpuRenderer {
 
         use wgpu::util::DeviceExt;
 
-        #[repr(C)]
-        #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-        struct WindowUniform {
-            opacity: f32,
-            premultiplied: u32,
-            force_opaque: u32,
-        }
+        use crate::window::gpu_renderer::WindowUniform;
 
         let opacity_buffer =
             wgpu_state
@@ -99,6 +93,8 @@ impl EguiGpuRenderer {
                         opacity,
                         premultiplied: premultiplied_alpha as u32,
                         force_opaque: force_opaque as u32,
+                        // egui blends into premultiplied alpha.
+                        source_premultiplied: 1,
                     }),
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 });
