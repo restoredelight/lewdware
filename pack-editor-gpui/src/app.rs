@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context as _};
 use futures::{FutureExt, StreamExt};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     actions, div, px, App, AsyncApp, Context, Entity, FocusHandle, FontWeight, Global,
@@ -179,6 +180,8 @@ pub struct Root {
     idle_compaction: u64,
     /// The window was closed while closing the pack: quit when that's done, whatever it was for.
     quit_after_close: bool,
+    /// The download page of a newer release, once the check finds one and until dismissed.
+    update_url: Option<String>,
     focus: FocusHandle,
     dialog_focus: FocusHandle,
 }
@@ -207,10 +210,12 @@ impl Root {
             title: APP_TITLE.to_string(),
             idle_compaction: 0,
             quit_after_close: false,
+            update_url: None,
             focus,
             dialog_focus: cx.focus_handle(),
         };
         this.refresh_recents(cx);
+        this.check_for_update(cx);
         // The headless check can't drive the file picker, so debug builds can be pointed at an
         // Edgeware zip to convert at startup instead.
         if cfg!(debug_assertions) {
@@ -221,6 +226,88 @@ impl Root {
             }
         }
         this
+    }
+
+    /// Asks lewdware.net whether a newer release is out. Every app ships in the same installers,
+    /// so this is the same manifest, and the same answer, as the config app's. A failed check
+    /// (offline) says nothing. `LEWDWARE_NO_UPDATE_CHECK` skips it.
+    fn check_for_update(&mut self, cx: &mut Context<Self>) {
+        if cfg!(debug_assertions) {
+            // The headless check has no network: show the banner for a made-up release.
+            if let Ok(url) = std::env::var("PACK_EDITOR_CHECK_UPDATE_URL") {
+                self.update_url = Some(url);
+                return;
+            }
+        }
+        if std::env::var_os("LEWDWARE_NO_UPDATE_CHECK").is_some() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let found =
+                runtime::blocking(|| shared::updates::check(env!("CARGO_PKG_VERSION"))).await;
+            match found.and_then(|result| result) {
+                Ok(Some(url)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.update_url = Some(url);
+                        cx.notify();
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => tracing::debug!("couldn't check for an update: {error:#}"),
+            }
+        })
+        .detach();
+    }
+
+    fn update_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let url = self.update_url.clone()?;
+        let dismiss = cx.entity();
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(c(theme::ACCENT).opacity(0.3))
+                .bg(c(theme::ACCENT).opacity(0.1))
+                .text_size(px(13.))
+                .child(
+                    div()
+                        .flex_1()
+                        .child("A new version of Lewdware is available."),
+                )
+                .child(
+                    div()
+                        .id("download-update")
+                        .font_weight(FontWeight::MEDIUM)
+                        .underline()
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(c(theme::ACCENT_HOVER)))
+                        .child("Download update")
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+                .child(
+                    div()
+                        .id("dismiss-update")
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(0.6)
+                        .cursor_pointer()
+                        .hover(|style| style.opacity(1.))
+                        .child(gpui_kit::assets::IconName::Close)
+                        .on_click(move |_, _, cx| {
+                            dismiss.update(cx, |this, cx| {
+                                this.update_url = None;
+                                cx.notify();
+                            })
+                        }),
+                ),
+        )
     }
 
     fn editor(&self) -> Option<&Entity<Editor>> {
@@ -815,7 +902,9 @@ impl Root {
                 div()
                     .w(px(560.))
                     .max_w_full()
-                    .mt(px(96.))
+                    .h_full()
+                    .pt(px(64.))
+                    .pb_6()
                     .px_6()
                     .flex()
                     .flex_col()
@@ -863,8 +952,10 @@ impl Root {
                             .text_size(px(13.))
                             .child(error)
                     }))
-                    .child(self.recent_list(cx))
-                    .child(self.edgeware_section(cx)),
+                    // The way in stays put; only the recent list scrolls (and shrinks), so
+                    // no number of recent packs pushes anything off the window.
+                    .child(self.edgeware_section(cx))
+                    .child(self.recent_list(cx)),
             )
     }
 
@@ -964,12 +1055,22 @@ impl Root {
         div()
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
             .gap_2()
             .child(ui::section_title("Recent"))
             .child(if self.recents.is_empty() {
                 ui::hint("Packs you open or create appear here.").into_any_element()
             } else {
-                ui::card().children(rows).into_any_element()
+                // The card sizes to its rows up to the space left, then its rows scroll.
+                div()
+                    .id("recent-scroll")
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(ui::card().children(rows))
+                    .into_any_element()
             })
     }
 
@@ -1145,6 +1246,7 @@ impl Render for Root {
         let dialog = self.close_dialog(window, cx);
         let save_modal = self.save_modal(window, cx);
         let stale_draft = self.stale_draft_dialog(window, cx);
+        let update_banner = self.update_banner(cx);
 
         ui::leave_field_on_outside_press(ui::select_all_on_double_click(div()), self.focus.clone())
             .key_context(KEY_CONTEXT)
@@ -1184,7 +1286,10 @@ impl Render for Root {
             .text_color(c(theme::TEXT))
             .text_size(px(13.))
             .font_family(theme::FONT_SANS)
-            .child(body)
+            .flex()
+            .flex_col()
+            .children(update_banner)
+            .child(div().relative().flex_1().min_h_0().w_full().child(body))
             .children(dialog)
             .children(save_modal)
             .children(stale_draft)

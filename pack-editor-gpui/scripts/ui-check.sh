@@ -8,6 +8,7 @@
 #
 #   shot NAME           screenshot to <out-dir>/NAME.png
 #   click X Y           left-click at window coordinates
+#   rclick X Y          right-click at window coordinates
 #   dblclick X Y        double-click at window coordinates
 #   move X Y            move the pointer (for hover states)
 #   drag X1 Y1 X2 Y2    press at X1 Y1, move to X2 Y2 in steps, release
@@ -21,6 +22,7 @@
 #   files               list the editor's data folder and the seeded packs' folder (working
 #                       copies, `.lock` files)
 #   metrics             print RSS, GPU memory and active preview/decode threads
+#   size W H            resize the window (the start screen at other sizes)
 #   cursor              print the pointer image's size and hotspot (tells arrow from hand)
 #
 # The window fills the 1200x800 virtual screen, so window and screen coordinates are the same.
@@ -38,6 +40,7 @@
 #   --saved-fixtures F  seed the same fixtures into a saved archive
 #   --stale-draft  seed a saved pack whose unsaved draft is stale (changed elsewhere since), so
 #                 opening it from the recent list shows "Unsaved changes discarded"
+#   --recents N   write N fake saved-pack entries to the recent list (the editor keeps ten)
 #   --gpu         use private headless sway/Xwayland on the real GPU (needs sway, grim)
 #   --no-build    don't build first
 #   --settle N    seconds to wait after launch before the first step (default 4)
@@ -51,13 +54,14 @@
 
 set -euo pipefail
 
-build=1 settle=4 keep=0 seed='' fixtures='' saved=0 gpu=0 stale=0
+build=1 settle=4 keep=0 seed='' fixtures='' saved=0 gpu=0 stale=0 recents=''
 while [[ $# -gt 0 && $1 == --* ]]; do
     case $1 in
         --seed) seed=$2; shift ;;
         --fixtures) fixtures=$(realpath "$2"); shift ;;
         --saved-fixtures) fixtures=$(realpath "$2"); saved=1; shift ;;
         --stale-draft) stale=1 ;;
+        --recents) recents=$2; shift ;;
         --gpu) gpu=1 ;;
         --no-build) build=0 ;;
         --settle) settle=$2; shift ;;
@@ -130,6 +134,19 @@ if [[ -n $fixtures ]]; then
     [[ $saved != 1 ]] || destination+=("$tmp/fixtures.lwpack")
     env "${xdg[@]}" "$tmp/bin/seed_previews" "$fixtures" "${destination[@]}" >/dev/null
 fi
+if [[ -n $recents ]]; then
+    mkdir -p "$tmp/data/Lewdware Pack Editor"
+    # Empty files stand in for the packs: the list only needs them to exist (opening one fails).
+    mkdir -p "$tmp/recent-packs"
+    python3 -I - "$recents" "$tmp/data/Lewdware Pack Editor/recent-packs.json" "$tmp/recent-packs" <<'PY'
+import json, sys
+n, out, folder = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+for i in range(n):
+    open("%s/recent-%d.lwpack" % (folder, i), "wb").close()
+json.dump([{"name": "Recent pack %d" % i, "path": "%s/recent-%d.lwpack" % (folder, i),
+            "draft_id": None, "last_opened": 1700000000 - i} for i in range(n)], open(out, "w"))
+PY
+fi
 if [[ $stale == 1 ]]; then
     mkdir -p "$tmp/elsewhere"
     env "${xdg[@]}" "$tmp/bin/seed_stale_draft" "$tmp/stale.lwpack" "$tmp/elsewhere" >/dev/null
@@ -183,6 +200,7 @@ while [[ $# -gt 0 ]]; do
             else import -window root "$out/$1.png"; fi
             echo "shot $out/$1.png"; shift ;;
         click) xdotool mousemove "$1" "$2" click 1; sleep 0.5; shift 2 ;;
+        rclick) xdotool mousemove "$1" "$2" click 3; sleep 0.5; shift 2 ;;
         dblclick) xdotool mousemove "$1" "$2" click --repeat 2 --delay 60 1; sleep 0.5; shift 2 ;;
         move) xdotool mousemove "$1" "$2"; sleep 0.5; shift 2 ;;
         drag)
@@ -202,6 +220,11 @@ while [[ $# -gt 0 ]]; do
         type) xdotool type --delay 30 "$1"; sleep 0.5; shift ;;
         clip) printf '%b' "$1" | xclip -selection clipboard; sleep 0.2; shift ;;
         wait) sleep "$1"; shift ;;
+        size)
+            xdotool search --pid "$app_pid" | while read -r w; do
+                xdotool windowsize "$w" "$1" "$2" 2>/dev/null || true
+            done
+            sleep 1; shift 2 ;;
         cursor)
             python3 -I -c 'from Xlib import display
 d = display.Display(); d.xfixes_query_version()
