@@ -102,7 +102,8 @@ impl ImageLayer {
 
     pub fn draw_cpu(&mut self, buffer: &mut Buffer, frame: &CpuFrame) {
         let rect = self.rect(frame.content);
-        buffer.copy_from_pixmap(&self.pixmap, rect.x, rect.y);
+        // Decoded images are straight RGBA (the GPU path tells its shader so, too).
+        buffer.copy_from_straight_pixmap(&self.pixmap, rect.x, rect.y);
     }
 }
 

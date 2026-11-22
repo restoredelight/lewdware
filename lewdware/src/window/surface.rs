@@ -58,8 +58,17 @@ impl<'a> Buffer<'a> {
         }
     }
 
+    /// Copy a premultiplied pixmap (tiny-skia's own drawing, e.g. the header). Its rgb is already
+    /// the colour composited onto black, which is what the opaque software buffer wants.
     pub fn copy_from_pixmap(&mut self, source: &tiny_skia::Pixmap, x: u32, y: u32) {
-        blit_pixmap(self.pixels, self.width, source, x, y);
+        blit_pixmap(self.pixels, self.width, source, x, y, pack_rgba);
+    }
+
+    /// Copy a pixmap whose bytes are *straight* (unpremultiplied) RGBA, such as a decoded image,
+    /// compositing it onto black the way the GPU path's opaque output does, so transparent and
+    /// soft-edged pixels don't show their raw colour.
+    pub fn copy_from_straight_pixmap(&mut self, source: &tiny_skia::Pixmap, x: u32, y: u32) {
+        blit_pixmap(self.pixels, self.width, source, x, y, pack_straight_rgba);
     }
 
     pub fn copy_from_u32_buf(&mut self, src: &[u32], src_width: u32, x: u32, y: u32) {
@@ -79,28 +88,42 @@ fn pack_rgba(px: &[u8]) -> u32 {
     (px[0] as u32) << 16 | (px[1] as u32) << 8 | (px[2] as u32)
 }
 
+/// [`pack_rgba`] for straight alpha: scale rgb by alpha (onto black) before packing.
+fn pack_straight_rgba(px: &[u8]) -> u32 {
+    let a = px[3] as u32;
+    let scale = |c: u8| (c as u32 * a + 127) / 255;
+    scale(px[0]) << 16 | scale(px[1]) << 8 | scale(px[2])
+}
+
 /// Write one run of RGBA bytes starting at `pixel_offset` (in pixels, not bytes).
-fn blit_rgba_run(dst: &mut [u32], pixel_offset: usize, data: &[u8]) {
+fn blit_rgba_run(dst: &mut [u32], pixel_offset: usize, data: &[u8], pack: fn(&[u8]) -> u32) {
     for (i, px) in data.as_chunks::<4>().0.iter().enumerate() {
-        dst[pixel_offset + i] = pack_rgba(px);
+        dst[pixel_offset + i] = pack(px);
     }
 }
 
 /// Blit an RGBA pixmap into `dst` with its top-left corner at `(x, y)`.
-fn blit_pixmap(dst: &mut [u32], dst_width: u32, source: &tiny_skia::Pixmap, x: u32, y: u32) {
+fn blit_pixmap(
+    dst: &mut [u32],
+    dst_width: u32,
+    source: &tiny_skia::Pixmap,
+    x: u32,
+    y: u32,
+    pack: fn(&[u8]) -> u32,
+) {
     let offset = (y * dst_width) as usize;
     let src_data = source.data();
 
     // Contiguous when the source spans the full destination width — one run instead of per-row.
     if x == 0 && dst_width == source.width() {
-        blit_rgba_run(dst, offset, src_data);
+        blit_rgba_run(dst, offset, src_data, pack);
     } else {
         for (i, row) in src_data
             .chunks_exact(source.width() as usize * 4)
             .enumerate()
         {
             let index = offset + (dst_width * i as u32 + x) as usize;
-            blit_rgba_run(dst, index, row);
+            blit_rgba_run(dst, index, row, pack);
         }
     }
 }
@@ -186,14 +209,39 @@ mod tests {
     fn rgba_is_repacked_not_memcpied() {
         // R=0x11 G=0x22 B=0x33 must land as 0x00112233, not byte-copied as 0x44332211.
         let mut dst = vec![0u32; 1];
-        blit_rgba_run(&mut dst, 0, &[0x11, 0x22, 0x33, 0x44]);
+        blit_rgba_run(&mut dst, 0, &[0x11, 0x22, 0x33, 0x44], pack_rgba);
         assert_eq!(dst[0], 0x0011_2233);
+    }
+
+    /// Straight-alpha sources (decoded images) are composited onto black, matching the GPU path's
+    /// opaque output; transparent pixels go black rather than showing their raw colour.
+    #[test]
+    fn straight_rgba_is_composited_onto_black() {
+        let mut dst = vec![0u32; 3];
+        blit_rgba_run(
+            &mut dst,
+            0,
+            &[
+                0xFF, 0x80, 0x40, 0xFF, // opaque: unchanged
+                0xFF, 0xFF, 0xFF, 0x80, // half alpha: halved
+                0xFF, 0x00, 0xFF, 0x00, // transparent: black
+            ],
+            pack_straight_rgba,
+        );
+        assert_eq!(dst, vec![0x00FF_8040, 0x0080_8080, 0]);
     }
 
     #[test]
     fn full_width_pixmap_takes_the_contiguous_path() {
         let mut dst = vec![0u32; 3 * 2];
-        blit_pixmap(&mut dst, 3, &pixmap(3, 2, [0xAA, 0xBB, 0xCC, 0xFF]), 0, 0);
+        blit_pixmap(
+            &mut dst,
+            3,
+            &pixmap(3, 2, [0xAA, 0xBB, 0xCC, 0xFF]),
+            0,
+            0,
+            pack_rgba,
+        );
         assert_eq!(dst, vec![0x00AA_BBCC; 6]);
     }
 
@@ -201,7 +249,14 @@ mod tests {
     fn offset_pixmap_lands_at_its_origin() {
         // 4x4 destination, 2x2 source at (1, 1): only that square is touched.
         let mut dst = vec![0u32; 4 * 4];
-        blit_pixmap(&mut dst, 4, &pixmap(2, 2, [0x10, 0x20, 0x30, 0xFF]), 1, 1);
+        blit_pixmap(
+            &mut dst,
+            4,
+            &pixmap(2, 2, [0x10, 0x20, 0x30, 0xFF]),
+            1,
+            1,
+            pack_rgba,
+        );
 
         let v = 0x0010_2030;
         #[rustfmt::skip]
@@ -219,7 +274,14 @@ mod tests {
     #[test]
     fn narrow_pixmap_at_x_zero_does_not_bleed_across_rows() {
         let mut dst = vec![0u32; 4 * 2];
-        blit_pixmap(&mut dst, 4, &pixmap(2, 2, [0xFF, 0xFF, 0xFF, 0xFF]), 0, 0);
+        blit_pixmap(
+            &mut dst,
+            4,
+            &pixmap(2, 2, [0xFF, 0xFF, 0xFF, 0xFF]),
+            0,
+            0,
+            pack_rgba,
+        );
 
         let v = 0x00FF_FFFF;
         assert_eq!(dst, vec![v, v, 0, 0, v, v, 0, 0]);
