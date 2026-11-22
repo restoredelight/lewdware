@@ -212,11 +212,10 @@ impl Env<'_> {
 pub fn handle_pack_command(command: PackCommand) -> Result<()> {
     // Encodes run in a child copy of `lw` (`lw --encode-worker`, served in `crate::run`), so a
     // file that crashes a decoder fails its encode rather than the command. Images go through the
-    // avifenc sidecar.
+    // avifenc sidecar, which `crate::run` has already found (for the workers too).
     if let Ok(exe) = std::env::current_exe() {
         shared::encode::use_encode_worker(exe);
     }
-    shared::binaries::use_bundled_avifenc();
     let data_dir = dirs::data_dir().ok_or_else(|| anyhow!("couldn't find the data directory"))?;
     let (mut out, mut err) = (io::stdout().lock(), io::stderr());
     let progress = err.is_terminal();

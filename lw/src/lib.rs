@@ -47,8 +47,13 @@ enum Commands {
 pub fn run() -> Result<()> {
     // As the pack editor: `lw pack add` encodes in a child copy of this process, which does one
     // encode and exits here.
+    // The bundled avifenc first, because the worker needs it too: an image's encode runs avifenc,
+    // and an installed `lw` has it only beside the core, not on `PATH` (as the pack editor does).
     #[cfg(feature = "pack")]
-    shared::encode::serve_encode_worker_if_requested();
+    {
+        shared::binaries::use_bundled_avifenc();
+        shared::encode::serve_encode_worker_if_requested();
+    }
     let cli = Cli::parse();
 
     match cli.command {
