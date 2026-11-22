@@ -25,7 +25,9 @@ use shared::user_config::Mode;
 use crate::backend::pack::PackProblem;
 use crate::store::{Store, Tab};
 use crate::theme::{self, c};
-use crate::ui::{self, Button, DialogAction, SelectOption, Size, Toggle, Variant};
+use crate::ui::{
+    self, Button, DialogAction, KeyboardFocus as _, SelectOption, Size, Toggle, Variant,
+};
 
 enum Removal {
     Pack,
@@ -491,6 +493,7 @@ impl PackModePage {
             .child(
                 div()
                     .id(SharedString::from(format!("to-safety-{}", cx.entity_id())))
+                    .focus_ring_flat()
                     .underline()
                     .cursor_pointer()
                     .hover(|style| style.text_color(c(theme::TEXT)))
@@ -703,6 +706,7 @@ impl PackModePage {
             .child(
                 div()
                     .id(SharedString::from(format!("group-{key}")))
+                    .focus_ring_flat()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -878,9 +882,8 @@ impl PackModePage {
                             .variant(Variant::Destructive)
                             .size(Size::Compact)
                             .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            .on_click(cx.listener(|this, _, _window, cx| {
                                 this.pending_removal = Some(Removal::Pack);
-                                window.focus(&this.dialog_focus, cx);
                                 cx.notify();
                             })),
                     )
@@ -979,9 +982,8 @@ impl PackModePage {
                                     .variant(Variant::Destructive)
                                     .size(Size::Compact)
                                     .disabled(busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                    .on_click(cx.listener(|this, _, _window, cx| {
                                         this.pending_removal = Some(Removal::Pack);
-                                        window.focus(&this.dialog_focus, cx);
                                         cx.notify();
                                     })),
                             )
@@ -1088,6 +1090,8 @@ impl PackModePage {
             rows.push(
                 div()
                     .id(("mode", index))
+                    .focus_ring_flat()
+                    .arrows_move_focus()
                     .group(group_name.clone())
                     .min_h(px(40.))
                     .flex()
@@ -1126,6 +1130,22 @@ impl PackModePage {
                             }),
                     )
                     .when_some(removable, |this, (path, name)| {
+                        // Delete on the row does what the button does, which is out of the tab
+                        // order so the arrow keys walk the rows.
+                        let key_path = path.clone();
+                        let key_name = name.clone();
+                        let this = this.on_key_down(cx.listener(
+                            move |this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "delete" | "backspace") {
+                                    cx.stop_propagation();
+                                    this.pending_removal = Some(Removal::Mode {
+                                        path: key_path.clone(),
+                                        name: key_name.clone(),
+                                    });
+                                    cx.notify();
+                                }
+                            },
+                        ));
                         // Out of the way until the row is hovered; coral, as every destructive
                         // action is.
                         this.child(
@@ -1144,13 +1164,12 @@ impl PackModePage {
                                 .cursor_pointer()
                                 .hover(|style| style.text_color(c(theme::DANGER)))
                                 .child("Remove")
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                                .on_click(cx.listener(move |this, _, _window, cx| {
                                     cx.stop_propagation();
                                     this.pending_removal = Some(Removal::Mode {
                                         path: path.clone(),
                                         name: name.clone(),
                                     });
-                                    window.focus(&this.dialog_focus, cx);
                                     cx.notify();
                                 })),
                         )

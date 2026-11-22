@@ -18,7 +18,7 @@ use shared::monitor::{MonitorInfo, MonitorRegion, MIN_REGION_SIZE};
 
 use crate::store::Store;
 use crate::theme::{self, c};
-use crate::ui::{self, Button, Size, Variant};
+use crate::ui::{self, Button, KeyboardFocus as _, Size, Variant};
 
 /// Which edges a drag moves. `Move` slides the whole rectangle; `New` draws a fresh one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -447,7 +447,10 @@ impl MonitorsPage {
             cx.stop_propagation();
             return;
         }
-        if self.focused_input.is_some()
+        // Only while the editor itself has focus: with focus on one of its controls the arrows
+        // belong to that.
+        if !self.focus.is_focused(window)
+            || self.focused_input.is_some()
             || keystroke.modifiers.control
             || keystroke.modifiers.platform
         {
@@ -581,10 +584,21 @@ impl MonitorsPage {
             .border_1()
             .map(|this| {
                 if enabled {
+                    let by_key = id.clone();
                     this.border_color(c(theme::BORDER))
                         .bg(c(theme::SURFACE))
                         .cursor_pointer()
                         .hover(|style| style.border_color(c(theme::BORDER_STRONG)))
+                        // Reachable by Tab; Space or Enter zooms in. A mouse press already did
+                        // on press (below).
+                        .focus_ring()
+                        .on_click(cx.listener(
+                            move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                                if matches!(event, gpui_kit::ClickEvent::Keyboard(_)) {
+                                    this.select(Some(by_key.clone()), window, cx);
+                                }
+                            },
+                        ))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
@@ -925,6 +939,7 @@ impl MonitorsPage {
             list = list.child(
                 div()
                     .id(("monitor-row", index))
+                    .focus_ring_flat()
                     .flex()
                     .items_center()
                     .gap_3()

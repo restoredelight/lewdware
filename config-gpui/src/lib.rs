@@ -40,6 +40,7 @@ pub fn run() {
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             theme::install(cx);
+            ui::init(cx);
 
             let bounds = Bounds::centered(None, size(px(1000.), px(720.)), cx);
             let options = WindowOptions {

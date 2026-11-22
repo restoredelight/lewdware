@@ -8,7 +8,7 @@ use shared::theme::{Appearance, AppearanceChoice, APPEARANCES};
 use crate::pages::theme_preview::ThemePreview;
 use crate::store::Store;
 use crate::theme::{self, c};
-use crate::ui::{self, SelectOption};
+use crate::ui::{self, KeyboardFocus as _, SelectOption};
 
 pub struct WindowStylePage {
     store: Entity<Store>,
@@ -107,6 +107,8 @@ impl Render for WindowStylePage {
                 .child(
                     div()
                         .id(("theme-pick", index))
+                        .focus_ring_flat()
+                        .arrows_move_focus()
                         .flex()
                         .items_center()
                         .justify_between()

@@ -143,6 +143,23 @@ impl SafetyPage {
         cx.notify();
     }
 
+    /// Tab (or Shift+Tab) while recording a shortcut is the key being recorded, not a request to
+    /// move focus; otherwise it is left to do that.
+    fn record_tab(&mut self, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.recording {
+            cx.propagate();
+            return;
+        }
+        let keystroke = gpui_kit::Keystroke::parse(if shift { "shift-tab" } else { "tab" })
+            .expect("a valid keystroke");
+        let event = KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        };
+        self.on_key_down(&event, window, cx);
+    }
+
     /// Choosing the image option must never leave the choice empty, so it adopts the bundled
     /// near-black placeholder at once -- obviously a placeholder, which nudges towards replacing it.
     fn choose_image_option(&mut self, cx: &mut Context<Self>) {
@@ -440,6 +457,14 @@ impl SafetyPage {
                                 .id("stop-recorder")
                                 .track_focus(&self.recorder)
                                 .on_key_down(cx.listener(Self::on_key_down))
+                                // Tab is a focus key everywhere else; while recording it is the
+                                // key being recorded.
+                                .on_action(cx.listener(|this, _: &ui::FocusNext, window, cx| {
+                                    this.record_tab(false, window, cx)
+                                }))
+                                .on_action(cx.listener(|this, _: &ui::FocusPrev, window, cx| {
+                                    this.record_tab(true, window, cx)
+                                }))
                                 .flex()
                                 .items_center()
                                 .gap_3()

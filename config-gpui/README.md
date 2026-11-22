@@ -142,8 +142,13 @@ Things that are knowingly wrong or missing, to fix before this replaces `config/
 - **Only Inter's Latin subset is loaded.** The latin-ext subset shares the family name, and
   loading both risks picking the subset with no basic Latin. Accented characters fall back to
   a system font.
-- **No focus rings or keyboard navigation** for the custom controls (nav, toggles, radios,
-  select, segmented controls). Mouse only, except text fields and the dialog's Escape.
+- **Keyboard navigation is there but partly bare.** Tab/Shift+Tab walk every control with a
+  hot-pink focus ring (keyboard focus only), dialogs trap Tab, and radios, selects and the days
+  strip take arrow keys (`shared-gpui/src/ui.rs`). Not yet scrolled into view when focused: the
+  ad-hoc clickable rows built with `KeyboardFocus` (mode rows, group headers, monitor rows, help
+  and overrides links); the shared controls and text fields do scroll the page. The mode list
+  walks its rows with arrows (focus only, Space/Enter chooses, Delete removes an uploaded mode).
+  The sliders keep gpui-component's own focus look.
 - **Theme previews: text selection uses the app's colours**, not each theme's own `selection`
   colours. gpui-component's input takes its selection colour from the global theme.
 - **Theme previews: a held bevelled button doesn't sink.** The webview shifted the label 1px to

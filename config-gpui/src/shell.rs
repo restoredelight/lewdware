@@ -13,7 +13,7 @@ use crate::pages::{
 };
 use crate::store::{EngineAction, Feedback, FeedbackKind, Store, Tab};
 use crate::theme::{self, c};
-use crate::ui::{self, Button, NavItem, Size, Variant};
+use crate::ui::{self, Button, KeyboardFocus as _, NavItem, Size, Variant};
 
 pub struct Shell {
     store: Entity<Store>,
@@ -153,6 +153,7 @@ impl Shell {
                 .px_1()
                 .py(px(2.))
                 .rounded(theme::RADIUS_SM)
+                .focus_ring_flat()
                 .cursor_pointer()
                 .hover(|style| style.bg(c(theme::SURFACE_HIGHLIGHT)))
                 .on_click(move |_, _, cx| entity.update(cx, |store, cx| store.set_tab(tab, cx)))
@@ -354,6 +355,7 @@ impl Shell {
                 .child(
                     div()
                         .id("download-update")
+                        .focus_ring_flat()
                         .font_weight(FontWeight::MEDIUM)
                         .underline()
                         .cursor_pointer()
@@ -364,6 +366,7 @@ impl Shell {
                 .child(
                     div()
                         .id("dismiss-update")
+                        .focus_ring_flat()
                         .size(px(24.))
                         .flex()
                         .items_center()
@@ -431,6 +434,7 @@ impl Shell {
                         this.child(
                             div()
                                 .id("dismiss-status")
+                                .focus_ring_flat()
                                 .px_1()
                                 .text_color(c(theme::MUTED))
                                 .cursor_pointer()

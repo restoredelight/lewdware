@@ -22,7 +22,9 @@ use crate::backend::modes::Source;
 use crate::runtime;
 use crate::store::Store;
 use crate::theme::{self, c};
-use crate::ui::{self, Button, DialogAction, SelectOption, Size, Toggle, Variant};
+use crate::ui::{
+    self, Button, DialogAction, KeyboardFocus as _, SelectOption, Size, Toggle, Variant,
+};
 use shared_gpui::time_field::{TimeChanged, TimeField};
 
 const DAY_LABELS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -689,6 +691,7 @@ impl SchedulingPage {
                     .child(
                         div()
                             .id(SharedString::from(format!("help-{id}")))
+                            .focus_ring()
                             .size(px(20.))
                             .flex()
                             .items_center()
@@ -819,9 +822,8 @@ impl SchedulingPage {
                         Button::new(SharedString::from(format!("remove-rule-{id}")), "Remove")
                             .variant(Variant::Destructive)
                             .size(Size::Compact)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.pending_removal = Some(Removal::Rule(id));
-                                window.focus(&this.dialog_focus, cx);
                                 cx.notify();
                             })),
                     ),
@@ -932,6 +934,7 @@ impl SchedulingPage {
             .child(
                 div()
                     .id(SharedString::from(format!("overrides-{id}")))
+                    .focus_ring_flat()
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -1155,9 +1158,8 @@ impl SchedulingPage {
                         Button::new(("remove-quiet", index), "Remove")
                             .variant(Variant::Destructive)
                             .size(Size::Compact)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.pending_removal = Some(Removal::Quiet(index));
-                                window.focus(&this.dialog_focus, cx);
                                 cx.notify();
                             })),
                     ),
