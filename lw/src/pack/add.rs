@@ -64,6 +64,9 @@ pub(super) enum Clash {
 #[derive(Debug, Clone)]
 pub(super) struct Input {
     pub path: PathBuf,
+    /// Its path relative to the folder argument it was found in, `/`-separated (`media.origin`),
+    /// or `None` for a file given itself.
+    pub origin: Option<String>,
     /// The name it goes into the pack under, unless that clashes.
     pub name: String,
     pub hash: blake3::Hash,
@@ -134,7 +137,12 @@ pub(super) fn add(env: &mut Env<'_>, args: AddArgs) -> Result<()> {
             Action::Skip { .. } => {}
             Action::Add { name } => {
                 let file = encoded.next().expect("one encode per input to add");
-                touched.push(edit.add_encoded(&file, name, &input.hash)?);
+                touched.push(edit.add_encoded(
+                    &file,
+                    name,
+                    &input.hash,
+                    input.origin.as_deref(),
+                )?);
             }
             Action::Replace { id, .. } => {
                 let file = encoded.next().expect("one encode per input to add");
@@ -152,24 +160,27 @@ pub(super) fn add(env: &mut Env<'_>, args: AddArgs) -> Result<()> {
 }
 
 /// Where `pack`'s encodes are staged: beside it, since a video's encode can be big.
-fn scratch(pack: &Path) -> &Path {
+pub(super) fn scratch(pack: &Path) -> &Path {
     pack.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
 }
 
 /// The files the command line names: each file as given, and each folder's media, walked (its
-/// junk, like `.DS_Store`, skipped). A path that doesn't exist is an error.
-pub(super) fn expand(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+/// junk, like `.DS_Store`, skipped), with its path in that folder. A path that doesn't exist is
+/// an error.
+pub(super) fn expand(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, Option<String>)>> {
     let mut paths = Vec::new();
     for input in inputs {
         if input.is_dir() {
-            let mut found = explore_folder(input);
-            found.sort();
-            paths.extend(found);
+            paths.extend(
+                walk(input)
+                    .into_iter()
+                    .map(|(path, origin)| (path, Some(origin))),
+            );
         } else if input.is_file() {
             if !is_junk_path(input) {
-                paths.push(input.clone());
+                paths.push((input.clone(), None));
             }
         } else {
             bail!("{} doesn't exist", input.display());
@@ -178,16 +189,35 @@ pub(super) fn expand(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+/// The media in `folder`, all the way down, each with its path relative to `folder`,
+/// `/`-separated (`media.origin`), in that path's order.
+pub(super) fn walk(folder: &Path) -> Vec<(PathBuf, String)> {
+    let mut found: Vec<(PathBuf, String)> = explore_folder(folder)
+        .into_iter()
+        .filter_map(|path| {
+            let relative = path.strip_prefix(folder).ok()?;
+            let origin = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            Some((path, origin))
+        })
+        .collect();
+    found.sort_by(|a, b| a.1.cmp(&b.1));
+    found
+}
+
 /// Hashes every file (the source's hash, which the pack keeps to know it has a file already),
 /// on as many threads as there are cores.
-fn hash_all(paths: Vec<PathBuf>) -> Result<Vec<Input>> {
-    let hashes = parallel(&paths, threads(), |path| {
+pub(super) fn hash_all(paths: Vec<(PathBuf, Option<String>)>) -> Result<Vec<Input>> {
+    let hashes = parallel(&paths, threads(), |(path, _)| {
         hash_file(path).map_err(|error| anyhow!("couldn't read {}: {error}", path.display()))
     });
     paths
         .into_iter()
         .zip(hashes)
-        .map(|(path, hash)| {
+        .map(|((path, origin), hash)| {
             let name = path
                 .file_name()
                 .unwrap_or(path.as_os_str())
@@ -196,6 +226,7 @@ fn hash_all(paths: Vec<PathBuf>) -> Result<Vec<Input>> {
             Ok(Input {
                 hash: hash?,
                 path,
+                origin,
                 name,
             })
         })
@@ -294,7 +325,11 @@ pub(super) fn plan(inputs: &[Input], existing: &[MediaFile], clash: Clash) -> Re
 
 /// Encodes `paths` into `staging`, a few at a time (each encode is multi-threaded itself), and
 /// fails listing every file that couldn't be, if any couldn't.
-fn encode_all(env: &mut Env<'_>, paths: &[&Path], staging: &Path) -> Result<Vec<EncodedFile>> {
+pub(super) fn encode_all(
+    env: &mut Env<'_>,
+    paths: &[&Path],
+    staging: &Path,
+) -> Result<Vec<EncodedFile>> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
@@ -334,7 +369,7 @@ fn encode_all(env: &mut Env<'_>, paths: &[&Path], staging: &Path) -> Result<Vec<
         }
     }
     if !failed.is_empty() {
-        bail!("{}\nnothing was added", failed.join("\n"));
+        bail!("{}\nnothing was changed", failed.join("\n"));
     }
     Ok(encoded)
 }

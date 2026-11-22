@@ -74,12 +74,13 @@ fn migrate_inner(db: &mut rusqlite::Connection) -> Result<()> {
     Ok(())
 }
 
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     concat!(
         include_str!("migrations/0001_init_schema.sql"),
         include_str!("migrations/behaviour_schema.sql"),
     ),
     include_str!("migrations/0002_pack_name.sql"),
+    include_str!("migrations/0003_media_origin.sql"),
 ];
 
 #[cfg(test)]

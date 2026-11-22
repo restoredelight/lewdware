@@ -428,21 +428,24 @@ impl PackEdit {
     }
 
     /// Adds an encoded file to the pack as `file_name`, with the artists and source the encode
-    /// found in it. `hash` is the source file's. Fails if the pack has a file with that hash or
-    /// that name: the caller decides what a clash means. Returns its id. Blocking.
+    /// found in it. `hash` is the source file's, and `origin` its path in the folder it came from
+    /// (`ops::library::set_origin`). Fails if the pack has a file with that hash or that name:
+    /// the caller decides what a clash means. Returns its id. Blocking.
     pub fn add_encoded(
         &mut self,
         encoded: &EncodedFile,
         file_name: &str,
         hash: &blake3::Hash,
+        origin: Option<&str>,
     ) -> Result<u64> {
         let (offset, length, thumbnail_length) = self.append_encoded(encoded)?;
         let parts = encoded.info.to_parts();
         let id = self.store().write("Add media item", 0, &[], |tx| {
             Ok(tx.query_row(
                 "INSERT INTO media (file_name, file_type, width, height, transparent, duration,
-                                    audio, hash, source_url, \"offset\", length, thumbnail_length)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                                    audio, hash, source_url, origin, \"offset\", length,
+                                    thumbnail_length)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                 params![
                     file_name,
                     parts.file_type.as_str(),
@@ -453,6 +456,7 @@ impl PackEdit {
                     parts.audio,
                     hash.as_bytes(),
                     encoded.source_url,
+                    origin,
                     offset,
                     length,
                     thumbnail_length,

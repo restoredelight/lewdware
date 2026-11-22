@@ -601,7 +601,7 @@ fn a_file_that_isnt_media_fails_the_whole_add() {
     let before = fs::read(&pack).unwrap();
     let error = dir.fails(&["add", "{}/pack.lwpack", "{}/good.wav", "{}/bad.wav"]);
     assert!(error.contains("bad.wav"), "{error}");
-    assert!(error.contains("nothing was added"), "{error}");
+    assert!(error.contains("nothing was changed"), "{error}");
     assert_eq!(fs::read(&pack).unwrap(), before);
 
     let error = dir.fails(&["add", "{}/pack.lwpack", "{}/missing.wav"]);
@@ -615,22 +615,23 @@ fn a_file_that_isnt_media_fails_the_whole_add() {
     assert!(left.is_empty(), "{left:?}");
 }
 
-mod planning {
-    use super::super::add::{Action, Clash, Input, plan};
+mod planning_support {
+    use super::super::add::Input;
     use pack_editor_core::pack::MediaFile;
     use shared::encode::FileInfo;
     use std::path::PathBuf;
 
-    fn input(path: &str, content: &str) -> Input {
+    pub fn input(path: &str, content: &str) -> Input {
         let path = PathBuf::from(path);
         Input {
             name: path.file_name().unwrap().to_string_lossy().into_owned(),
             hash: blake3::hash(content.as_bytes()),
+            origin: None,
             path,
         }
     }
 
-    fn existing(id: u64, name: &str, content: &str) -> MediaFile {
+    pub fn existing(id: u64, name: &str, content: &str) -> MediaFile {
         MediaFile {
             id,
             file_info: FileInfo::Audio { duration: 1.0 },
@@ -645,6 +646,11 @@ mod planning {
             audio_role: None,
         }
     }
+}
+
+mod planning {
+    use super::super::add::{Action, Clash, plan};
+    use super::planning_support::{existing, input};
 
     fn add(name: &str) -> Action {
         Action::Add {
@@ -691,6 +697,270 @@ mod planning {
                 id: 7,
                 name: "x.ogg".into()
             }]
+        );
+    }
+}
+
+fn origin_of(dir: &Dir, pack: &str, name: &str) -> Option<String> {
+    let json: Value = serde_json::from_str(&dir.ok(&["ls", pack, name, "--json"]).out).unwrap();
+    json[0]["origin"].as_str().map(str::to_string)
+}
+
+fn id_of(path: &std::path::Path, name: &str) -> u64 {
+    ids(path)
+        .into_iter()
+        .find(|(file, _, _)| file == name)
+        .unwrap_or_else(|| panic!("no {name}"))
+        .1
+}
+
+#[test]
+fn add_records_where_a_folders_files_came_from() {
+    let dir = Dir::new();
+    empty_pack(&dir);
+    wav(&dir.path("loose.wav"), 220);
+    wav(&dir.path("folder/sub/inner.wav"), 330);
+    dir.ok(&["add", "{}/pack.lwpack", "{}/loose.wav", "{}/folder"]);
+    assert_eq!(
+        origin_of(&dir, "{}/pack.lwpack", "inner.wav").as_deref(),
+        Some("sub/inner.wav")
+    );
+    assert_eq!(origin_of(&dir, "{}/pack.lwpack", "loose.wav"), None);
+}
+
+#[test]
+fn sync_adds_replaces_and_removes_in_one_commit() {
+    let dir = Dir::new();
+    let pack = empty_pack(&dir);
+    wav(&dir.path("media/a.wav"), 220);
+    wav(&dir.path("media/b.wav"), 330);
+    wav(&dir.path("media/sub/c.wav"), 440);
+    let output = dir.ok(&["sync", "{}/pack.lwpack", "{}/media"]);
+    assert_eq!(output.out, "added a.wav\nadded b.wav\nadded c.wav\n");
+    assert_eq!(
+        origin_of(&dir, "{}/pack.lwpack", "c.wav").as_deref(),
+        Some("sub/c.wav")
+    );
+
+    // Nothing changed: nothing is committed.
+    let seq = inspect(&pack).unwrap().header.seq;
+    assert_eq!(
+        dir.ok(&["sync", "{}/pack.lwpack", "{}/media"]).out,
+        "already in sync\n"
+    );
+    assert_eq!(inspect(&pack).unwrap().header.seq, seq);
+
+    dir.ok(&["tag", "add", "{}/pack.lwpack", "feet", "a.wav"]);
+    let a = id_of(&pack, "a.wav");
+    wav(&dir.path("media/a.wav"), 550);
+    fs::remove_file(dir.path("media/b.wav")).unwrap();
+    wav(&dir.path("media/d.wav"), 660);
+    let seq = inspect(&pack).unwrap().header.seq;
+    let output = dir.ok(&["sync", "{}/pack.lwpack", "{}/media"]);
+    assert_eq!(output.out, "removed b.wav\nreplaced a.wav\nadded d.wav\n");
+    assert_eq!(inspect(&pack).unwrap().header.seq, seq + 1);
+    assert_eq!(
+        names(&dir, &["ls", "{}/pack.lwpack"]),
+        ["a.wav", "c.wav", "d.wav"]
+    );
+    // The replaced file is the same file, with its tag, and the new content.
+    assert_eq!(id_of(&pack, "a.wav"), a);
+    assert_eq!(tags(&pack, "a.wav"), ["feet"]);
+    let hash = shared::encode::hash_file(&dir.path("media/a.wav")).unwrap();
+    assert!(ids(&pack).iter().any(|(_, _, h)| *h == hash.to_string()));
+}
+
+#[test]
+fn a_moved_file_keeps_its_tags() {
+    let dir = Dir::new();
+    let pack = empty_pack(&dir);
+    wav(&dir.path("media/a.wav"), 220);
+    dir.ok(&["sync", "{}/pack.lwpack", "{}/media"]);
+    dir.ok(&["tag", "add", "{}/pack.lwpack", "feet", "a.wav"]);
+    let a = id_of(&pack, "a.wav");
+    fs::create_dir_all(dir.path("media/moved")).unwrap();
+    fs::rename(dir.path("media/a.wav"), dir.path("media/moved/renamed.wav")).unwrap();
+
+    let output = dir.ok(&["sync", "{}/pack.lwpack", "{}/media"]);
+    assert_eq!(output.out, "a.wav is now from moved/renamed.wav\n");
+    assert_eq!(id_of(&pack, "a.wav"), a);
+    assert_eq!(tags(&pack, "a.wav"), ["feet"]);
+    assert_eq!(
+        origin_of(&dir, "{}/pack.lwpack", "a.wav").as_deref(),
+        Some("moved/renamed.wav")
+    );
+}
+
+#[test]
+fn media_from_elsewhere_is_adopted_kept_removed_or_refused() {
+    let dir = Dir::new();
+    let pack = empty_pack(&dir);
+    wav(&dir.path("media/in.wav"), 220);
+    wav(&dir.path("loose/in-folder.wav"), 220);
+    fs::copy(dir.path("media/in.wav"), dir.path("loose/in-folder.wav")).unwrap();
+    wav(&dir.path("loose/elsewhere.wav"), 330);
+    // Added by name, so from no folder.
+    dir.ok(&[
+        "add",
+        "{}/pack.lwpack",
+        "{}/loose/in-folder.wav",
+        "{}/loose/elsewhere.wav",
+    ]);
+    let before = fs::read(&pack).unwrap();
+
+    let error = dir.fails(&["sync", "{}/pack.lwpack", "{}/media"]);
+    assert!(error.contains("\n  elsewhere.wav\n"), "{error}");
+    assert!(!error.contains("in-folder.wav"), "{error}");
+    assert_eq!(fs::read(&pack).unwrap(), before);
+
+    let output = dir.ok(&["sync", "{}/pack.lwpack", "{}/media", "--keep-others"]);
+    assert_eq!(output.out, "in-folder.wav is now from in.wav\n");
+    assert_eq!(
+        names(&dir, &["ls", "{}/pack.lwpack"]),
+        ["elsewhere.wav", "in-folder.wav"]
+    );
+
+    let output = dir.ok(&["sync", "{}/pack.lwpack", "{}/media", "--exact"]);
+    assert_eq!(output.out, "removed elsewhere.wav\n");
+    assert_eq!(names(&dir, &["ls", "{}/pack.lwpack"]), ["in-folder.wav"]);
+}
+
+#[test]
+fn a_new_files_name_clash_is_refused_unless_renamed() {
+    let dir = Dir::new();
+    let pack = empty_pack(&dir);
+    wav(&dir.path("loose/x.wav"), 220);
+    dir.ok(&["add", "{}/pack.lwpack", "{}/loose/x.wav"]);
+    wav(&dir.path("media/x.wav"), 330);
+    let before = fs::read(&pack).unwrap();
+
+    let error = dir.fails(&["sync", "{}/pack.lwpack", "{}/media", "--keep-others"]);
+    assert!(
+        error.contains("the pack has a different file named x.wav"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&pack).unwrap(), before);
+
+    let output = dir.ok(&[
+        "sync",
+        "{}/pack.lwpack",
+        "{}/media",
+        "--keep-others",
+        "--rename",
+    ]);
+    assert_eq!(output.out, "added x (1).wav (from x.wav)\n");
+
+    let json: Value = serde_json::from_str(
+        &dir.ok(&[
+            "sync",
+            "{}/pack.lwpack",
+            "{}/media",
+            "--keep-others",
+            "--json",
+        ])
+        .out,
+    )
+    .unwrap();
+    assert_eq!(json[0]["result"], "unchanged");
+    assert_eq!(json[0]["name"], "x (1).wav");
+}
+
+mod sync_planning {
+    use std::collections::HashMap;
+
+    use super::super::{
+        add::Input,
+        sync::{Others, Plan, Step, plan},
+    };
+    use super::planning_support::{existing, input};
+
+    fn origins(pairs: &[(u64, &str)]) -> HashMap<u64, String> {
+        pairs.iter().map(|(id, o)| (*id, o.to_string())).collect()
+    }
+
+    fn with_origin(path: &str, content: &str) -> Input {
+        Input {
+            origin: Some(path.to_string()),
+            ..input(path, content)
+        }
+    }
+
+    /// Two files that swapped content: each follows its content (and so its tags).
+    #[test]
+    fn swapped_files_follow_their_content() {
+        let plan = plan(
+            &[with_origin("a.ogg", "2"), with_origin("b.ogg", "1")],
+            &[existing(1, "a.ogg", "1"), existing(2, "b.ogg", "2")],
+            &origins(&[(1, "a.ogg"), (2, "b.ogg")]),
+            Others::Refuse,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            plan,
+            Plan {
+                steps: vec![
+                    Step::Adopt {
+                        id: 2,
+                        name: "b.ogg".into()
+                    },
+                    Step::Adopt {
+                        id: 1,
+                        name: "a.ogg".into()
+                    },
+                ],
+                removed: vec![],
+            }
+        );
+    }
+
+    /// A file got the content another one had, and that one got new content: the first is
+    /// added afresh once the second has been replaced.
+    #[test]
+    fn content_a_replacement_frees_can_be_added() {
+        let plan = plan(
+            &[with_origin("a.ogg", "new"), with_origin("b.ogg", "a-old")],
+            &[existing(1, "a.ogg", "a-old"), existing(2, "b.ogg", "b-old")],
+            &origins(&[(1, "a.ogg"), (2, "b.ogg")]),
+            Others::Refuse,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            plan.steps,
+            [
+                Step::Replace {
+                    id: 1,
+                    name: "a.ogg".into()
+                },
+                Step::Add {
+                    name: "b.ogg".into()
+                },
+            ]
+        );
+        assert_eq!(plan.removed, [(2, "b.ogg".to_string())]);
+    }
+
+    #[test]
+    fn the_same_content_twice_in_the_folder_is_added_once() {
+        let plan = plan(
+            &[with_origin("a.ogg", "1"), with_origin("copy/a.ogg", "1")],
+            &[],
+            &HashMap::new(),
+            Others::Refuse,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            plan.steps,
+            [
+                Step::Add {
+                    name: "a.ogg".into()
+                },
+                Step::Skip {
+                    existing: "a.ogg".into()
+                },
+            ]
         );
     }
 }

@@ -26,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_1,
     include_str!("migrations/0002_pack_name.sql"),
     include_str!("migrations/0003_live_media.sql"),
+    include_str!("migrations/0004_media_origin.sql"),
 ];
 
 /// `pack_metadata`'s columns, named rather than `*`: a column added by a migration goes at the
@@ -256,9 +257,9 @@ pub fn import_runtime(pooled: &mut Connection, runtime_path: &Path) -> Result<()
         tx.execute(
             "INSERT INTO media
              (id, file_name, file_type, width, height, transparent, duration, audio,
-              hash, source_url, deleted, \"offset\", length, thumbnail_length)
+              hash, source_url, origin, deleted, \"offset\", length, thumbnail_length)
              SELECT id, file_name, file_type, width, height, transparent, duration, audio,
-                    hash, source_url, FALSE, \"offset\", length, thumbnail_length
+                    hash, source_url, origin, FALSE, \"offset\", length, thumbnail_length
              FROM runtime.media",
             [],
         )?;
@@ -326,9 +327,9 @@ pub fn copy_to_runtime(
         &format!(
             "INSERT INTO {dst}.media
              (id, file_name, file_type, \"offset\", length, width, height,
-              transparent, duration, audio, hash, thumbnail_length, source_url)
+              transparent, duration, audio, hash, thumbnail_length, source_url, origin)
              SELECT id, file_name, file_type, \"offset\", length, width, height,
-                    transparent, duration, audio, hash, thumbnail_length, source_url
+                    transparent, duration, audio, hash, thumbnail_length, source_url, origin
              FROM {src}.media
              WHERE deleted = FALSE"
         ),

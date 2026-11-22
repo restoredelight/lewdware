@@ -10,6 +10,7 @@ lw pack new     <pack> [--title …] [--author …] [--name …]
 lw pack info    <pack>
 lw pack ls      <pack> [names…] [--tagged t] [--json]
 lw pack add     <pack> <files|folders…> [--tag t…] [--rename | --replace] [--json]
+lw pack sync    <pack> <folder> [--keep-others | --exact] [--rename] [--json]
 lw pack rm      <pack> <names…>
 lw pack tag     add|remove <pack> <tag> <names…>
 lw pack tag     rename|merge <pack> <from> <to>
@@ -31,6 +32,12 @@ FFmpeg; build it with `--no-default-features` for `lw mode` alone. Content the p
 is skipped. A file named like a different one in the pack (or like another input) is refused
 unless `--rename` (`x (1).webp`) or `--replace` (new content for the existing file, keeping its
 tags and everything that refers to it) says what to do. Nothing is added unless everything is.
+
+`sync` makes a pack's media match a folder: it adds what's new, gives changed files their new
+content (they keep their tags), follows files that moved, and removes what's gone. It goes by
+where each file came from (recorded by `sync` and by `add` from a folder) and by content, so
+media the editor added that's in the folder is taken over. Media from elsewhere that isn't in the
+folder stops it, unless `--keep-others` or `--exact` says to keep or remove it.
 
 ## Mode file structure
 

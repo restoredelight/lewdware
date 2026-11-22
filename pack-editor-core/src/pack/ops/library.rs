@@ -94,6 +94,32 @@ pub fn replace_media(
     })
 }
 
+/// Records where files came from (`media.origin`): each one's path relative to the folder it was
+/// added from, `/`-separated, or `None`. `lw pack sync` goes by it; the editor doesn't show it.
+pub fn set_origins(store: &impl Store, origins: &[(u64, Option<&str>)]) -> Result<()> {
+    if origins.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<u64> = origins.iter().map(|(id, _)| *id).collect();
+    store.write("Set media origin", 0, &ids, |tx| {
+        let mut statement = tx.prepare("UPDATE media SET origin = ? WHERE id = ?")?;
+        for (id, origin) in origins {
+            statement.execute(params![origin, id])?;
+        }
+        Ok(())
+    })
+}
+
+/// Every file's origin (see [`set_origins`]), by id. Files without one are left out.
+pub fn origins(connection: &Connection) -> Result<std::collections::HashMap<u64, String>> {
+    let mut statement =
+        connection.prepare("SELECT id, origin FROM live_media WHERE origin IS NOT NULL")?;
+    let origins = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(origins)
+}
+
 /// `name` with its extension (what follows the last `.`, if anything precedes it) replaced by
 /// `extension`, or `extension` added.
 fn with_extension(name: &str, extension: &str) -> String {

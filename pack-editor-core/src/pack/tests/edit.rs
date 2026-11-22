@@ -535,18 +535,24 @@ fn an_encoded_file_is_added_with_its_artists() {
         let mut edit = saved.open();
         let hash = blake3::hash(b"source of d");
         let id = edit
-            .add_encoded(&encoded(saved._tmp.path(), D, &["someone"]), "d.ogg", &hash)
+            .add_encoded(
+                &encoded(saved._tmp.path(), D, &["someone"]),
+                "d.ogg",
+                &hash,
+                Some("sub/d.wav"),
+            )
             .unwrap();
         // The pack's names and hashes are unique.
         assert!(edit
             .add_encoded(
                 &encoded(saved._tmp.path(), D, &[]),
                 "d.ogg",
-                &blake3::hash(b"x")
+                &blake3::hash(b"x"),
+                None,
             )
             .is_err());
         assert!(edit
-            .add_encoded(&encoded(saved._tmp.path(), D, &[]), "e.ogg", &hash)
+            .add_encoded(&encoded(saved._tmp.path(), D, &[]), "e.ogg", &hash, None)
             .is_err());
         edit.commit().await.unwrap();
 
@@ -558,6 +564,13 @@ fn an_encoded_file_is_added_with_its_artists() {
         assert_eq!(file.artists, ["someone"]);
         assert_eq!(file.hash, hash.to_string());
         assert_eq!(file.source_url.as_deref(), Some("https://example.com"));
+        assert_eq!(
+            ops::library::origins(&index)
+                .unwrap()
+                .get(&id)
+                .map(String::as_str),
+            Some("sub/d.wav")
+        );
     })
 }
 
@@ -598,5 +611,38 @@ fn replacing_a_file_keeps_everything_that_refers_to_it() {
             })
             .unwrap();
         assert_eq!(wallpaper, Some(saved.b));
+    })
+}
+
+/// `media.origin` survives the editor: opening, editing and saving a pack keeps it, and so does a
+/// copy.
+#[test]
+fn the_editor_keeps_origins() {
+    smol::block_on(async {
+        let saved = Saved::new().await;
+        let edit = saved.open();
+        ops::library::set_origins(
+            &edit.store(),
+            &[(saved.a, Some("x/a.ogg")), (saved.c, Some("c.ogg"))],
+        )
+        .unwrap();
+        edit.commit().await.unwrap();
+
+        let pack = Arc::new(
+            MediaPack::open(saved.path.clone(), saved.data.path())
+                .await
+                .unwrap(),
+        );
+        pack.session()
+            .write_for_tests(|store| ops::add_tag_to_files(store, &[saved.a], "feet"))
+            .unwrap();
+        pack.save().await.unwrap();
+        pack.close().await;
+        drop(pack);
+
+        let origins = ops::library::origins(&inspect(&saved.path).unwrap().index).unwrap();
+        assert_eq!(origins.get(&saved.a).map(String::as_str), Some("x/a.ogg"));
+        assert_eq!(origins.get(&saved.c).map(String::as_str), Some("c.ogg"));
+        assert!(!origins.contains_key(&saved.b));
     })
 }

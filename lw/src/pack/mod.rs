@@ -3,11 +3,13 @@
 //! look read the committed pack, whatever has it open.
 
 mod add;
+mod sync;
 mod targets;
 #[cfg(test)]
 mod tests;
 
 use std::{
+    collections::HashMap,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
 };
@@ -58,6 +60,9 @@ pub enum PackCommand {
     },
     /// Add files, and folders' media, to a pack. Content the pack has already is skipped.
     Add(add::AddArgs),
+    /// Make a pack's media match a folder's: add what's new, update what changed, and remove
+    /// what's gone. Tags stay where they're set.
+    Sync(sync::SyncArgs),
     /// Remove media from a pack
     Rm {
         /// The pack (.lwpack file)
@@ -238,6 +243,7 @@ pub(crate) fn run(command: PackCommand, env: &mut Env<'_>) -> Result<()> {
         PackCommand::Info { pack } => info(env, &pack),
         PackCommand::Ls { pack, select, json } => ls(env, &pack, &select, json),
         PackCommand::Add(args) => add::add(env, args),
+        PackCommand::Sync(args) => sync::sync(env, args),
         PackCommand::Rm { pack, select, edit } => edit_pack(env, &pack, edit, |edit, env| {
             let files = read_files(edit.connection(), None)?;
             let selected = select.select(&files, false)?;
@@ -430,10 +436,13 @@ struct Listed<'a> {
     artists: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     source_url: Option<&'a str>,
+    /// Where it came from, for `sync`: its path in the folder it was added from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<&'a str>,
 }
 
-impl<'a> From<&'a MediaFile> for Listed<'a> {
-    fn from(file: &'a MediaFile) -> Self {
+impl<'a> Listed<'a> {
+    fn new(file: &'a MediaFile, origins: &'a HashMap<u64, String>) -> Self {
         Self {
             name: &file.file_name,
             info: &file.file_info,
@@ -448,6 +457,7 @@ impl<'a> From<&'a MediaFile> for Listed<'a> {
                 .collect(),
             artists: &file.artists,
             source_url: file.source_url.as_deref(),
+            origin: origins.get(&file.id).map(String::as_str),
         }
     }
 }
@@ -458,7 +468,11 @@ fn ls(env: &mut Env<'_>, pack: &Path, select: &Selectors, json: bool) -> Result<
     files.sort_by(|a, b| a.file_name.cmp(&b.file_name));
     let selected = select.select(&files, true)?;
     if json {
-        let listed: Vec<Listed> = selected.into_iter().map(Listed::from).collect();
+        let origins = ops::library::origins(&inspected.index)?;
+        let listed: Vec<Listed> = selected
+            .into_iter()
+            .map(|file| Listed::new(file, &origins))
+            .collect();
         serde_json::to_writer_pretty(&mut env.out, &listed)?;
         writeln!(env.out)?;
     } else {
