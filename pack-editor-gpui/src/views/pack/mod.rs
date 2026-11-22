@@ -1,6 +1,7 @@
 //! Pack-level settings: the modes a pack bundles and its metadata. Ported from
 //! `pack-editor/src/lib/Modes.svelte` and `Options.svelte`.
 
+mod icon;
 mod metadata;
 mod modes;
 

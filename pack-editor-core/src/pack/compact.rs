@@ -26,7 +26,7 @@ use shared::pack::{check_index, HEADER_SIZE, TRAILER_SIZE};
 use super::failpoints::{self, Step};
 use super::file::{PackFile, Writer};
 use super::garbage::{index_media_ranges, RangeSet};
-use super::save::{commit_index, committed_end};
+use super::save::{commit_index, committed_end, index_icon};
 use super::*;
 
 /// What a compaction is for, which decides how much garbage it takes to be worth one.
@@ -218,7 +218,7 @@ impl PackFile {
                 .iter()
                 .map(|&(offset, length)| (offset + length).min(end).saturating_sub(offset))
                 .sum(),
-            index: header.index_length,
+            index: header.index_length + header.icon_length,
             punched: self.punched_before(end),
         };
         let wanted = should_compact(&footprint, when);
@@ -280,8 +280,17 @@ impl PackFile {
         })
         .await?;
         let mut out = File::from(fs::OpenOptions::new().write(true).open(file.path())?);
-        let new_header =
-            commit_index(&mut out, &header, index_offset, &index_bytes, &pack, true).await?;
+        let icon = index_icon(&index_bytes)?;
+        let new_header = commit_index(
+            &mut out,
+            &header,
+            index_offset,
+            &icon,
+            &index_bytes,
+            &pack,
+            true,
+        )
+        .await?;
         drop(out);
         if cancelled() {
             return Ok(Compacted::Cancelled);

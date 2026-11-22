@@ -239,6 +239,8 @@ type Commit =
 
 pub struct SchedulingPage {
     store: Entity<Store>,
+    pack_previews: HashMap<PathBuf, (u64, String, Option<crate::backend::pack::PackPicture>)>,
+    preview_checks: HashMap<PathBuf, std::time::Instant>,
     /// Text fields by key (`<rule id>:<field>`, `quiet<i>:<field>`, `cooldown`). Each commits on
     /// Enter or leaving the field.
     fields: HashMap<String, (Entity<InputState>, [Subscription; 3])>,
@@ -259,6 +261,8 @@ impl SchedulingPage {
         let subscriptions = vec![cx.observe(&store, |_, _, cx| cx.notify())];
         Self {
             store,
+            pack_previews: HashMap::new(),
+            preview_checks: HashMap::new(),
             fields: HashMap::new(),
             time_fields: HashMap::new(),
             focused_input: None,
@@ -878,10 +882,13 @@ impl SchedulingPage {
             .into_any_element()
     }
 
-    fn overrides(&self, rule: &Rule, cx: &mut Context<Self>) -> AnyElement {
+    fn overrides(&mut self, rule: &Rule, cx: &mut Context<Self>) -> AnyElement {
         let id = rule.id;
         let expanded = self.expanded_overrides.contains(&id);
         let overrides = rule.overrides.clone().unwrap_or_default();
+        if let Some(path) = overrides.pack_path.as_ref() {
+            self.request_pack_preview(path.clone(), cx);
+        }
         let store = self.store.read(cx);
         // Pack-embedded modes are left out: their id is a row in that pack, so pairing one with
         // a different pack is meaningless. Built-in and uploaded modes work with any pack.
@@ -910,6 +917,28 @@ impl SchedulingPage {
                     .unwrap_or_else(|| p.display().to_string())
             })
             .unwrap_or_else(|| "Default pack".into());
+        let preview = overrides
+            .pack_path
+            .as_ref()
+            .and_then(|path| self.pack_previews.get(path));
+        let pack_label = preview
+            .map(|(_, title, _)| title.clone())
+            .unwrap_or(pack_label);
+        let picture = if overrides.pack_path.is_some() {
+            preview.and_then(|(_, _, picture)| picture.as_ref())
+        } else {
+            store.pack.as_ref().and_then(|pack| pack.picture.as_ref())
+        };
+        let picture_title = if overrides.pack_path.is_none() {
+            store
+                .pack
+                .as_ref()
+                .map(|pack| pack.metadata.title.as_str())
+                .unwrap_or(&pack_label)
+        } else {
+            &pack_label
+        };
+        let pack_icon = crate::pages::pack_mode::pack_picture(picture, picture_title, 28.);
         let summary = if overrides.mode.is_none() && overrides.pack_path.is_none() {
             "Uses the default pack and mode".to_string()
         } else {
@@ -942,6 +971,7 @@ impl SchedulingPage {
                     .cursor_pointer()
                     .text_color(c(theme::MUTED))
                     .hover(|style| style.text_color(c(theme::TEXT)))
+                    .child(pack_icon)
                     .child(ui::readout(summary))
                     .child(div().text_size(px(12.)).child(if expanded {
                         IconName::ChevronUp
@@ -1047,6 +1077,48 @@ impl SchedulingPage {
             rule.overrides =
                 (overrides.mode.is_some() || overrides.pack_path.is_some()).then_some(overrides);
         });
+    }
+
+    fn request_pack_preview(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self
+            .preview_checks
+            .get(&path)
+            .is_some_and(|checked| checked.elapsed().as_secs() < 2)
+        {
+            return;
+        }
+        self.preview_checks
+            .insert(path.clone(), std::time::Instant::now());
+        let previous = self.pack_previews.get(&path).map(|(seq, _, _)| *seq);
+        cx.spawn(async move |this, cx| {
+            let source = path.clone();
+            let result = runtime::blocking(move || -> anyhow::Result<_> {
+                use std::io::Read;
+                let mut bytes = [0; shared::pack::HEADER_SIZE];
+                std::fs::File::open(&source)?.read_exact(&mut bytes)?;
+                let header = shared::pack::Header::from_buf(bytes)?;
+                if previous == Some(header.seq) {
+                    return Ok(None);
+                }
+                let pack = crate::backend::pack::load_pack(source)?;
+                Ok(Some((header.seq, pack.metadata.title, pack.picture)))
+            })
+            .await
+            .and_then(|result| result);
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Some(preview)) => {
+                    this.pack_previews.insert(path, preview);
+                    cx.notify();
+                }
+                Err(_) => {
+                    if this.pack_previews.remove(&path).is_some() {
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            });
+        })
+        .detach();
     }
 
     /// Only a path: an override names a pack for the supervisor to hand the engine later. This

@@ -152,11 +152,7 @@ pub fn write_pack(
 
     let index_offset = out.stream_position()?;
     let db_bytes = fs::read(&db_path).with_context(|| format!("reading {}", db_path.display()))?;
-    let header = Header {
-        seq: 1,
-        index_offset,
-        index_length: db_bytes.len() as u64,
-    };
+    let header = Header::new().next(index_offset, db_bytes.len() as u64);
     write_index(&mut out, &header, &db_bytes)?;
     out.sync_data()?;
     write_header(&mut out, &header)?;

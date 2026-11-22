@@ -199,6 +199,7 @@ pub struct Store {
     pub mode_opening: bool,
     /// The window looks on offer. Static for the life of the app.
     pub themes: Vec<crate::backend::themes::ThemeEntry>,
+    pending_files: std::collections::VecDeque<PathBuf>,
     _status_task: Task<()>,
 }
 
@@ -233,6 +234,7 @@ impl Store {
             mode_busy: false,
             mode_opening: false,
             themes: crate::backend::themes::catalogue(),
+            pending_files: Default::default(),
             _status_task: status_task,
         };
         store.load(cx);
@@ -258,6 +260,7 @@ impl Store {
                         this.pack_problem = loaded.pack_problem;
                         this.uploaded = loaded.uploaded;
                         this.refresh_schema();
+                        this.open_next_file(cx);
                     }
                     Err(error) => this.load_error = Some(error.to_string()),
                 }
@@ -526,15 +529,47 @@ impl Store {
             let Some(path) = picked else {
                 let _ = this.update(cx, |this, cx| {
                     this.pack_busy = false;
+                    this.open_next_file(cx);
                     cx.notify();
                 });
                 return;
             };
-            let _ = this.update(cx, |this, cx| {
-                this.pack_opening = true;
-                this.set_feedback("pack", FeedbackKind::Progress, "Opening pack...".into());
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.open_pack_path(path, cx));
+        })
+        .detach();
+    }
+
+    /// File-manager requests wait for initial load and earlier opens. The engine owns its
+    /// running configuration; these edits apply to the next launch only.
+    pub fn open_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.pending_files.extend(paths);
+        self.open_next_file(cx);
+    }
+
+    fn open_next_file(&mut self, cx: &mut Context<Self>) {
+        if !self.ready() || self.pack_busy || self.mode_busy {
+            return;
+        }
+        let Some(path) = self.pending_files.pop_front() else {
+            return;
+        };
+        self.active_tab = Tab::PackMode;
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lwpack"))
+        {
+            self.open_pack_path(path, cx);
+        } else {
+            self.open_mode_path(path, true, cx);
+        }
+    }
+
+    fn open_pack_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.pack_busy = true;
+        self.pack_opening = true;
+        self.set_feedback("pack", FeedbackKind::Progress, "Opening pack...".into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
             let loaded = runtime::blocking({
                 let path = path.clone();
                 move || load_pack(path)
@@ -548,7 +583,6 @@ impl Store {
                     Ok(pack) => {
                         this.clear_feedback("pack");
                         this.pack_problem = None;
-                        // A new pack resets the mode to what it suggests.
                         let mode = modes::initial_mode(&pack);
                         this.pack = Some(pack);
                         this.edit_config(cx, |config| {
@@ -563,6 +597,7 @@ impl Store {
                         PackProblem::classify(&error).summary(),
                     ),
                 }
+                this.open_next_file(cx);
                 cx.notify();
             });
         })
@@ -599,43 +634,62 @@ impl Store {
             .await
             .ok()
             .flatten();
-            let already = picked.as_ref().is_some_and(|path| {
-                this.update(cx, |this, _| this.uploaded.iter().any(|u| &u.path == path))
-                    .unwrap_or(true)
-            });
-            if picked.is_some() && !already {
-                let _ = this.update(cx, |this, cx| {
-                    this.mode_opening = true;
+            let _ = this.update(cx, |this, cx| match picked {
+                Some(path) => this.open_mode_path(path, false, cx),
+                None => {
+                    this.mode_busy = false;
+                    this.open_next_file(cx);
                     cx.notify();
-                });
-            }
-            let loaded = match picked {
-                Some(path) if !already => Some(
-                    runtime::blocking(move || load_mode_file(path))
-                        .await
-                        .and_then(|r| r),
-                ),
-                _ => None,
-            };
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_mode_path(&mut self, path: PathBuf, select: bool, cx: &mut Context<Self>) {
+        self.mode_busy = true;
+        self.mode_opening = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let loaded = runtime::blocking(move || load_mode_file(path)).await.and_then(|r| r);
+            let replace = loaded.as_ref().ok().is_some_and(|entry| {
+                this.update(cx, |this, _| this.uploaded.iter().any(|old| old.metadata.id == entry.metadata.id && old.path != entry.path)).unwrap_or(false)
+            });
+            let accepted = !replace || runtime::run(async {
+                rfd::AsyncMessageDialog::new()
+                    .set_title("Replace mode?")
+                    .set_description("An uploaded mode has the same ID. Replace it with this file?")
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show().await == rfd::MessageDialogResult::Ok
+            }).await.unwrap_or(false);
             let _ = this.update(cx, |this, cx| {
                 this.mode_busy = false;
                 this.mode_opening = false;
                 match loaded {
-                    Some(Ok(entry)) => {
+                    Ok(entry) if accepted => {
+                        let path = entry.path.clone();
+                        let replaced_paths: Vec<_> = this.uploaded.iter().filter(|old| old.metadata.id == entry.metadata.id).map(|old| old.path.clone()).collect();
+                        this.uploaded.retain(|old| old.metadata.id != entry.metadata.id && old.path != path);
                         this.uploaded.push(entry);
-                        this.save(cx);
+                        this.edit_config(cx, |config| {
+                            if select || matches!(&config.mode, Mode::File { path } if replaced_paths.contains(path)) {
+                                config.mode = Mode::File { path: path.clone() };
+                            }
+                            for rule in &mut config.schedule.rules {
+                                if let Some(Mode::File { path: old }) = rule.overrides.as_mut().and_then(|overrides| overrides.mode.as_mut()) {
+                                    if replaced_paths.contains(old) { *old = path.clone(); }
+                                }
+                            }
+                        });
+                        this.refresh_schema();
                     }
-                    Some(Err(error)) => this.set_feedback(
-                        "mode",
-                        FeedbackKind::Error,
-                        format!("Couldn't upload mode: {error}"),
-                    ),
-                    None => {}
+                    Err(error) => this.set_feedback("mode", FeedbackKind::Error, format!("Couldn't upload mode: {error}")),
+                    _ => {}
                 }
+                this.open_next_file(cx);
                 cx.notify();
             });
-        })
-        .detach();
+        }).detach();
     }
 
     /// If the removed mode was selected, falls back to Sandbox.

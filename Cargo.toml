@@ -12,7 +12,8 @@ members = [
     "shared-gpui",
     "media-gpui",
     "spikes/video-gpui",
-    "supervisor"
+    "supervisor",
+    "thumbnailer"
 ]
 resolver = "3"
 

@@ -3,6 +3,7 @@ mod cleanup;
 mod content;
 mod edit;
 mod format;
+mod icon;
 mod labels;
 mod library;
 mod lifecycle;

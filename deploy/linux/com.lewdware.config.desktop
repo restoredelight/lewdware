@@ -2,9 +2,10 @@
 Type=Application
 Name=Lewdware
 Comment=Configure and launch Lewdware
-Exec=lewdware
+Exec=lewdware %f
 Icon=lewdware
 Terminal=false
 Categories=Utility;
+MimeType=application/x-lewdware-pack;application/x-lewdware-mode;
 StartupNotify=true
 StartupWMClass=com.lewdware.config

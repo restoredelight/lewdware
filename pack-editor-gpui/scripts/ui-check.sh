@@ -55,8 +55,10 @@
 set -euo pipefail
 
 build=1 settle=4 keep=0 seed='' fixtures='' saved=0 gpu=0 stale=0 recents=''
+open_args=()
 while [[ $# -gt 0 && $1 == --* ]]; do
     case $1 in
+        --open) open_args=("$(realpath "$2")"); shift ;;
         --seed) seed=$2; shift ;;
         --fixtures) fixtures=$(realpath "$2"); shift ;;
         --saved-fixtures) fixtures=$(realpath "$2"); saved=1; shift ;;
@@ -180,7 +182,7 @@ export DISPLAY=:$display
 fi
 
 env -u WAYLAND_DISPLAY "${xdg[@]}" "${renderer[@]}" \
-    "$tmp/bin/lewdware-pack-editor" >"$out/app.log" 2>&1 &
+    "$tmp/bin/lewdware-pack-editor" "${open_args[@]}" >"$out/app.log" 2>&1 &
 app_pid=$!
 sleep "$settle"
 kill -0 "$app_pid" 2>/dev/null || { echo "the pack editor exited early; see $out/app.log" >&2; exit 1; }

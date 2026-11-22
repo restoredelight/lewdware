@@ -146,6 +146,7 @@ impl Default for SpawnSpec {
 }
 
 struct Episode {
+    pack_path: Option<PathBuf>,
     seq: u64,
     kind: SessionKind,
     /// Which schedule rule opened this session, for a `Scheduled` episode. Kept so accounting and
@@ -192,6 +193,7 @@ impl Episode {
 }
 
 pub struct Control {
+    default_pack: Option<PathBuf>,
     episode: Option<Episode>,
     next_seq: u64,
     control_tx: async_channel::Sender<ControlMessage>,
@@ -233,6 +235,9 @@ impl Control {
         stop_shortcut: crate::stop_key::StopShortcut,
     ) -> Self {
         Self {
+            default_pack: shared::user_config::load_config()
+                .ok()
+                .and_then(|config| config.pack_path),
             episode: None,
             next_seq: 1,
             control_tx,
@@ -514,6 +519,7 @@ impl Control {
             Request::ReloadConfig => match shared::user_config::load_config() {
                 Ok(cfg) => {
                     self.stop_shortcut.reload(cfg.stop_button);
+                    self.default_pack = cfg.pack_path;
                     self.schedule.set_config(cfg.schedule);
                     self.tick_schedule().await;
                     Response::Ok
@@ -617,6 +623,7 @@ impl Control {
         match session::spawn(seq, cmd, self.control_tx.clone()) {
             Ok((pid, to_session)) => {
                 self.episode = Some(Episode {
+                    pack_path: session_pack(overrides.as_ref()),
                     seq,
                     kind,
                     rule_id,
@@ -764,7 +771,7 @@ impl Control {
                 }
                 let message = error_from(&last_exit)
                     .unwrap_or_else(|| "crashed repeatedly and was not restarted".to_string());
-                notify_gave_up(&message);
+                notify_gave_up(&message, episode.pack_path.clone());
                 self.episode = Some(Episode {
                     phase: Phase::GaveUp,
                     pid: None,
@@ -793,6 +800,7 @@ impl Control {
         let dev_stream_id = episode.dev_stream_id;
         let rule_id = episode.rule_id;
         let overrides = episode.overrides.clone();
+        let pack = session_pack(overrides.as_ref());
 
         let response = self
             .spawn_episode(SpawnSpec {
@@ -813,7 +821,7 @@ impl Control {
                 if kind == SessionKind::Scheduled {
                     self.schedule.note_session_ended(Local::now());
                 }
-                notify_gave_up(&message);
+                notify_gave_up(&message, pack);
                 if let Some(episode) = self.episode.as_mut().filter(|episode| episode.seq == seq) {
                     episode.phase = Phase::GaveUp;
                     episode.attempts += 1;
@@ -935,11 +943,13 @@ impl Control {
 
         if let Some(start) = eval.start {
             if self.schedule.config().grace_notification {
+                let pack = session_pack(start.overrides.as_ref());
                 self.pending_start = Some(start);
                 smol::spawn(run_grace_flow(
                     self.control_tx.clone(),
                     generation,
                     GRACE_LEAD,
+                    pack,
                 ))
                 .detach();
             } else {
@@ -1050,7 +1060,17 @@ impl Control {
             "Scheduling on".to_string()
         };
 
-        let mut items = vec![TrayItem::Status(tooltip.clone()), TrayItem::Separator];
+        let mut items = vec![TrayItem::Status(tooltip.clone())];
+        let pack_path = self
+            .episode
+            .as_ref()
+            .filter(|episode| episode.is_active())
+            .and_then(|episode| episode.pack_path.clone())
+            .or_else(|| self.default_pack.clone());
+        if let Some(path) = pack_path {
+            items.push(TrayItem::Pack(path));
+        }
+        items.push(TrayItem::Separator);
         if running {
             items.push(TrayItem::Action {
                 label: "Stop session".into(),
@@ -1247,12 +1267,13 @@ async fn run_grace_flow(
     control_tx: async_channel::Sender<ControlMessage>,
     generation: u64,
     lead: Duration,
+    pack: Option<PathBuf>,
 ) {
     let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
     let (shown_tx, shown_rx) = oneshot::channel::<u32>();
     // The blocking task is left to finish on its own; its result is not awaited. It ends when the
     // notification resolves, which `close_grace_notification` forces once the lead is up.
-    blocking::unblock(move || show_grace_notification(cancel_tx, shown_tx, lead)).detach();
+    blocking::unblock(move || show_grace_notification(cancel_tx, shown_tx, lead, pack)).detach();
 
     enum Wake {
         Elapsed,
@@ -1312,10 +1333,22 @@ fn show_grace_notification(
     cancel_tx: oneshot::Sender<()>,
     shown_tx: oneshot::Sender<u32>,
     lead: Duration,
+    pack: Option<PathBuf>,
 ) {
+    // Named after the pack it's about to run, with its icon (`design/pack-icons.md`).
+    let title = pack
+        .as_deref()
+        .and_then(|pack| shared::pack::read_metadata_at(pack).ok())
+        .map(|metadata| metadata.title)
+        .filter(|title| !title.trim().is_empty());
+    let summary = match &title {
+        Some(title) => format!("Starting {title} soon"),
+        None => "Lewdware starting soon".to_string(),
+    };
     let mut notification = notify_rust::Notification::new();
+    with_pack_icon(&mut notification, pack.as_deref());
     notification
-        .summary("Lewdware starting soon")
+        .summary(&summary)
         .body("A scheduled session is about to start.")
         .action("cancel", "Cancel")
         .timeout(notify_rust::Timeout::from(lead));
@@ -1377,12 +1410,29 @@ fn error_from(exit: &Option<ExitInfo>) -> Option<String> {
     exit.as_ref().and_then(|e| e.error.clone())
 }
 
-fn notify_gave_up(message: &str) {
-    if let Err(err) = notify_rust::Notification::new()
-        .summary("Lewdware stopped restarting")
-        .body(message)
-        .show()
+/// The pack a session runs: its rule's, else the one `config.json` names.
+fn session_pack(overrides: Option<&SessionOverrides>) -> Option<PathBuf> {
+    overrides
+        .and_then(|overrides| overrides.pack_path.clone())
+        .or_else(|| shared::user_config::load_config().ok()?.pack_path)
+}
+
+/// Shows `pack`'s icon on `notification`, if it has one (`design/pack-icons.md`).
+fn with_pack_icon(notification: &mut notify_rust::Notification, pack: Option<&std::path::Path>) {
+    if let Some(icon) = pack.and_then(shared::pack::notification_icon)
+        && let Some(icon) = icon.to_str()
     {
+        notification.image_path(icon);
+    }
+}
+
+fn notify_gave_up(message: &str, pack: Option<PathBuf>) {
+    let mut notification = notify_rust::Notification::new();
+    notification
+        .summary("Lewdware stopped restarting")
+        .body(message);
+    with_pack_icon(&mut notification, pack.as_deref());
+    if let Err(err) = notification.show() {
         tracing::warn!("failed to show give-up notification: {err}");
     }
 }
@@ -1421,7 +1471,9 @@ mod tests {
                 .note_session_started(shared::schedule::SessionLength::UntilStopped, Local::now());
         }
         Control {
+            default_pack: None,
             episode: Some(Episode {
+                pack_path: None,
                 seq: 1,
                 kind,
                 rule_id: None,

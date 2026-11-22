@@ -5427,6 +5427,7 @@ version = "0.0.2"
 dependencies = [
  "anyhow",
  "ashpd 0.14.0",
+ "async-channel",
  "dirs 7.0.0",
  "futures",
  "gpui-kit",
@@ -5480,6 +5481,14 @@ dependencies = [
  "uuid",
  "windows 0.62.2",
  "zbus 6.3.0",
+]
+
+[[package]]
+name = "lewdware-thumbnailer"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "shared",
 ]
 
 [[package]]
@@ -9114,6 +9123,7 @@ dependencies = [
  "serde_json",
  "smol",
  "tracing",
+ "url",
 ]
 
 [[package]]

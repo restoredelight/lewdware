@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-lewdware-pack">
+    <comment>Lewdware pack</comment>
+    <glob pattern="*.lwpack"/>
+    <magic priority="50"><match type="string" value="LWPACK" offset="0"/></magic>
+    <icon name="application-x-lewdware-pack"/>
+    <generic-icon name="application-x-lewdware-pack"/>
+  </mime-type>
+  <mime-type type="application/x-lewdware-mode">
+    <comment>Lewdware mode</comment>
+    <glob pattern="*.lwmode"/>
+    <magic priority="50"><match type="string" value="LWMODE" offset="0"/></magic>
+    <icon name="application-x-lewdware-mode"/>
+    <generic-icon name="application-x-lewdware-mode"/>
+  </mime-type>
+</mime-info>

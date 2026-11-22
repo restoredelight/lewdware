@@ -25,7 +25,8 @@ pub fn run() {
     }
     let _log_guard = shared::logging::init("config").expect("Couldn't start logs");
 
-    let mut show_requests = match runtime::block_on(single_instance::claim()) {
+    let paths = shared_gpui::documents::arguments();
+    let mut show_requests = match runtime::block_on(single_instance::claim(&paths)) {
         Ok(single_instance::Claim::Secondary) => return,
         Ok(single_instance::Claim::Primary(requests)) => Some(requests),
         // Not being able to coordinate is no reason not to open.
@@ -35,7 +36,12 @@ pub fn run() {
         }
     };
 
-    gpui_kit::application()
+    let (document_tx, document_rx) = async_channel::unbounded();
+    let application = gpui_kit::application();
+    application.on_open_urls(move |urls| {
+        let _ = document_tx.try_send(shared_gpui::documents::urls(urls));
+    });
+    application
         .with_assets(shared_gpui::icons::AppAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
@@ -55,12 +61,24 @@ pub fn run() {
                 app_id: Some(APP_ID.into()),
                 ..Default::default()
             };
-            let (window, _) = gpui_kit::open_window(options, cx, |_, cx| cx.new(shell::Shell::new))
-                .expect("failed to open the window");
+            let (window, shell) =
+                gpui_kit::open_window(options, cx, |_, cx| cx.new(shell::Shell::new))
+                    .expect("failed to open the window");
+
+            shell.update(cx, |shell, cx| shell.open_files(paths, cx));
+            let documents_shell = shell.clone();
+            cx.spawn(async move |cx| {
+                while let Ok(paths) = document_rx.recv().await {
+                    let _ = documents_shell.update(cx, |shell, cx| shell.open_files(paths, cx));
+                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                }
+            })
+            .detach();
 
             if let Some(requests) = show_requests.take() {
                 cx.spawn(async move |cx| {
-                    while requests.recv().await.is_ok() {
+                    while let Ok(paths) = requests.recv().await {
+                        let _ = shell.update(cx, |shell, cx| shell.open_files(paths, cx));
                         let _ = window.update(cx, |_, window, _| window.activate_window());
                     }
                 })

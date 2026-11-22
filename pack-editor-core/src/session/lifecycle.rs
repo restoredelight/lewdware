@@ -38,6 +38,11 @@ impl Session {
         self.write_metadata(|c| ops::set_metadata(c, field))
     }
 
+    /// The pack's icon, a square WebP (`design/pack-icons.md`), if it has one.
+    pub fn icon(&self) -> Result<Option<Vec<u8>>> {
+        self.read(ops::icon)
+    }
+
     /// The modes bundled with the pack. Reads every mode file, so views keep the result until
     /// the `Modes` scope changes.
     pub fn modes(&self) -> Result<Vec<EmbeddedMode>> {
@@ -348,11 +353,53 @@ impl EdgewareMedia {
     }
 }
 
+/// The smallest Edgeware icon worth keeping as the pack's: below this, the first image's
+/// thumbnail (what config falls back to) looks better than the icon scaled up.
+const MIN_EDGEWARE_ICON: u32 = 48;
+
+/// An Edgeware pack's `icon.ico` (at `path` in `zip`) as a pack icon (`design/pack-icons.md`),
+/// from its largest picture. `None`, with a warning, if it can't be read; `None` alone if it's
+/// too small to be worth it. Blocking.
+fn edgeware_icon(
+    zip: &ZipSource,
+    path: &str,
+    warnings: &mut Vec<converter::Warning>,
+) -> Option<Vec<u8>> {
+    let render = || -> Result<Option<Vec<u8>>> {
+        let file = tempfile::Builder::new().suffix(".ico").tempfile()?;
+        zip.extract_file(path, file.path())?;
+        let (width, height) = shared::encode::picture_size(file.path())?;
+        if width.min(height) < MIN_EDGEWARE_ICON {
+            return Ok(None);
+        }
+        Ok(Some(shared::encode::icon_webp(file.path(), None)?))
+    };
+    match render() {
+        Ok(icon) => icon,
+        Err(error) => {
+            tracing::warn!("couldn't convert {path}: {error:#}");
+            warnings.push(converter::Warning::new(
+                converter::WarningKind::MalformedSource,
+                format!("{path} couldn't be read, so the pack has no icon."),
+            ));
+            None
+        }
+    }
+}
+
 /// Converts the Edgeware `.zip` at `source` into a new draft pack. Reading and converting happen
 /// before the draft exists, so an unreadable zip leaves nothing behind.
 pub async fn create_from_edgeware(source: &Path, data_dir: &Path) -> Result<EdgewareDraft> {
     let source = source.to_path_buf();
-    let (zip, output) = blocking::unblock(move || import::load(&source)).await?;
+    let (zip, output, icon) = blocking::unblock(move || -> Result<_> {
+        let (zip, mut output) = import::load(&source)?;
+        let icon = output
+            .icon
+            .as_deref()
+            .and_then(|path| edgeware_icon(&zip, path, &mut output.warnings));
+        Ok((zip, output, icon))
+    })
+    .await?;
     let converter::ConversionOutput {
         metadata,
         behaviour,
@@ -363,7 +410,8 @@ pub async fn create_from_edgeware(source: &Path, data_dir: &Path) -> Result<Edge
     } = output;
     let pack = MediaPack::new_unsaved(data_dir, &metadata.title, metadata.creator.clone()).await?;
     // Not an undo entry: this is where the draft starts.
-    pack.initialize_from_conversion(behaviour, metadata).await?;
+    pack.initialize_from_conversion(behaviour, metadata, icon)
+        .await?;
     Ok(EdgewareDraft {
         pack,
         warnings,

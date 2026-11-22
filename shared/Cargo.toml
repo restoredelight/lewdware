@@ -9,6 +9,10 @@ ipc = ["dep:interprocess", "dep:blocking", "dep:async-channel", "dep:async-io"]
 # Media probing and encoding (`encode::file_info`, `encode_file`, ...) on the linked ffmpeg
 # libraries. Only the pack editor, `lw` and the converter need it.
 encode = ["dep:ffmpeg-next", "dep:image"]
+# A pack's icon as PNG (`pack::icon_png`, `pack::notification_icon`): for notifications and the
+# thumbnailer, which can't show WebP. Pure Rust, no ffmpeg.
+icon-png = ["dep:image", "image/png", "rusqlite/serialize"]
+thumbnailer = ["icon-png"]
 # Asking lewdware.net whether a newer release is out (`updates`). The apps that show it.
 updates = ["dep:ureq"]
 

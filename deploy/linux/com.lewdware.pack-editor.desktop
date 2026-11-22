@@ -2,9 +2,10 @@
 Type=Application
 Name=Lewdware Pack Editor
 Comment=Create and edit Lewdware packs
-Exec=lewdware-pack-editor
+Exec=lewdware-pack-editor %f
 Icon=com.lewdware.pack-editor
 Terminal=false
 Categories=Utility;
+MimeType=application/x-lewdware-pack;
 StartupNotify=true
 StartupWMClass=com.lewdware.pack-editor

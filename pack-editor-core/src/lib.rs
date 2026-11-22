@@ -13,6 +13,7 @@ pub mod editor_db;
 pub mod encode;
 pub mod events;
 pub mod history;
+pub mod icon;
 pub mod import;
 pub mod pack;
 pub mod recents;

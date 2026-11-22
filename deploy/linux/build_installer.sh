@@ -80,11 +80,15 @@ done
 echo "🔨 Building the shared core and the launchers..."
 cargo build -p lewdware-core -p lewdware-launcher --release --features lewdware-core/static-ffmpeg
 
+# Separate build: the thumbnailer must not inherit the core's encode/static-ffmpeg features.
+cargo build -p lewdware-thumbnailer --release
+
 # 2. Stage binaries. The launchers are built as launcher-<app> (launcher/Cargo.toml).
 echo "Staging binaries..."
 cp "target/release/launcher-config" "$STAGE_DIR/usr/bin/lewdware"
 cp "target/release/launcher-pack-editor" "$STAGE_DIR/usr/bin/lewdware-pack-editor"
 cp "target/release/launcher-lw" "$STAGE_DIR/usr/bin/lw"
+cp "target/release/lewdware-thumbnailer" "$STAGE_DIR/usr/bin/lewdware-thumbnailer"
 cp "target/release/liblewdware_core.so" "$LIB_DIR/liblewdware_core.so"
 cp "target/release/launcher-engine" "$LIB_DIR/lewdware-engine"
 cp "target/release/launcher-supervisor" "$LIB_DIR/lewdware-supervisor"
@@ -172,6 +176,21 @@ echo "Installing desktop entries and icons..."
 for app in config pack-editor supervisor; do
   cp "deploy/linux/com.lewdware.$app.desktop" "$STAGE_DIR/usr/share/applications/"
 done
+mkdir -p "$STAGE_DIR/usr/share/thumbnailers"
+cp "deploy/linux/lewdware.thumbnailer" "$STAGE_DIR/usr/share/thumbnailers/"
+mkdir -p "$STAGE_DIR/usr/share/mime/packages"
+cp "deploy/linux/lewdware.xml" "$STAGE_DIR/usr/share/mime/packages/"
+for size in 16 24 32 48 64 128 256 512; do
+  mimetypes="$STAGE_DIR/usr/share/icons/hicolor/${size}x${size}/mimetypes"
+  mkdir -p "$mimetypes"
+  for kind in pack mode; do
+    cp "assets/icons/documents/$kind-$size.png" "$mimetypes/application-x-lewdware-$kind.png"
+  done
+done
+mkdir -p "$STAGE_DIR/usr/share/icons/hicolor/scalable/mimetypes"
+for kind in pack mode; do
+  cp "assets/icons/documents/$kind.svg" "$STAGE_DIR/usr/share/icons/hicolor/scalable/mimetypes/application-x-lewdware-$kind.svg"
+done
 for size in 32 64 128 256 512; do
   icons="$STAGE_DIR/usr/share/icons/hicolor/${size}x${size}/apps"
   cp "assets/icons/${size}x${size}.png" "$icons/lewdware.png"
@@ -232,6 +251,25 @@ EOF
 cp "$STAGE_DIR/DEBIAN/preinst" "$STAGE_DIR/DEBIAN/prerm"
 chmod 755 "$STAGE_DIR/DEBIAN/preinst" "$STAGE_DIR/DEBIAN/prerm"
 
+# Refresh MIME, application and icon caches on install, upgrade and removal. These tools are
+# optional on headless systems; desktop environments normally supply them.
+for script in postinst postrm; do
+  cat <<'EOF' > "$STAGE_DIR/DEBIAN/$script"
+#!/bin/sh
+if command -v update-mime-database >/dev/null 2>&1; then
+  update-mime-database /usr/share/mime || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -qtf /usr/share/icons/hicolor || true
+fi
+exit 0
+EOF
+  chmod 755 "$STAGE_DIR/DEBIAN/$script"
+done
+
 # 6. Build the Debian Package, named with Debian's architecture (amd64, arm64) as apt expects;
 # the rpm and tarball keep uname's (x86_64).
 echo "Building Debian package..."
@@ -279,6 +317,8 @@ mkdir -p %{buildroot}/usr/lib
 cp -pr %{staged_dir}/usr/lib/lewdware %{buildroot}/usr/lib/
 mkdir -p %{buildroot}/usr/share
 cp -pr %{staged_dir}/usr/share/applications %{buildroot}/usr/share/
+cp -pr %{staged_dir}/usr/share/mime %{buildroot}/usr/share/
+cp -pr %{staged_dir}/usr/share/thumbnailers %{buildroot}/usr/share/
 mkdir -p %{buildroot}/usr/share/icons
 cp -pr %{staged_dir}/usr/share/icons/hicolor %{buildroot}/usr/share/icons/
 cp -pr %{staged_dir}/usr/share/doc/lewdware %{buildroot}/usr/share/licenses/lewdware
@@ -307,7 +347,21 @@ pkill -f '^/usr/lib/lewdware/lewdware-(engine|supervisor)( |\$)' >/dev/null 2>&1
 pkill -x lewdware >/dev/null 2>&1 || true
 exit 0
 
+%post
+command -v update-mime-database >/dev/null 2>&1 && update-mime-database /usr/share/mime || :
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database /usr/share/applications || :
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -qtf /usr/share/icons/hicolor || :
+
+%postun
+command -v update-mime-database >/dev/null 2>&1 && update-mime-database /usr/share/mime || :
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database /usr/share/applications || :
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -qtf /usr/share/icons/hicolor || :
+
 %files
+/usr/bin/lewdware-thumbnailer
+/usr/share/thumbnailers/lewdware.thumbnailer
+/usr/share/mime/packages/lewdware.xml
+/usr/share/icons/hicolor/*/mimetypes/application-x-lewdware-*
 /usr/bin/lewdware
 /usr/bin/lewdware-pack-editor
 /usr/bin/lw
@@ -356,9 +410,12 @@ cp -a "$HERE/lib/." "$PREFIX/lib/"
 cp -a "$HERE/share/." "$PREFIX/share/"
 
 apps="$PREFIX/share/applications"
-sed -i "s|^Exec=.*|Exec=$PREFIX/bin/lewdware|" "$apps/com.lewdware.config.desktop"
-sed -i "s|^Exec=.*|Exec=$PREFIX/bin/lewdware-pack-editor|" "$apps/com.lewdware.pack-editor.desktop"
+sed -i "s|^Exec=.*|Exec=\"$PREFIX/bin/lewdware\" %f|" "$apps/com.lewdware.config.desktop"
+sed -i "s|^Exec=.*|Exec=\"$PREFIX/bin/lewdware-pack-editor\" %f|" "$apps/com.lewdware.pack-editor.desktop"
 sed -i "s|^Exec=.*|Exec=$PREFIX/lib/lewdware/lewdware-supervisor|" "$apps/com.lewdware.supervisor.desktop"
+# Thumbnailer Exec has no shell expansion; quote its installed absolute command.
+sed -i "s|^TryExec=.*|TryExec=$PREFIX/bin/lewdware-thumbnailer|; s|^Exec=.*|Exec=\"$PREFIX/bin/lewdware-thumbnailer\" %i %o %s|" "$PREFIX/share/thumbnailers/lewdware.thumbnailer"
+command -v update-mime-database >/dev/null && update-mime-database "$PREFIX/share/mime" 2>/dev/null || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$apps" 2>/dev/null || true
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -qtf "$PREFIX/share/icons/hicolor" 2>/dev/null || true
 

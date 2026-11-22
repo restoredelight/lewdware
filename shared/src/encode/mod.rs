@@ -10,6 +10,8 @@ mod av;
 #[cfg(feature = "encode")]
 mod hardware;
 mod hash;
+#[cfg(feature = "encode")]
+mod icon;
 mod info;
 #[cfg(feature = "encode")]
 mod paths;
@@ -22,6 +24,8 @@ mod worker;
 #[cfg(feature = "encode")]
 pub use hardware::*;
 pub use hash::*;
+#[cfg(feature = "encode")]
+pub use icon::*;
 pub use info::*;
 #[cfg(feature = "encode")]
 pub use paths::*;

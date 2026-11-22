@@ -22,7 +22,11 @@ use pack_editor_core::pack::{
     read_files,
 };
 use serde::Serialize;
-use shared::{encode::FileInfo, pack::Metadata, user_config};
+use shared::{
+    encode::{FileInfo, IconCrop},
+    pack::Metadata,
+    user_config,
+};
 
 pub use targets::Selectors;
 
@@ -98,6 +102,23 @@ pub enum PackCommand {
         description: Option<String>,
         #[arg(long)]
         version: Option<String>,
+        #[command(flatten)]
+        edit: EditArgs,
+    },
+    /// Set a pack's icon from a still image, or remove it. The icon is a
+    /// square: without --crop, the middle of the image.
+    Icon {
+        /// The pack (.lwpack file)
+        pack: PathBuf,
+        /// The image to make the icon from
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        image: Option<PathBuf>,
+        /// The square to use, in the image's pixels: its left edge, top edge and size
+        #[arg(long, value_name = "X,Y,SIZE", value_parser = parse_crop)]
+        crop: Option<IconCrop>,
+        /// Remove the pack's icon
+        #[arg(long)]
+        clear: bool,
         #[command(flatten)]
         edit: EditArgs,
     },
@@ -273,6 +294,13 @@ pub(crate) fn run(command: PackCommand, env: &mut Env<'_>) -> Result<()> {
                 version.map(|value| MetadataField::Version(Some(value))),
             ],
         ),
+        PackCommand::Icon {
+            pack,
+            image,
+            crop,
+            clear: _,
+            edit,
+        } => icon(env, &pack, image.as_deref(), crop, edit),
         PackCommand::Copy { pack, to } => copy(env, &pack, &to),
         PackCommand::Compact { pack, edit } => compact(env, &pack, edit),
     }
@@ -408,6 +436,12 @@ fn info(env: &mut Env<'_>, pack: &Path) -> Result<()> {
         count(images, "image"),
         count(videos, "video"),
     )?;
+    let icon = shared::pack::read_icon_at(pack)?;
+    writeln!(
+        out,
+        "icon:        {}",
+        icon.map_or_else(|| "none".to_string(), |icon| size(icon.len() as u64))
+    )?;
     writeln!(
         out,
         "size:        {}{}",
@@ -415,6 +449,62 @@ fn info(env: &mut Env<'_>, pack: &Path) -> Result<()> {
         unused_suffix(&inspected.unused)
     )?;
     Ok(())
+}
+
+/// `--crop`'s `X,Y,SIZE`.
+fn parse_crop(value: &str) -> Result<IconCrop, String> {
+    let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+    let [x, y, size] = parts[..] else {
+        return Err("expected X,Y,SIZE".into());
+    };
+    let number = |part: &str| {
+        part.parse::<u32>()
+            .map_err(|_| format!("{part:?} isn't a whole number of pixels"))
+    };
+    let crop = IconCrop {
+        x: number(x)?,
+        y: number(y)?,
+        size: number(size)?,
+    };
+    if crop.size == 0 {
+        return Err("the size can't be 0".into());
+    }
+    Ok(crop)
+}
+
+/// `lw pack icon`: renders `image` (`None`: `--clear`) as the pack's icon and commits it.
+fn icon(
+    env: &mut Env<'_>,
+    pack: &Path,
+    image: Option<&Path>,
+    crop: Option<IconCrop>,
+    args: EditArgs,
+) -> Result<()> {
+    let icon = image
+        .map(|image| {
+            if let (Some(crop), Ok((width, height))) = (crop, shared::encode::picture_size(image))
+                && (crop.x + crop.size > width || crop.y + crop.size > height)
+            {
+                bail!(
+                    "the crop doesn't fit in {} ({width}×{height})",
+                    image.display()
+                );
+            }
+            shared::encode::icon_webp(image, crop)
+                .with_context(|| format!("couldn't make an icon from {}", image.display()))
+        })
+        .transpose()?;
+    let setting = icon.is_some();
+    edit_pack(env, pack, args, |edit, env| {
+        let changed = ops::lifecycle::set_metadata(&edit.store(), MetadataField::Icon(icon))?;
+        let what = match (setting, changed) {
+            (true, _) => "set the icon",
+            (false, true) => "removed the icon",
+            (false, false) => "the pack has no icon",
+        };
+        writeln!(env.out, "{what}")?;
+        Ok(())
+    })
 }
 
 fn unused_suffix(unused: &Unused) -> String {

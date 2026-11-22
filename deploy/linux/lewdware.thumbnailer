@@ -1,0 +1,4 @@
+[Thumbnailer Entry]
+TryExec=lewdware-thumbnailer
+Exec=lewdware-thumbnailer %i %o %s
+MimeType=application/x-lewdware-pack;

@@ -6,6 +6,7 @@ authors = ["restoredelight <restoreddelight@proton.me>"]
 edition = "2021"
 
 [dependencies]
+async-channel = "2"
 gpui-kit = "0.9.1"
 shared = { path = "../shared", features = ["updates"] }
 shared-gpui = { path = "../shared-gpui" }

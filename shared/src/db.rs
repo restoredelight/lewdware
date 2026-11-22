@@ -74,18 +74,93 @@ fn migrate_inner(db: &mut rusqlite::Connection) -> Result<()> {
     Ok(())
 }
 
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 5] = [
     concat!(
         include_str!("migrations/0001_init_schema.sql"),
         include_str!("migrations/behaviour_schema.sql"),
     ),
     include_str!("migrations/0002_pack_name.sql"),
     include_str!("migrations/0003_media_origin.sql"),
+    include_str!("migrations/0004_pack_icon.sql"),
+    include_str!("migrations/0005_recommended_timeline.sql"),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrating_experience_preserves_metadata_and_updates_constraints() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(&MIGRATIONS[0].replace("'timeline'", "'experience'"))
+            .unwrap();
+        db.execute_batch(
+            "CREATE TABLE migrations (migration_index INTEGER NOT NULL);
+             INSERT INTO migrations VALUES (1);
+             INSERT INTO pack_metadata
+                 (singleton, name, creator, description, version, recommended_mode_kind)
+             VALUES (1, 'Old pack', 'Author', 'Description', '1.2', 'experience');",
+        )
+        .unwrap();
+
+        migrate(&mut db).unwrap();
+        migrate(&mut db).unwrap();
+        let metadata = crate::pack::Metadata::read(&db).unwrap();
+        assert_eq!(metadata.title, "Old pack");
+        assert_eq!(metadata.creator.as_deref(), Some("Author"));
+        assert_eq!(metadata.description.as_deref(), Some("Description"));
+        assert_eq!(metadata.version.as_deref(), Some("1.2"));
+        assert_eq!(metadata.name, None);
+        assert_eq!(
+            metadata.recommended_mode,
+            Some(crate::pack::RecommendedMode::Timeline)
+        );
+        for kind in ["sandbox", "timeline"] {
+            db.execute("UPDATE pack_metadata SET recommended_mode_kind = ?", [kind])
+                .unwrap();
+        }
+        for kind in ["experience", "invalid", "pack"] {
+            assert!(
+                db.execute("UPDATE pack_metadata SET recommended_mode_kind = ?", [kind])
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn migrating_current_recommendations_preserves_names_and_icons() {
+        use crate::pack::{Metadata, RecommendedMode};
+
+        for recommended_mode in [
+            None,
+            Some(RecommendedMode::Sandbox),
+            Some(RecommendedMode::Timeline),
+            Some(RecommendedMode::Pack { id: 7 }),
+        ] {
+            let mut db = rusqlite::Connection::open_in_memory().unwrap();
+            for migration in &MIGRATIONS[..4] {
+                db.execute_batch(migration).unwrap();
+            }
+            db.execute_batch(
+                "CREATE TABLE migrations (migration_index INTEGER NOT NULL);
+                 INSERT INTO migrations VALUES (4);",
+            )
+            .unwrap();
+            let metadata = Metadata {
+                name: Some(crate::slug::Slug::parse("author.pack").unwrap()),
+                title: "Pack".into(),
+                recommended_mode,
+                ..Default::default()
+            };
+            metadata.insert(&db).unwrap();
+            db.execute("UPDATE pack_metadata SET icon = x'010203'", [])
+                .unwrap();
+
+            migrate(&mut db).unwrap();
+            assert_eq!(Metadata::read(&db).unwrap(), metadata);
+            assert_eq!(crate::pack::index_icon(&db).unwrap(), Some(vec![1, 2, 3]));
+        }
+    }
 
     #[test]
     fn migrate_creates_the_expected_schema() {

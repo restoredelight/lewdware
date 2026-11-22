@@ -8,7 +8,7 @@ name = "lewdware-supervisor"
 path = "src/main.rs"
 
 [dependencies]
-shared = { path = "../shared", features = ["ipc"] }
+shared = { path = "../shared", features = ["ipc", "thumbnailer"] }
 anyhow = "1.0.100"
 chrono = { version = "0.4.45", features = ["serde", "clock"] }
 clap = { version = "4.6.1", features = ["derive"] }

@@ -370,6 +370,8 @@ enum MetadataEdit {
     Description(Option<String>),
     Version(Option<String>),
     RecommendedMode(Option<shared::pack::RecommendedMode>),
+    /// A square WebP (`design/pack-icons.md`), or `None` to remove it.
+    Icon(Option<Vec<u8>>),
 }
 
 impl MetadataEdit {
@@ -410,6 +412,9 @@ impl MetadataEdit {
                        AND (recommended_mode_kind IS NOT ? OR recommended_mode_id IS NOT ?)",
                     params![kind, id, kind, id],
                 )?
+            }
+            Self::Icon(icon) => {
+                usize::from(shared::pack::set_index_icon(connection, icon.as_deref())?)
             }
         };
         Ok(changed != 0)

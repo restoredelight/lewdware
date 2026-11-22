@@ -21,7 +21,7 @@ use shared::pack::{Header, ReadError};
 use super::compact::{self, should_compact, Footprint};
 use super::file::{PackFile, Writer};
 use super::garbage::{index_media_ranges, RangeSet};
-use super::save::{commit_index, committed_end};
+use super::save::{commit_index, committed_end, index_icon};
 use super::working_copy::{self, Commit, Record};
 use super::*;
 use crate::editor_db;
@@ -67,7 +67,7 @@ impl Unused {
             committed_end: committed_end(header),
             live_media: media.ranges().iter().map(|(start, end)| end - start).sum(),
             uncommitted: 0,
-            index: header.index_length,
+            index: header.index_length + header.icon_length,
             punched: 0,
         };
         Self {
@@ -394,7 +394,17 @@ impl PackEdit {
         let header = smol::block_on(async {
             let mut out =
                 async_fs::File::from(fs::OpenOptions::new().write(true).open(file.path())?);
-            commit_index(&mut out, &Header::new(), index_offset, &index, to, true).await
+            let icon = index_icon(&index)?;
+            commit_index(
+                &mut out,
+                &Header::new(),
+                index_offset,
+                &icon,
+                &index,
+                to,
+                true,
+            )
+            .await
         })?;
         replace_file(file, to)?;
         sync_parent_directory(to)?;

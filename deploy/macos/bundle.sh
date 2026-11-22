@@ -20,6 +20,55 @@ make_app_bundle() {
   cp "$exe_src" "$app/Contents/MacOS/$exe_name"
   chmod +x "$app/Contents/MacOS/$exe_name"
   cp "assets/icons/icon.icns" "$app/Contents/Resources/icon.icns"
+  local documents="" declarations="" declaration_key="UTExportedTypeDeclarations"
+  local kinds="pack mode" rank="Owner"
+  case "$exe_name" in
+    lewdware) ;;
+    lewdware-pack-editor)
+      kinds="pack"
+      rank="Alternate"
+      declaration_key="UTImportedTypeDeclarations"
+      ;;
+    *) kinds="" ;;
+  esac
+  local kind size retina iconset
+  for kind in $kinds; do
+    iconset="$app/Contents/Resources/$kind.iconset"
+    mkdir -p "$iconset"
+    for size in 16 32 128 256 512; do
+      cp "assets/icons/documents/$kind-$size.png" "$iconset/icon_${size}x${size}.png"
+      retina=$((size * 2))
+      if [ -f "assets/icons/documents/$kind-$retina.png" ]; then
+        cp "assets/icons/documents/$kind-$retina.png" "$iconset/icon_${size}x${size}@2x.png"
+      fi
+    done
+    iconutil -c icns "$iconset" -o "$app/Contents/Resources/$kind.icns"
+    rm -r "$iconset"
+    documents+="
+      <dict>
+        <key>CFBundleTypeName</key><string>Lewdware $kind</string>
+        <key>CFBundleTypeRole</key><string>Editor</string>
+        <key>LSHandlerRank</key><string>$rank</string>
+        <key>LSItemContentTypes</key><array><string>net.lewdware.$kind</string></array>
+        <key>CFBundleTypeIconFile</key><string>$kind.icns</string>
+      </dict>"
+    declarations+="
+      <dict>
+        <key>UTTypeIdentifier</key><string>net.lewdware.$kind</string>
+        <key>UTTypeDescription</key><string>Lewdware $kind</string>
+        <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+        <key>UTTypeIconFile</key><string>$kind.icns</string>
+        <key>UTTypeTagSpecification</key><dict>
+          <key>public.filename-extension</key><array><string>lw$kind</string></array>
+          <key>public.mime-type</key><string>application/x-lewdware-$kind</string>
+        </dict>
+      </dict>"
+  done
+  local file_types=""
+  if [ -n "$documents" ]; then
+    file_types="<key>CFBundleDocumentTypes</key><array>$documents</array>
+      <key>$declaration_key</key><array>$declarations</array>"
+  fi
   cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -39,6 +88,7 @@ make_app_bundle() {
   <key>LSMinimumSystemVersion</key><string>10.15.7</string>
   <key>NSHighResolutionCapable</key><true/>
   ${agent}
+  ${file_types}
 </dict>
 </plist>
 PLIST

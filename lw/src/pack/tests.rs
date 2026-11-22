@@ -964,3 +964,58 @@ mod sync_planning {
         );
     }
 }
+
+/// A `width`×`height` PPM at `path`, a picture ffmpeg reads without anything to encode it.
+fn ppm(path: &std::path::Path, width: u32, height: u32) {
+    let mut bytes = format!("P6\n{width} {height}\n255\n").into_bytes();
+    for i in 0..width * height {
+        bytes.extend_from_slice(&[(i * 7) as u8, (i * 13) as u8, 200]);
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn icon_sets_crops_and_clears_the_icon() {
+    let dir = Dir::new();
+    let pack = empty_pack(&dir);
+    ppm(&dir.path("wide.ppm"), 90, 60);
+    assert!(
+        dir.ok(&["info", "{}/pack.lwpack"])
+            .out
+            .contains("icon:        none")
+    );
+
+    let output = dir.ok(&["icon", "{}/pack.lwpack", "{}/wide.ppm"]);
+    assert_eq!(output.out, "set the icon\n");
+    let icon = shared::pack::read_icon_at(&pack).unwrap().expect("an icon");
+    assert!(shared::pack::is_webp(&icon));
+    assert!(
+        !dir.ok(&["info", "{}/pack.lwpack"])
+            .out
+            .contains("icon:        none")
+    );
+
+    dir.ok(&[
+        "icon",
+        "{}/pack.lwpack",
+        "{}/wide.ppm",
+        "--crop",
+        "50,10,40",
+    ]);
+    assert_ne!(shared::pack::read_icon_at(&pack).unwrap().unwrap(), icon);
+    let error = dir.fails(&["icon", "{}/pack.lwpack", "{}/wide.ppm", "--crop", "60,0,40"]);
+    assert!(error.contains("doesn't fit"), "{error}");
+    let error = dir.fails(&["icon", "{}/pack.lwpack", "{}/wide.ppm", "--crop", "1,2"]);
+    assert!(error.contains("X,Y,SIZE"), "{error}");
+
+    // Kept through edits that don't touch it.
+    dir.ok(&["set", "{}/pack.lwpack", "--title", "Renamed"]);
+    assert!(shared::pack::read_icon_at(&pack).unwrap().is_some());
+
+    assert_eq!(
+        dir.ok(&["icon", "{}/pack.lwpack", "--clear"]).out,
+        "removed the icon\n"
+    );
+    assert_eq!(shared::pack::read_icon_at(&pack).unwrap(), None);
+    assert!(dir.fails(&["icon", "{}/pack.lwpack"]).contains("required"));
+}

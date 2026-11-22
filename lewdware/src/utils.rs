@@ -258,6 +258,10 @@ pub fn raise_fd_limit() {}
 /// reported, and fires a desktop notification directly, since the engine-link connection might
 /// not be up yet for a very early failure (and historically this notification predates the
 /// supervisor entirely).
+/// The pack the session runs, once the config naming it has been read: for the startup-failure
+/// notification's icon.
+pub static SESSION_PACK: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 pub fn report_fatal_startup_error(err: impl std::fmt::Display) {
     let message = err.to_string();
     tracing::error!("{message}");
@@ -266,11 +270,19 @@ pub fn report_fatal_startup_error(err: impl std::fmt::Display) {
         message: message.clone(),
     });
 
-    if let Err(err) = notify_rust::Notification::new()
+    let mut notification = notify_rust::Notification::new();
+    notification
         .summary("Lewdware failed to start")
-        .body(&message)
-        .show()
+        .body(&message);
+    // The pack's icon, if the pack got as far as being named (`design/pack-icons.md`).
+    if let Some(icon) = SESSION_PACK
+        .get()
+        .and_then(|pack| shared::pack::notification_icon(pack))
+        && let Some(icon) = icon.to_str()
     {
+        notification.image_path(icon);
+    }
+    if let Err(err) = notification.show() {
         tracing::warn!("Failed to show startup-failure notification: {err}");
     }
 }

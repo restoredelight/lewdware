@@ -251,7 +251,7 @@ fn encode_image(
 
 /// A thumbnail as WebP: lossy through libwebp when the linked ffmpeg has it, else lossless
 /// through the `image` crate, which is ~3x the size but needs no native library.
-fn thumbnail_webp(frame: frame::Video) -> Result<Vec<u8>> {
+pub(super) fn thumbnail_webp(frame: frame::Video) -> Result<Vec<u8>> {
     let lossy = av::still_encoder("libwebp", &frame, &[], |_| {})
         .and_then(|encoder| av::encode_still(encoder, frame.clone()));
     match lossy {

@@ -41,8 +41,8 @@ pub struct ConversionOutput {
     /// arrives -- and a file that never arrives (a duplicate, a failed encode, a cancelled
     /// import) simply leaves its slot empty, which is the honest answer.
     pub media_references: Vec<(MediaSlot, String)>,
-    /// `icon.ico`'s path, if present -- a thumbnail candidate. The converter doesn't decode or
-    /// convert it; that's front-end encoding work.
+    /// `icon.ico`'s path, if present: the pack's icon (`design/pack-icons.md`). The converter
+    /// doesn't decode or convert it; the pack editor renders it with the linked ffmpeg.
     pub icon: Option<String>,
     pub warnings: Vec<Warning>,
 }

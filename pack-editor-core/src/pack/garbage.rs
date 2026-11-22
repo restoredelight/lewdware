@@ -143,12 +143,12 @@ pub(super) fn writer_media_ranges(writer: &dyn Writer) -> Result<RangeSet> {
 }
 
 /// The garbage in a pack committed by `header`: everything between the header and the committed
-/// end that isn't the index, its trailer, or in `needed`.
+/// end that isn't the icon, the index, its trailer, or in `needed`.
 pub(super) fn garbage(header: &Header, needed: &RangeSet) -> RangeSet {
     if header.is_default() {
         return RangeSet::default();
     }
-    let index = RangeSet::from_ranges([(header.index_offset, header.index_end())]);
+    let index = RangeSet::from_ranges([(header.commit_start(), header.index_end())]);
     needed
         .union(&index)
         .complement_within(HEADER_SIZE as u64, header.index_end())

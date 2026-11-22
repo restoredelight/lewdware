@@ -8,7 +8,7 @@ version.workspace = true
 edition = "2024"
 
 [dependencies]
-shared = { path = "../shared/", features = ["mlua", "ipc"] }
+shared = { path = "../shared/", features = ["mlua", "ipc", "icon-png"] }
 anyhow = "1.0.99"
 clap = { version = "4.6.1", features = ["derive"] }
 egui = { version = "0.34.2", features = ["serde"] }

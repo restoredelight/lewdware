@@ -84,6 +84,17 @@ impl LewdwareApp {
             notification_builder.summary(&summary);
         }
 
+        // The pack's icon, if it has one (`design/pack-icons.md`, "Notifications").
+        if let Some(icon) = self
+            .config
+            .pack_path
+            .as_deref()
+            .and_then(shared::pack::notification_icon)
+            && let Some(icon) = icon.to_str()
+        {
+            notification_builder.image_path(icon);
+        }
+
         Ok(notification_builder.show().is_ok())
     }
 }

@@ -16,6 +16,7 @@
 #   type TEXT           type literal text
 #   wait SECONDS        sleep
 #   config              print the config as it is on disk now
+#   open FILE           send a document to the isolated running instance
 #
 # The window fills the virtual screen, so window and screen coordinates are the same (1000x720).
 #
@@ -37,6 +38,7 @@
 # out while `cargo run` compiles it.
 #
 # Options:
+#   --open FILE   open a document at startup (in the isolated instance)
 #   --fresh       start from an empty config rather than a copy of the real one
 #   --config FILE start from FILE as config.json rather than a copy of the real one
 #   --no-build    don't run `cargo build -p lewdware-config` first
@@ -48,8 +50,10 @@
 set -euo pipefail
 
 fresh=0 build=1 settle=4 keep=0 seed=''
+open_args=()
 while [[ $# -gt 0 && $1 == --* ]]; do
     case $1 in
+        --open) open_args=("$(realpath "$2")"); shift ;;
         --fresh) fresh=1 ;;
         --config) seed=$(realpath "$2"); shift ;;
         --no-build) build=0 ;;
@@ -116,7 +120,7 @@ unshare --map-current-user --net env -u WAYLAND_DISPLAY \
     XDG_CACHE_HOME="$tmp/cache" \
     XDG_RUNTIME_DIR="$tmp/runtime" \
     VK_ICD_FILENAMES="$lavapipe" \
-    "$binary" >"$out/app.log" 2>&1 &
+    "$binary" "${open_args[@]}" >"$out/app.log" 2>&1 &
 app_pid=$!
 sleep "$settle"
 kill -0 "$app_pid" 2>/dev/null || { echo "the config app exited early; see $out/app.log" >&2; exit 1; }
@@ -153,6 +157,14 @@ while [[ $# -gt 0 ]]; do
         type) xdotool type --delay 30 "$1"; sleep 0.5; shift ;;
         wait) sleep "$1"; shift ;;
         config) cat "$tmp/config/lewdware/config.json" 2>/dev/null || echo "(no config saved)"; echo ;;
+        open)
+            nsenter --target "$app_pid" --user --net --preserve-credentials \
+                env -u WAYLAND_DISPLAY DISPLAY=":$display" \
+                XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" \
+                XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" \
+                XDG_RUNTIME_DIR="$tmp/runtime" VK_ICD_FILENAMES="$lavapipe" \
+                "$binary" "$(realpath "$1")"
+            sleep 1; shift ;;
         *) echo "unknown step: $step" >&2; exit 2 ;;
     esac
 done

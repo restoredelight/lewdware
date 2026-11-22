@@ -40,9 +40,14 @@ pub const TRAILER_SIZE: usize = 48;
 /// | 8–15 | `seq` |
 /// | 16–23 | `index_offset` |
 /// | 24–31 | `index_length` |
-/// | 32–47 | reserved, zero (a UUID before packs had names) |
+/// | 32–39 | `icon_offset` |
+/// | 40–47 | `icon_length`: 0 for no icon |
 /// | 48–51 | CRC-32 of bytes 0–47 |
 /// | 52–63 | reserved, zero |
+///
+/// The icon (`design/pack-icons.md`) is a copy of `pack_metadata.icon`, written by each commit
+/// straight before its index, so it ends where the index starts. Bytes 32–47 held a UUID before
+/// packs had names: an icon range that doesn't end at the index is that, and reads as no icon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
     /// +1 per commit, starting at 1. 0 means nothing has been committed yet (a pack the editor
@@ -51,6 +56,8 @@ pub struct Header {
     pub seq: u64,
     pub index_offset: u64,
     pub index_length: u64,
+    /// The icon's length. It's the `icon_length` bytes before `index_offset`; 0 for none.
+    pub icon_length: u64,
 }
 
 /// The bytes straight after each index. It lets a writer find and check the newest index
@@ -61,14 +68,25 @@ pub struct Header {
 /// | 0–7 | magic `LWINDEX\0` |
 /// | 8–15 | `seq` the index was written for |
 /// | 16–23 | `index_length`: the index starts that many bytes before the trailer |
-/// | 24–39 | reserved, zero (a UUID before packs had names) |
+/// | 24–31 | `icon_length`: the icon written before the index, 0 for none |
+/// | 32–39 | reserved, zero (with 24–31, a UUID before packs had names) |
 /// | 40–43 | CRC-32 of the index |
 /// | 44–47 | CRC-32 of bytes 0–43 |
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trailer {
     pub seq: u64,
     pub index_length: u64,
+    pub icon_length: u64,
     pub index_crc: u32,
+}
+
+/// The largest icon a reader takes: a 512×512 WebP is well under this. Anything bigger is a
+/// damaged header, not an allocation to attempt.
+pub const MAX_ICON_LENGTH: u64 = 4 * 1024 * 1024;
+
+/// Whether `bytes` start like a WebP file (`RIFF....WEBP`), which every icon is.
+pub fn is_webp(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
 }
 
 pub fn crc32(bytes: &[u8]) -> u32 {
@@ -268,6 +286,17 @@ fn u32_at(buf: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(buf[at..at + 4].try_into().unwrap())
 }
 
+/// The header's icon range as an icon length, or 0 if it isn't an icon: one that doesn't end
+/// where the index starts (the UUID packs had there before names), or doesn't fit after the
+/// header.
+fn icon_length_before(index_offset: u64, offset: u64, length: u64) -> u64 {
+    let fits = length > 0
+        && length <= MAX_ICON_LENGTH
+        && offset >= HEADER_SIZE as u64
+        && offset.checked_add(length) == Some(index_offset);
+    if fits { length } else { 0 }
+}
+
 impl Header {
     /// A header for a pack with nothing committed yet: `seq` 0 and no index.
     pub fn new() -> Self {
@@ -275,17 +304,38 @@ impl Header {
             seq: 0,
             index_offset: 0,
             index_length: 0,
+            icon_length: 0,
         }
     }
 
-    /// The header that commits an index of `index_length` bytes at `index_offset`: the next
-    /// `seq`.
+    /// The header that commits an index of `index_length` bytes at `index_offset`, with no icon:
+    /// the next `seq`.
     pub fn next(&self, index_offset: u64, index_length: u64) -> Header {
         Header {
             seq: self.seq + 1,
             index_offset,
             index_length,
+            icon_length: 0,
         }
+    }
+
+    /// The header that commits what [`write_commit`] wrote at `offset`: an icon of
+    /// `icon_length` bytes (0 for none), then an index of `index_length`. The next `seq`.
+    pub fn next_commit(&self, offset: u64, icon_length: u64, index_length: u64) -> Header {
+        Header {
+            icon_length,
+            ..self.next(offset + icon_length, index_length)
+        }
+    }
+
+    /// Where the icon is, `(offset, length)`, if there is one.
+    pub fn icon(&self) -> Option<(u64, u64)> {
+        (self.icon_length > 0).then(|| (self.commit_start(), self.icon_length))
+    }
+
+    /// Where what this header commits starts: its icon, or its index if it has none.
+    pub fn commit_start(&self) -> u64 {
+        self.index_offset.saturating_sub(self.icon_length)
     }
 
     pub fn to_buf(&self) -> [u8; HEADER_SIZE] {
@@ -295,6 +345,10 @@ impl Header {
         buf[8..16].copy_from_slice(&self.seq.to_le_bytes());
         buf[16..24].copy_from_slice(&self.index_offset.to_le_bytes());
         buf[24..32].copy_from_slice(&self.index_length.to_le_bytes());
+        if let Some((offset, length)) = self.icon() {
+            buf[32..40].copy_from_slice(&offset.to_le_bytes());
+            buf[40..48].copy_from_slice(&length.to_le_bytes());
+        }
         let crc = crc32(&buf[0..48]);
         buf[48..52].copy_from_slice(&crc.to_le_bytes());
         buf
@@ -311,10 +365,12 @@ impl Header {
         if crc32(&buf[0..48]) != u32_at(&buf, 48) {
             return Err(ReadError::DamagedHeader);
         }
+        let index_offset = u64_at(&buf, 16);
         Ok(Self {
             seq: u64_at(&buf, 8),
-            index_offset: u64_at(&buf, 16),
+            index_offset,
             index_length: u64_at(&buf, 24),
+            icon_length: icon_length_before(index_offset, u64_at(&buf, 32), u64_at(&buf, 40)),
         })
     }
 
@@ -329,6 +385,7 @@ impl Header {
         Trailer {
             seq: self.seq,
             index_length: self.index_length,
+            icon_length: self.icon_length,
             index_crc: crc32(index),
         }
     }
@@ -346,6 +403,7 @@ impl Trailer {
         buf[0..8].copy_from_slice(TRAILER_MAGIC);
         buf[8..16].copy_from_slice(&self.seq.to_le_bytes());
         buf[16..24].copy_from_slice(&self.index_length.to_le_bytes());
+        buf[24..32].copy_from_slice(&self.icon_length.to_le_bytes());
         buf[40..44].copy_from_slice(&self.index_crc.to_le_bytes());
         let crc = crc32(&buf[0..44]);
         buf[44..48].copy_from_slice(&crc.to_le_bytes());
@@ -357,9 +415,16 @@ impl Trailer {
         if buf[0..8] != *TRAILER_MAGIC || crc32(&buf[0..44]) != u32_at(buf, 44) {
             return None;
         }
+        // Bytes 32–39 are never written: set, they're a UUID from before packs had names.
+        let icon_length = if buf[32..40] == [0; 8] {
+            u64_at(buf, 24)
+        } else {
+            0
+        };
         Some(Self {
             seq: u64_at(buf, 8),
             index_length: u64_at(buf, 16),
+            icon_length,
             index_crc: u32_at(buf, 40),
         })
     }
@@ -368,6 +433,7 @@ impl Trailer {
     fn matches(&self, header: &Header, index: &[u8]) -> bool {
         self.seq == header.seq
             && self.index_length == header.index_length
+            && self.icon_length == header.icon_length
             && self.index_crc == crc32(index)
     }
 }
@@ -524,10 +590,16 @@ fn recover_header(file: &mut File, file_len: u64) -> Result<Option<Header>, Read
     else {
         return Ok(None);
     };
+    let icon_length = index_offset
+        .checked_sub(trailer.icon_length)
+        .map_or(0, |icon_offset| {
+            icon_length_before(index_offset, icon_offset, trailer.icon_length)
+        });
     Ok(Some(Header {
         seq: trailer.seq,
         index_offset,
         index_length: trailer.index_length,
+        icon_length,
     }))
 }
 
@@ -544,6 +616,23 @@ pub fn write_index(
     Ok(())
 }
 
+/// Writes `icon` (empty for none) and then `index` and its trailer, from `header.commit_start()`.
+/// `header` is the one [`Header::next_commit`] gave for them. The caller syncs, then commits with
+/// [`write_header`].
+pub fn write_commit(
+    file: &mut (impl Write + Seek),
+    header: &Header,
+    icon: &[u8],
+    index: &[u8],
+) -> io::Result<()> {
+    debug_assert_eq!(icon.len() as u64, header.icon_length);
+    file.seek(SeekFrom::Start(header.commit_start()))?;
+    file.write_all(icon)?;
+    file.write_all(index)?;
+    file.write_all(&header.trailer(index).to_buf())?;
+    Ok(())
+}
+
 /// Writes the header at offset 0: the commit point, once what it names is synced.
 pub fn write_header(file: &mut (impl Write + Seek), header: &Header) -> io::Result<()> {
     file.seek(SeekFrom::Start(0))?;
@@ -554,17 +643,233 @@ pub fn write_header(file: &mut (impl Write + Seek), header: &Header) -> io::Resu
 /// the index and its trailer. For fixtures and tools that build a pack in one go: media goes
 /// first, so its offsets are known before the index recording them is built.
 pub fn build_pack(media: &[u8], index: &[u8]) -> Vec<u8> {
-    let header = Header {
-        seq: 1,
-        index_offset: (HEADER_SIZE + media.len()) as u64,
-        index_length: index.len() as u64,
-    };
+    build_pack_with_icon(media, &[], index)
+}
+
+/// [`build_pack`] with `icon` (empty for none) between the media and the index. It should be the
+/// index's `pack_metadata.icon` too.
+pub fn build_pack_with_icon(media: &[u8], icon: &[u8], index: &[u8]) -> Vec<u8> {
+    let header = Header::new().next_commit(
+        (HEADER_SIZE + media.len()) as u64,
+        icon.len() as u64,
+        index.len() as u64,
+    );
     let mut out = Vec::with_capacity(header.index_end() as usize);
     out.extend_from_slice(&header.to_buf());
     out.extend_from_slice(media);
+    out.extend_from_slice(icon);
     out.extend_from_slice(index);
     out.extend_from_slice(&header.trailer(index).to_buf());
     out
+}
+
+/// The metadata of the pack at `path`, as last committed. Copies the index out to a temporary
+/// file for SQLite, so it's for an occasional look (a notification), not for a thumbnailer.
+pub fn read_metadata_at(path: impl AsRef<std::path::Path>) -> anyhow::Result<Metadata> {
+    let (_, index) = read_index(io::BufReader::new(File::open(path)?))?;
+    let mut copy = tempfile::NamedTempFile::new()?;
+    copy.write_all(&index)?;
+    let connection =
+        Connection::open_with_flags(copy.path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    Ok(Metadata::read(&connection)?)
+}
+
+/// The pack's icon (`design/pack-icons.md`): a square WebP, at most 512×512. `None` if it has
+/// none. Reads the header and the icon's bytes and nothing else (no index, no temporary files),
+/// so it's cheap enough for a thumbnailer. A damaged header is an error, as for [`read_index`].
+///
+/// The bytes aren't checksummed: a reader that decodes them treats a failure as no icon.
+pub fn read_icon(mut file: impl Read + Seek) -> Result<Option<Vec<u8>>, ReadError> {
+    let header = read_header(&mut file)?;
+    read_icon_of(&mut file, &header)
+}
+
+/// [`read_icon`] for the pack at `path`.
+pub fn read_icon_at(path: impl AsRef<std::path::Path>) -> Result<Option<Vec<u8>>, ReadError> {
+    read_icon(io::BufReader::new(File::open(path)?))
+}
+
+/// The icon `header` names, read from `file`. `None` if there's none, or it isn't a WebP (a
+/// commit tearing the file under the reader, say).
+pub fn read_icon_of(
+    file: &mut (impl Read + Seek),
+    header: &Header,
+) -> Result<Option<Vec<u8>>, ReadError> {
+    let Some((offset, length)) = header.icon() else {
+        return Ok(None);
+    };
+    let file_len = file.seek(SeekFrom::End(0))?;
+    if offset + length > file_len {
+        return Ok(None);
+    }
+    let mut bytes = vec![0u8; length as usize];
+    file.seek(SeekFrom::Start(offset))?;
+    match file.read_exact(&mut bytes) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    Ok(is_webp(&bytes).then_some(bytes))
+}
+
+/// What stands in for a pack without an icon (`design/pack-icons.md`, "Packs without one"): the
+/// thumbnail of its splash, else of its first image. Read from `file` at the place
+/// `index` (its committed index) gives. `None` for a pack with neither, or an index too old to
+/// have the tables.
+pub fn fallback_picture(
+    file: &mut (impl Read + Seek),
+    index: &Connection,
+) -> Result<Option<Vec<u8>>, ReadError> {
+    use rusqlite::OptionalExtension as _;
+    let splash: Option<u64> = index
+        .query_row(
+            "SELECT splash FROM behaviour_content WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .flatten();
+    let found: Option<(u64, u64)> = index
+        .query_row(
+            "SELECT \"offset\" + length, thumbnail_length FROM media
+             WHERE thumbnail_length > 0
+               AND (file_type = 'image' OR (file_type = 'video' AND id IS ?1))
+             ORDER BY id IS ?1 DESC, id
+             LIMIT 1",
+            [splash],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .unwrap_or(None);
+    let Some((offset, length)) = found else {
+        return Ok(None);
+    };
+    if length > MAX_ICON_LENGTH {
+        return Ok(None);
+    }
+    let mut bytes = vec![0u8; length as usize];
+    file.seek(SeekFrom::Start(offset))?;
+    match file.read_exact(&mut bytes) {
+        Ok(()) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The icon an index records (`pack_metadata.icon`), which each commit writes before the index.
+pub fn index_icon(connection: &Connection) -> rusqlite::Result<Option<Vec<u8>>> {
+    connection.query_row(
+        "SELECT icon FROM pack_metadata WHERE singleton = 1",
+        [],
+        |row| row.get(0),
+    )
+}
+
+/// Sets the icon an index records. `None` removes it. The next commit writes it.
+pub fn set_index_icon(connection: &Connection, icon: Option<&[u8]>) -> rusqlite::Result<bool> {
+    Ok(connection.execute(
+        "UPDATE pack_metadata SET icon = ? WHERE singleton = 1 AND icon IS NOT ?",
+        params![icon, icon],
+    )? != 0)
+}
+
+/// `webp` (an icon, or a thumbnail standing in for one) as a PNG, scaled down to fit in `max`
+/// if it's bigger.
+#[cfg(feature = "icon-png")]
+pub fn icon_png(webp: &[u8], max: u32) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(max > 0 && max <= 4096, "Invalid icon size");
+    let mut reader =
+        image::ImageReader::with_format(io::Cursor::new(webp), image::ImageFormat::WebP);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let mut image = reader.decode()?;
+    if image.width() > max || image.height() > max {
+        image = image.resize(max, max, image::imageops::FilterType::Lanczos3);
+    }
+    let mut png = Vec::new();
+    image.write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+    Ok(png)
+}
+
+/// A file-manager thumbnail. An explicit icon needs only the header and its WebP range.
+/// Older packs use their committed index in memory, without a temporary file (GNOME's
+/// thumbnailer sandbox exposes only the input and output). Bound the allocation before reading.
+#[cfg(feature = "icon-png")]
+pub fn thumbnail(file: &mut (impl Read + Seek), size: u32) -> anyhow::Result<Option<Vec<u8>>> {
+    let header = read_header(file)?;
+    let picture = match read_icon_of(file, &header)? {
+        Some(icon) => Some(icon),
+        None => {
+            anyhow::ensure!(
+                header.index_length <= 64 * 1024 * 1024,
+                "Pack index is too large for thumbnailing"
+            );
+            let length = file.seek(SeekFrom::End(0))?;
+            let index = read_checked_index(file, &header, length)?;
+            let mut connection = Connection::open_in_memory()?;
+            connection.deserialize_read_exact(
+                rusqlite::MAIN_DB,
+                io::Cursor::new(&index),
+                index.len(),
+                true,
+            )?;
+            // Keep queries against untrusted indexes from invoking schema functions.
+            connection.pragma_update(None, "trusted_schema", false)?;
+            connection.pragma_update(None, "temp_store", "MEMORY")?;
+            fallback_picture(file, &connection)?
+        }
+    };
+    picture.map(|bytes| icon_png(&bytes, size)).transpose()
+}
+
+/// The icon of the pack at `pack`, as a PNG file for a notification to show (`notify_rust`
+/// takes images by path). Written once per commit, to
+/// `<cache>/lewdware/icons/<path hash>-<seq>.png`, replacing that pack's earlier ones. `None`
+/// for a pack without an icon or fallback thumbnail, or if anything fails.
+#[cfg(feature = "icon-png")]
+pub fn notification_icon(pack: &std::path::Path) -> Option<std::path::PathBuf> {
+    let result = (|| -> anyhow::Result<Option<std::path::PathBuf>> {
+        let mut file = io::BufReader::new(File::open(pack)?);
+        let header = read_header(&mut file)?;
+        let canonical = std::fs::canonicalize(pack)?;
+        let key = blake3::hash(canonical.as_os_str().as_encoded_bytes()).to_hex();
+        let prefix = format!("{}-", &key[..16]);
+        let dir = dirs::cache_dir()
+            .ok_or_else(|| anyhow::anyhow!("no cache directory"))?
+            .join("lewdware")
+            .join("icons");
+        let path = dir.join(format!("{prefix}{}.png", header.seq));
+        if path.exists() {
+            return Ok(Some(path));
+        }
+        let Some(png) = thumbnail(&mut file, 256)? else {
+            return Ok(None);
+        };
+        std::fs::create_dir_all(&dir)?;
+        // The engine and the supervisor may both get here: each writes its own temporary file.
+        let mut temporary = tempfile::NamedTempFile::new_in(&dir)?;
+        temporary.write_all(&png)?;
+        temporary.persist(&path)?;
+        for entry in std::fs::read_dir(&dir)?.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(&prefix) && entry.path() != path {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        Ok(Some(path))
+    })();
+    result
+        .inspect_err(|error| {
+            tracing::debug!("no notification icon for {}: {error:#}", pack.display())
+        })
+        .ok()
+        .flatten()
 }
 
 #[cfg(test)]
@@ -576,6 +881,7 @@ mod tests {
             seq: 3,
             index_offset,
             index_length,
+            icon_length: 0,
         }
     }
 
@@ -629,14 +935,17 @@ mod tests {
             seq: 0x0102,
             index_offset: 0x0304,
             index_length: 0x0506,
+            icon_length: 0x0100,
         };
         let buf = header.to_buf();
         assert_eq!(&buf[0..8], b"LWPACK\x03\0");
         assert_eq!(u64_at(&buf, 8), 0x0102);
         assert_eq!(u64_at(&buf, 16), 0x0304);
         assert_eq!(u64_at(&buf, 24), 0x0506);
-        assert_eq!(&buf[32..48], &[0; 16]);
+        assert_eq!(u64_at(&buf, 32), 0x0204);
+        assert_eq!(u64_at(&buf, 40), 0x0100);
         assert_eq!(u32_at(&buf, 48), crc32fast::hash(&buf[0..48]));
+        assert_eq!(Header::from_buf(buf).unwrap(), header);
         assert_eq!(&buf[52..64], &[0; 12]);
     }
 
@@ -811,6 +1120,7 @@ mod tests {
             seq: second.seq - 1,
             index_offset: first_index as u64,
             index_length: INDEX.len() as u64,
+            icon_length: 0,
         };
         before[..HEADER_SIZE].copy_from_slice(&first.to_buf());
         before[first_index + INDEX.len()..first_index + INDEX.len() + TRAILER_SIZE]
@@ -882,6 +1192,7 @@ mod tests {
             seq: second.seq - 1,
             index_offset: (HEADER_SIZE + MEDIA.len()) as u64,
             index_length: INDEX.len() as u64,
+            icon_length: 0,
         };
         torn[32..HEADER_SIZE].copy_from_slice(&first.to_buf()[32..]);
         let mut file = pack_file(&torn);
@@ -949,6 +1260,212 @@ mod tests {
         assert_eq!(header, next);
         assert_eq!(index, b"new index");
         assert_eq!(header.index_end(), file.seek(SeekFrom::End(0)).unwrap());
+    }
+
+    /// A stand-in for a WebP: right magic, anything after.
+    const ICON: &[u8] = b"RIFF\x10\0\0\0WEBPVP8 not really";
+
+    #[test]
+    fn an_icon_is_read_from_the_header_alone() {
+        let bytes = build_pack_with_icon(MEDIA, ICON, INDEX);
+        let (header, index) = read_index(pack_file(&bytes)).unwrap();
+        assert_eq!(index, INDEX);
+        assert_eq!(
+            header.icon(),
+            Some(((HEADER_SIZE + MEDIA.len()) as u64, ICON.len() as u64))
+        );
+        assert_eq!(read_icon(pack_file(&bytes)).unwrap().as_deref(), Some(ICON));
+        assert_eq!(
+            read_icon(pack_file(&build_pack(MEDIA, INDEX))).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn an_icon_that_is_not_a_webp_reads_as_none() {
+        let bytes = build_pack_with_icon(MEDIA, b"not an image at all", INDEX);
+        assert_eq!(read_icon(pack_file(&bytes)).unwrap(), None);
+    }
+
+    /// The UUID packs had in bytes 32–47 before names doesn't end at the index, so it's no icon.
+    #[test]
+    fn the_old_id_bytes_are_not_an_icon() {
+        let mut buf = make_header(64, 512).to_buf();
+        buf[32..48].copy_from_slice(&[0x5a; 16]);
+        let crc = crc32(&buf[0..48]);
+        buf[48..52].copy_from_slice(&crc.to_le_bytes());
+        let header = Header::from_buf(buf).unwrap();
+        assert_eq!(header.icon(), None);
+        assert_eq!(header.commit_start(), 64);
+
+        let mut trailer = header.trailer(&[0; 512]).to_buf();
+        trailer[24..40].copy_from_slice(&[0x5a; 16]);
+        let crc = crc32(&trailer[0..44]);
+        trailer[44..48].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(Trailer::from_buf(&trailer).unwrap().icon_length, 0);
+    }
+
+    #[test]
+    fn writers_repair_a_torn_header_with_its_icon() {
+        let bytes = build_pack_with_icon(MEDIA, ICON, INDEX);
+        let mut torn = bytes.clone();
+        torn[40..HEADER_SIZE].fill(0);
+        let mut file = pack_file(&torn);
+        let opened = open_for_writing(&mut file).unwrap();
+        assert!(opened.repaired);
+        assert_eq!(opened.header.icon_length, ICON.len() as u64);
+        assert_eq!(file_bytes(&mut file), bytes);
+        assert_eq!(read_icon(&mut file).unwrap().as_deref(), Some(ICON));
+    }
+
+    #[test]
+    fn write_commit_puts_the_icon_before_the_index() {
+        let mut file = pack_file(&build_pack(MEDIA, INDEX));
+        let opened = open_for_writing(&mut file).unwrap();
+        let end = file.seek(SeekFrom::End(0)).unwrap();
+        let next = opened.header.next_commit(end, ICON.len() as u64, 9);
+        assert_eq!(next.commit_start(), end);
+        write_commit(&mut file, &next, ICON, b"new index").unwrap();
+        write_header(&mut file, &next).unwrap();
+        let (header, index) = read_index(&mut file).unwrap();
+        assert_eq!(header, next);
+        assert_eq!(index, b"new index");
+        assert_eq!(read_icon(&mut file).unwrap().as_deref(), Some(ICON));
+    }
+
+    #[test]
+    fn a_pack_without_an_icon_falls_back_to_its_splash_then_its_first_image() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&mut connection).unwrap();
+        // Media from offset 64: each file's bytes, then its thumbnail.
+        let media: &[(&str, &[u8], &[u8])] = &[
+            ("audio", b"aaaa", b""),
+            ("video", b"vvvv", b"video thumb"),
+            ("image", b"iiii", b"image thumb"),
+            ("image", b"jjjj", b"second image thumb"),
+        ];
+        let mut bytes = Vec::new();
+        for (id, (kind, content, thumbnail)) in media.iter().enumerate() {
+            let offset = HEADER_SIZE + bytes.len();
+            bytes.extend_from_slice(content);
+            bytes.extend_from_slice(thumbnail);
+            connection
+                .execute(
+                    "INSERT INTO media (id, file_name, file_type, \"offset\", length, hash,
+                                        thumbnail_length)
+                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    params![
+                        id as u64 + 1,
+                        format!("{id}"),
+                        kind,
+                        offset as u64,
+                        content.len() as u64,
+                        vec![id as u8],
+                        (!thumbnail.is_empty()).then_some(thumbnail.len() as u64)
+                    ],
+                )
+                .unwrap();
+        }
+        let mut file = io::Cursor::new(build_pack(&bytes, b"index"));
+        assert_eq!(
+            fallback_picture(&mut file, &connection).unwrap().as_deref(),
+            Some(&b"image thumb"[..]),
+            "the first image, before an earlier video"
+        );
+        connection
+            .execute(
+                "UPDATE behaviour_content SET splash = 4 WHERE singleton = 1",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            fallback_picture(&mut file, &connection).unwrap().as_deref(),
+            Some(&b"second image thumb"[..]),
+            "the splash first"
+        );
+        connection
+            .execute("DELETE FROM media WHERE file_type = 'image'", [])
+            .unwrap();
+        assert_eq!(
+            fallback_picture(&mut file, &connection).unwrap(),
+            None,
+            "an unrelated video isn't a fallback image"
+        );
+        connection
+            .execute(
+                "UPDATE behaviour_content SET splash = 2 WHERE singleton = 1",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            fallback_picture(&mut file, &connection).unwrap().as_deref(),
+            Some(&b"video thumb"[..]),
+            "a recommended video can still supply its thumbnail"
+        );
+        connection
+            .execute("DELETE FROM media WHERE file_type != 'audio'", [])
+            .unwrap();
+        assert_eq!(fallback_picture(&mut file, &connection).unwrap(), None);
+    }
+
+    #[cfg(feature = "icon-png")]
+    #[test]
+    fn an_icon_becomes_a_png_for_notifications() {
+        let mut webp = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            600,
+            600,
+            image::Rgba([200, 0, 50, 255]),
+        ))
+        .write_to(&mut io::Cursor::new(&mut webp), image::ImageFormat::WebP)
+        .unwrap();
+        let png = icon_png(&webp, 256).unwrap();
+        let decoded = image::load_from_memory(&png).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (256, 256));
+        assert!(icon_png(b"not a webp", 256).is_err());
+    }
+
+    #[cfg(feature = "thumbnailer")]
+    #[test]
+    fn thumbnailer_uses_header_icon_without_index_and_in_memory_fallback() {
+        let source = image::RgbaImage::from_pixel(96, 48, image::Rgba([200, 0, 50, 255]));
+        let mut webp = Vec::new();
+        image::DynamicImage::ImageRgba8(source)
+            .write_to(&mut io::Cursor::new(&mut webp), image::ImageFormat::WebP)
+            .unwrap();
+        // Deliberately not SQLite: explicit icons must never need the index.
+        let mut file = io::Cursor::new(build_pack_with_icon(&[], &webp, b"not sqlite"));
+        let png = thumbnail(&mut file, 32).unwrap().unwrap();
+        let decoded = image::load_from_memory(&png).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (32, 16));
+        let mut connection = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&mut connection).unwrap();
+        connection.execute("INSERT INTO media (id, file_name, file_type, \"offset\", length, hash, thumbnail_length) VALUES (1, 'image', 'image', 64, 0, x'01', ?)", [webp.len() as u64]).unwrap();
+        let index = connection.serialize(rusqlite::MAIN_DB).unwrap();
+        let mut file = io::Cursor::new(build_pack(&webp, &index));
+        assert_eq!(thumbnail(&mut file, 32).unwrap(), Some(png));
+        // No picture means no output; broken headers and unreasonable sizes are refused.
+        connection.execute("DELETE FROM media", []).unwrap();
+        let index = connection.serialize(rusqlite::MAIN_DB).unwrap();
+        let mut file = io::Cursor::new(build_pack(&[], &index));
+        assert!(thumbnail(&mut file, 32).unwrap().is_none());
+        let mut file = io::Cursor::new(build_pack_with_icon(&[], &webp, b"not sqlite"));
+        assert!(thumbnail(&mut file, 0).is_err());
+        file.get_mut()[48] ^= 1;
+        assert!(thumbnail(&mut file, 32).is_err());
+    }
+
+    #[test]
+    fn the_index_records_the_icon() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&mut connection).unwrap();
+        Metadata::default().insert(&connection).unwrap();
+        assert_eq!(index_icon(&connection).unwrap(), None);
+        assert!(set_index_icon(&connection, Some(ICON)).unwrap());
+        assert!(!set_index_icon(&connection, Some(ICON)).unwrap());
+        assert_eq!(index_icon(&connection).unwrap().as_deref(), Some(ICON));
+        assert!(set_index_icon(&connection, None).unwrap());
+        assert_eq!(index_icon(&connection).unwrap(), None);
     }
 
     #[test]

@@ -53,7 +53,7 @@ fn conversion_initialization_does_not_occupy_undo_history() {
             description: Some("Converted description".to_string()),
             ..Metadata::default()
         };
-        pack.initialize_from_conversion(converted.clone(), metadata.clone())
+        pack.initialize_from_conversion(converted.clone(), metadata.clone(), None)
             .await
             .unwrap();
 

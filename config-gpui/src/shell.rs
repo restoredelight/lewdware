@@ -49,6 +49,11 @@ impl Shell {
         }
     }
 
+    pub fn open_files(&self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        self.store
+            .update(cx, |store, cx| store.open_files(paths, cx));
+    }
+
     /// The active page's view, created the first time its tab is shown.
     fn page(
         &mut self,

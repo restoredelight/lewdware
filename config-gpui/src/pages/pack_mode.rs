@@ -937,24 +937,18 @@ impl PackModePage {
                 let description = metadata.and_then(|m| m.description.clone());
                 let picker = entity.clone();
 
+                let picture = pack_picture(
+                    store.pack.as_ref().and_then(|pack| pack.picture.as_ref()),
+                    &name,
+                    PACK_PICTURE,
+                );
+
                 ui::card()
                     .flex_row()
                     .items_start()
                     .gap_4()
                     .p_4()
-                    .child(
-                        div()
-                            .size(px(40.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme::RADIUS_MD)
-                            .bg(c(theme::SURFACE_RAISED))
-                            .text_size(px(20.))
-                            .text_color(c(theme::MUTED))
-                            .child(IconName::FolderOpen),
-                    )
+                    .child(picture)
                     .child(
                         div()
                             .flex_1()
@@ -1364,4 +1358,58 @@ impl Render for PackModePage {
             ))
             .children(dialog)
     }
+}
+
+/// The pack card's picture, square.
+const PACK_PICTURE: f32 = 56.;
+
+/// What stands for a pack (`design/pack-icons.md`, "Packs without one"): its icon, else a
+/// thumbnail from it, else the first letter of its `title`.
+pub(crate) fn pack_picture(
+    picture: Option<&crate::backend::pack::PackPicture>,
+    title: &str,
+    size: f32,
+) -> AnyElement {
+    let frame = div()
+        .size(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .rounded(theme::RADIUS_MD)
+        .border_1()
+        .border_color(c(theme::BORDER));
+    match picture {
+        Some(picture) => frame
+            .bg(c(theme::BG))
+            .child(
+                gpui_kit::img(picture.image.clone())
+                    .size_full()
+                    // A stand-in thumbnail isn't square: fill the frame rather than letterbox.
+                    .object_fit(if picture.is_icon {
+                        gpui_kit::ObjectFit::Contain
+                    } else {
+                        gpui_kit::ObjectFit::Cover
+                    }),
+            )
+            .into_any_element(),
+        // Raised rather than carmine: the fill is the one primary action's (`DESIGN.md`).
+        None => frame
+            .bg(c(theme::SURFACE_RAISED))
+            .text_size(px(size * 0.45))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c(theme::TEXT))
+            .child(monogram(title))
+            .into_any_element(),
+    }
+}
+
+/// The title's first letter, upper-cased, or "?" for a title without one.
+fn monogram(title: &str) -> String {
+    title
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "?".to_string())
 }

@@ -1,4 +1,5 @@
-//! The Metadata view: the pack's title, creator, name, description and version. Ported from
+//! The Metadata view: the pack's icon (`super::icon`), title, creator, name, description and
+//! version. Ported from
 //! `pack-editor/src/lib/Options.svelte`.
 //!
 //! The name is the pack's identity (`design/identity.md`): what players' settings and saved
@@ -66,6 +67,7 @@ impl Field {
 
 pub struct MetadataView {
     editor: Entity<Editor>,
+    icon: Entity<super::icon::IconView>,
     title: Entity<InputState>,
     creator: Entity<InputState>,
     name: Entity<InputState>,
@@ -159,8 +161,10 @@ impl MetadataView {
             subscriptions.extend(ui::track_focus_of(input, window, cx));
         }
         subscriptions.extend(ui::track_focus_of(&description, window, cx));
+        let icon = cx.new(|cx| super::icon::IconView::new(editor.clone(), window, cx));
         Self {
             editor,
+            icon,
             title,
             creator,
             name,
@@ -443,6 +447,7 @@ impl Render for MetadataView {
             .flex()
             .flex_col()
             .gap_3()
+            .child(self.icon.clone())
             .child(self.line_field(Field::Title, "Title", window, cx))
             .child(self.line_field(Field::Creator, "Creator", window, cx))
             .child(self.name_field(window, cx))

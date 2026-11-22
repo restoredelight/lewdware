@@ -46,6 +46,7 @@ impl MediaPack {
         &self,
         behaviour: Behaviour,
         metadata: Metadata,
+        icon: Option<Vec<u8>>,
     ) -> Result<()> {
         let metadata_for_db = metadata.clone();
         self.db_execute(move |mut connection| {
@@ -53,6 +54,7 @@ impl MediaPack {
                 connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             write_behaviour(&tx, &behaviour)?;
             metadata_for_db.update(&tx)?;
+            shared::pack::set_index_icon(&tx, icon.as_deref())?;
             tx.commit()?;
             Ok(())
         })

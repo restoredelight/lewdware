@@ -6,6 +6,7 @@
 //! Read `shared-ui/DESIGN.md` before changing anything here.
 
 pub mod busy;
+pub mod documents;
 pub mod icons;
 pub mod runtime;
 pub mod theme;

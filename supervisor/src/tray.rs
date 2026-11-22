@@ -33,6 +33,8 @@ pub enum TrayItem {
     /// A disabled first line: what the schedule is doing right now. Never a firing time for a rate
     /// rule -- the same "schedule is public, the roll is secret" rule the config app follows.
     Status(String),
+    /// Pack identity; backends read/cache its presentation outside the control thread.
+    Pack(std::path::PathBuf),
     Separator,
     Action {
         label: String,
@@ -180,6 +182,16 @@ fn to_ksni_item(item: &TrayItem) -> ksni::MenuItem<LewdwareTray> {
 
     match item {
         TrayItem::Separator => ksni::MenuItem::Separator,
+        TrayItem::Pack(path) => StandardItem {
+            label: path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            enabled: false,
+            ..Default::default()
+        }
+        .into(),
         TrayItem::Status(text) => StandardItem {
             label: text.clone(),
             enabled: false,
@@ -273,6 +285,15 @@ fn build_menu(
         let entry: Box<dyn IsMenuItem> = match item {
             TrayItem::Separator => Box::new(PredefinedMenuItem::separator()),
             TrayItem::Status(text) => Box::new(MenuItem::new(text, false, None)),
+            TrayItem::Pack(path) => {
+                let (title, icon) = pack_menu_picture(path);
+                Box::new(tray_icon::menu::IconMenuItem::new(
+                    title.replace('&', "&&"),
+                    false,
+                    icon,
+                    None,
+                ))
+            }
             TrayItem::Action { label, action } => {
                 let entry = MenuItem::new(label, true, None);
                 ids.insert(entry.id().clone(), *action);
@@ -293,6 +314,57 @@ fn build_menu(
         let _ = menu.append(&*entry);
     }
     menu
+}
+
+/// Cached per path and committed sequence; decoding and SQLite stay on the tray thread.
+#[cfg(not(target_os = "linux"))]
+fn pack_menu_picture(path: &std::path::Path) -> (String, Option<tray_icon::menu::Icon>) {
+    use std::io::Read;
+    type Picture = (String, Option<tray_icon::menu::Icon>);
+    std::thread_local! {
+        static CACHE: std::cell::RefCell<Option<(std::path::PathBuf, u64, Picture)>> = const { std::cell::RefCell::new(None) };
+    }
+    let seq = (|| {
+        let mut bytes = [0; shared::pack::HEADER_SIZE];
+        std::fs::File::open(path)
+            .ok()?
+            .read_exact(&mut bytes)
+            .ok()?;
+        shared::pack::Header::from_buf(bytes)
+            .ok()
+            .map(|header| header.seq)
+    })();
+    if let Some(seq) = seq {
+        if let Some(picture) = CACHE.with(|cache| {
+            cache
+                .borrow()
+                .as_ref()
+                .filter(|(cached, version, _)| cached == path && *version == seq)
+                .map(|(_, _, picture)| picture.clone())
+        }) {
+            return picture;
+        }
+    }
+    let title = shared::pack::read_metadata_at(path)
+        .map(|metadata| metadata.title)
+        .unwrap_or_else(|_| {
+            path.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        });
+    let icon = (|| {
+        let mut file = std::fs::File::open(path).ok()?;
+        let png = shared::pack::thumbnail(&mut file, 32).ok()??;
+        let image = image::load_from_memory(&png).ok()?.into_rgba8();
+        let (width, height) = image.dimensions();
+        tray_icon::menu::Icon::from_rgba(image.into_raw(), width, height).ok()
+    })();
+    let picture = (title, icon);
+    if let Some(seq) = seq {
+        CACHE.with(|cache| *cache.borrow_mut() = Some((path.to_path_buf(), seq, picture.clone())));
+    }
+    picture
 }
 
 /// Runs the OS event loop on the calling thread (which must be the main thread), applying every

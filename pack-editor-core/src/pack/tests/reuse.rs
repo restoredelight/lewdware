@@ -23,7 +23,22 @@ fn header(index_offset: u64, index_length: u64) -> Header {
         seq: 3,
         index_offset,
         index_length,
+        icon_length: 0,
     }
+}
+
+/// The previous commit's icon sits before its index, so a reused index has to fit before that.
+#[test]
+fn a_reused_index_goes_before_the_previous_icon() {
+    let trailer = TRAILER_SIZE as u64;
+    let previous = Header {
+        icon_length: 100,
+        ..header(1000, 200)
+    };
+    let needed = RangeSet::from_ranges([(64, 500)]);
+    // 500..900 is free, then the previous icon.
+    assert_eq!(reuse_offset(&previous, &needed, 400 - trailer), Some(500));
+    assert_eq!(reuse_offset(&previous, &needed, 401 - trailer), None);
 }
 
 #[test]

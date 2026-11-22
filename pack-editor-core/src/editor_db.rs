@@ -27,12 +27,14 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0002_pack_name.sql"),
     include_str!("migrations/0003_live_media.sql"),
     include_str!("migrations/0004_media_origin.sql"),
+    include_str!("migrations/0005_pack_icon.sql"),
+    include_str!("../../shared/src/migrations/0005_recommended_timeline.sql"),
 ];
 
 /// `pack_metadata`'s columns, named rather than `*`: a column added by a migration goes at the
 /// end, so a fresh database and a migrated one don't agree on the order.
 const PACK_METADATA_COLUMNS: &str = "singleton, name, title, creator, description, version, \
-     recommended_mode_kind, recommended_mode_id";
+     recommended_mode_kind, recommended_mode_id, icon";
 
 /// A working copy made by a development build from before the migrations were squashed (step
 /// 10b), recognised by the `editor_migrations` table those builds kept. Nothing migrates it:
@@ -434,6 +436,45 @@ pub fn generation_of(runtime: &Connection) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn importing_a_pack_with_the_old_experience_recommendation() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime_path = directory.path().join("old.db");
+        let runtime = Connection::open(&runtime_path).unwrap();
+        runtime
+            .execute_batch(
+                &concat!(
+                    include_str!("../../shared/src/migrations/0001_init_schema.sql"),
+                    include_str!("../../shared/src/migrations/behaviour_schema.sql"),
+                )
+                .replace("'timeline'", "'experience'"),
+            )
+            .unwrap();
+        runtime
+            .execute_batch(
+                "CREATE TABLE migrations (migration_index INTEGER NOT NULL);
+                 INSERT INTO migrations VALUES (1);
+                 INSERT INTO pack_metadata (singleton, name, recommended_mode_kind)
+                 VALUES (1, 'Old pack', 'experience');",
+            )
+            .unwrap();
+        drop(runtime);
+        let mut editor = Connection::open(directory.path().join("editor.db")).unwrap();
+        import_runtime(&mut editor, &runtime_path).unwrap();
+        let metadata = Metadata::read(&editor).unwrap();
+        assert_eq!(metadata.title, "Old pack");
+        assert_eq!(
+            metadata.recommended_mode,
+            Some(shared::pack::RecommendedMode::Timeline)
+        );
+        let exported = directory.path().join("exported.db");
+        export_runtime(&editor, &exported, "test-generation").unwrap();
+        assert_eq!(
+            Metadata::read(&Connection::open(exported).unwrap()).unwrap(),
+            metadata
+        );
+    }
 
     #[test]
     fn initialize_is_idempotent() {

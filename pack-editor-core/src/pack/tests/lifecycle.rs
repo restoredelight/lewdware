@@ -650,6 +650,71 @@ fn an_edgeware_zip_becomes_a_named_draft_with_media_waiting() {
     })
 }
 
+/// A one-picture `.ico` of `size`×`size`, as a 32-bit BMP (with the AND mask ICO wants).
+fn ico(size: u32) -> Vec<u8> {
+    let pixels = size * size * 4;
+    let mask = size.div_ceil(32) * 4 * size;
+    let dib_len = 40 + pixels + mask;
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+    let byte = |n: u32| if n >= 256 { 0 } else { n as u8 };
+    out.extend_from_slice(&[byte(size), byte(size), 0, 0, 1, 0, 32, 0]);
+    out.extend_from_slice(&dib_len.to_le_bytes());
+    out.extend_from_slice(&22u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(size as i32).to_le_bytes());
+    out.extend_from_slice(&(2 * size as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&[0; 24]);
+    for i in 0..size * size {
+        out.extend_from_slice(&[(i % 251) as u8, 80, 200, 255]);
+    }
+    out.extend(std::iter::repeat_n(0, mask as usize));
+    out
+}
+
+#[test]
+fn an_edgeware_icon_becomes_the_pack_icon_unless_it_is_tiny_or_unreadable() {
+    smol::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let info: (&str, &[u8]) = ("info.json", br#"{"name": "Iconic"}"#);
+        let draft_icon = |ico: Vec<u8>| {
+            let (dir, data) = (dir.path().to_path_buf(), data.path().to_path_buf());
+            async move {
+                let source = dir.join("pack.zip");
+                edgeware_zip(&source, &[info, ("icon.ico", &ico), ("img/a.png", b"x")]);
+                let draft = create_from_edgeware(&source, &data).await.unwrap();
+                let warned = !draft.warnings.is_empty();
+                let session = blocking::unblock(move || Session::open(Arc::new(draft.pack)))
+                    .await
+                    .unwrap();
+                assert!(
+                    !session.history().can_undo,
+                    "the icon isn't an edit to undo"
+                );
+                (session.icon().unwrap(), warned)
+            }
+        };
+
+        let (icon, _) = draft_icon(ico(64)).await;
+        let icon = icon.expect("a 64px icon is kept");
+        assert!(shared::pack::is_webp(&icon));
+        let decoded = image::load_from_memory(&icon).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (64, 64));
+
+        assert_eq!(
+            draft_icon(ico(16)).await,
+            (None, false),
+            "too small to keep"
+        );
+        let (icon, warned) = draft_icon(b"not an icon".to_vec()).await;
+        assert_eq!(icon, None);
+        assert!(warned, "an unreadable icon is a warning");
+    })
+}
+
 #[test]
 fn a_zip_that_isnt_a_pack_leaves_no_draft() {
     smol::block_on(async {

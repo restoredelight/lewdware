@@ -28,6 +28,9 @@ pub enum MetadataField {
     Description(Option<String>),
     Version(Option<String>),
     RecommendedMode(Option<RecommendedMode>),
+    /// The pack's icon: a square WebP of at most 512×512, as [`crate::icon`] renders it. `None`
+    /// removes it.
+    Icon(Option<Vec<u8>>),
 }
 
 impl MetadataField {
@@ -39,6 +42,8 @@ impl MetadataField {
             Self::Description(_) => "Edit pack description",
             Self::Version(_) => "Edit pack version",
             Self::RecommendedMode(_) => "Set recommended mode",
+            Self::Icon(Some(_)) => "Set pack icon",
+            Self::Icon(None) => "Remove pack icon",
         }
     }
 
@@ -63,6 +68,10 @@ impl MetadataField {
             Self::Description(value) => MetadataEdit::Description(optional(value)),
             Self::Version(value) => MetadataEdit::Version(optional(value)),
             Self::RecommendedMode(value) => MetadataEdit::RecommendedMode(value),
+            Self::Icon(Some(icon)) if !shared::pack::is_webp(&icon) => {
+                bail!("A pack icon has to be a WebP image.")
+            }
+            Self::Icon(icon) => MetadataEdit::Icon(icon),
         })
     }
 }
@@ -101,6 +110,11 @@ pub fn set_metadata(store: &impl Store, field: MetadataField) -> Result<bool> {
     let label = field.label();
     let edit = field.into_edit()?;
     store.write(label, 0, &[], |tx| edit.write(tx))
+}
+
+/// The pack's icon (`design/pack-icons.md`), if it has one.
+pub fn icon(connection: &Connection) -> Result<Option<Vec<u8>>> {
+    Ok(shared::pack::index_icon(connection)?)
 }
 
 /// Brings the pack's cached metadata (its name, for the toolbar, recents and the window title) in

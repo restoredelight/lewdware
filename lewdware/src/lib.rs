@@ -140,6 +140,9 @@ pub fn run() -> Result<u8> {
     if let Some(mode) = overrides.mode {
         config.mode = mode;
     }
+    if let Some(path) = &config.pack_path {
+        let _ = utils::SESSION_PACK.set(path.clone());
+    }
 
     // Published before any media can start, since it is read once and cached the first time a sink
     // is opened.

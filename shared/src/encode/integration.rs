@@ -735,3 +735,126 @@ fn detected_encoder_works() {
         "SVT-AV1 always works"
     );
 }
+
+/// The size of a WebP's picture, decoded.
+fn webp_size(bytes: &[u8]) -> (u32, u32) {
+    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP)
+        .expect("a decodable WebP");
+    (decoded.width(), decoded.height())
+}
+
+/// Icons are square, at most 512, from the middle unless told otherwise; an `.ico` (an Edgeware
+/// pack's icon) works too; videos (including renamed ones) are refused.
+#[test]
+#[ignore]
+fn icons_are_square_webps_of_at_most_512() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    ffmpeg(
+        d,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=900x600",
+            "-frames:v",
+            "1",
+            "wide.png",
+        ],
+    );
+    ffmpeg(
+        d,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=64x48",
+            "-frames:v",
+            "1",
+            "small.png",
+        ],
+    );
+    ffmpeg(
+        d,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=48x48",
+            "-frames:v",
+            "1",
+            "icon.ico",
+        ],
+    );
+    ffmpeg(
+        d,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=10",
+            "-t",
+            "1",
+            "clip.mp4",
+        ],
+    );
+
+    assert_eq!(picture_size(&d.join("wide.png")).unwrap(), (900, 600));
+    let wide = icon_webp(&d.join("wide.png"), None).unwrap();
+    assert!(is_webp(&wide));
+    assert_eq!(webp_size(&wide), (512, 512));
+
+    let cropped = icon_webp(
+        &d.join("wide.png"),
+        Some(IconCrop {
+            x: 800,
+            y: 0,
+            size: 200,
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        webp_size(&cropped),
+        (200, 200),
+        "moved back inside, not scaled up"
+    );
+
+    let small = icon_webp(&d.join("small.png"), None).unwrap();
+    assert_eq!(
+        webp_size(&small),
+        (48, 48),
+        "a small source keeps its own size"
+    );
+
+    let ico = icon_webp(&d.join("icon.ico"), None).unwrap();
+    assert_eq!(webp_size(&ico), (48, 48));
+
+    assert!(icon_webp(&d.join("clip.mp4"), None).is_err());
+    std::fs::copy(d.join("clip.mp4"), d.join("renamed.png")).unwrap();
+    assert!(picture_size(&d.join("renamed.png")).is_err());
+}
+
+#[test]
+fn icon_crops_centre_and_clamp() {
+    assert_eq!(
+        IconCrop::centred(900, 600),
+        IconCrop {
+            x: 150,
+            y: 0,
+            size: 600
+        }
+    );
+    assert_eq!(
+        IconCrop {
+            x: 10,
+            y: 990,
+            size: 2000
+        }
+        .clamped(300, 1000),
+        IconCrop {
+            x: 0,
+            y: 700,
+            size: 300
+        }
+    );
+}

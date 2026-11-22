@@ -162,6 +162,7 @@ struct Autosave {
 }
 
 pub struct Root {
+    pending_document: Option<PathBuf>,
     screen: Screen,
     recents: Vec<RecentPack>,
     /// A failure from the start screen (opening, creating). The editor shows its own.
@@ -199,6 +200,7 @@ impl Root {
         });
 
         let mut this = Self {
+            pending_document: None,
             screen: Screen::Start,
             recents: Vec::new(),
             error: None,
@@ -344,6 +346,42 @@ impl Root {
     }
 
     // ── Opening ─────────────────────────────────────────────────────────────────────────────
+
+    pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor().is_some_and(|editor| {
+            editor
+                .read(cx)
+                .pack()
+                .path()
+                .is_some_and(|current| current == path)
+        }) {
+            return;
+        }
+        // This is a single-document editor. A newer request supersedes a queued request;
+        // the current document always goes through the same close/save flow as Ctrl+W.
+        self.pending_document = Some(path);
+        self.advance_document(window, cx);
+        cx.notify();
+    }
+
+    fn advance_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_document.is_none() {
+            return;
+        }
+        if matches!(self.screen, Screen::Start) {
+            let path = self.pending_document.take().unwrap();
+            self.open(Source::Path(path), window, cx);
+        } else if self.confirm_close.is_none() && self.autosave.then_close.is_none() {
+            if let Some(editor) = self.editor() {
+                if editor.read(cx).saving.is_some() || editor.read(cx).importing() {
+                    return;
+                }
+                self.after_commit(window, cx, |this, window, cx| {
+                    this.request_close(CloseIntent::Pack, window, cx)
+                });
+            }
+        }
+    }
 
     fn open(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.screen, Screen::Start) {
@@ -1104,6 +1142,7 @@ impl Root {
         let name = self.editor()?.read(cx).pack().title();
         let dismiss = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.confirm_close = None;
+            this.pending_document = None;
             window.focus(&this.focus, cx);
             cx.notify();
         };
@@ -1218,6 +1257,7 @@ impl Root {
 }
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.advance_document(window, cx);
         let body = match &self.screen {
             Screen::Start => self.start_screen(cx).into_any_element(),
             Screen::Busy(message) => div()

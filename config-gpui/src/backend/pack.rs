@@ -36,6 +36,29 @@ pub struct LoadedPack {
     /// The pack's behaviour.json, or empty. Only the built-in default modes consult it.
     pub behaviour: Behaviour,
     pub recommended_mode: Option<RecommendedMode>,
+    /// What stands for the pack where it's shown (`design/pack-icons.md`): its icon, else a
+    /// thumbnail from it. `None` gets the title's first letter instead.
+    pub picture: Option<PackPicture>,
+}
+
+/// A WebP that stands for a pack.
+#[derive(Clone)]
+pub struct PackPicture {
+    pub image: std::sync::Arc<gpui_kit::Image>,
+    /// The pack's own icon, rather than a thumbnail standing in for one.
+    pub is_icon: bool,
+}
+
+impl PackPicture {
+    fn webp(bytes: Vec<u8>, is_icon: bool) -> Self {
+        Self {
+            image: std::sync::Arc::new(gpui_kit::Image::from_bytes(
+                gpui_kit::ImageFormat::Webp,
+                bytes,
+            )),
+            is_icon,
+        }
+    }
 }
 
 impl LoadedPack {
@@ -128,7 +151,8 @@ impl PackProblem {
 }
 
 pub fn load_pack(path: PathBuf) -> anyhow::Result<LoadedPack> {
-    let (_, index) = read_index(std::fs::File::open(&path)?)?;
+    let mut file = std::fs::File::open(&path)?;
+    let (header, index) = read_index(&mut file)?;
 
     let mut db_file = NamedTempFile::new()?;
     db_file.as_file_mut().write_all(&index)?;
@@ -156,8 +180,19 @@ pub fn load_pack(path: PathBuf) -> anyhow::Result<LoadedPack> {
         .inspect_err(|error| tracing::warn!("Could not read the pack's behaviour: {error}"))
         .unwrap_or_default();
 
+    // Only for show: a pack whose picture can't be read still opens.
+    let picture = match shared::pack::read_icon_of(&mut file, &header) {
+        Ok(Some(icon)) => Some(PackPicture::webp(icon, true)),
+        _ => shared::pack::fallback_picture(&mut file, &conn)
+            .inspect_err(|error| tracing::warn!("Could not read the pack's picture: {error}"))
+            .ok()
+            .flatten()
+            .map(|thumbnail| PackPicture::webp(thumbnail, false)),
+    };
+
     Ok(LoadedPack {
         _db_file: db_file,
+        picture,
         recommended_mode: metadata.recommended_mode.clone(),
         metadata,
         modes,

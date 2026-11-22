@@ -1,0 +1,9 @@
+[package]
+name = "lewdware-thumbnailer"
+version.workspace = true
+edition = "2024"
+description = "Freedesktop thumbnails for Lewdware packs, without the app or FFmpeg"
+
+[dependencies]
+anyhow = "1"
+shared = { path = "../shared", features = ["thumbnailer"] }

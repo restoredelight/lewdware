@@ -21,6 +21,7 @@ OutputBaseFilename=lewdware_{#AppVersion}_x86_64
 Compression=lzma2/max
 SolidCompression=yes
 ChangesEnvironment=yes
+ChangesAssociations=yes
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
 SetupIconFile=..\..\assets\icons\icon.ico
@@ -51,6 +52,8 @@ Type: files; Name: "{app}\swresample-*.dll"
 Type: files; Name: "{app}\dav1d.dll"
 
 [Files]
+Source: "..\..\assets\icons\documents\pack.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
+Source: "..\..\assets\icons\documents\mode.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
 ; Licences. MIT's own terms require its notice to accompany copies of the software (it is also
 ; shown during install, above); the LGPL requires its text to accompany the FFmpeg statically
 ; linked into the core; the OFL requires the same of the fonts the apps embed.
@@ -92,6 +95,18 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "addtopath"; Description: "Add 'lw' CLI to the user PATH environment variable"; GroupDescription: "Environment Setup:"
 
 [Registry]
+; File associations match this per-user installation. Removing a ProgID removes its verbs.
+Root: HKCU; Subkey: "Software\Classes\.lwpack"; ValueType: string; ValueName: ""; ValueData: "Lewdware.Pack"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\Lewdware.Pack"; ValueType: string; ValueName: ""; ValueData: "Lewdware pack"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Lewdware.Pack\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\icons\pack.ico"",0"
+Root: HKCU; Subkey: "Software\Classes\Lewdware.Pack\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\lewdware.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\.lwmode"; ValueType: string; ValueName: ""; ValueData: "Lewdware.Mode"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\Lewdware.Mode"; ValueType: string; ValueName: ""; ValueData: "Lewdware mode"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Lewdware.Mode\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\icons\mode.ico"",0"
+Root: HKCU; Subkey: "Software\Classes\Lewdware.Mode\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\lewdware.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\Lewdware.Pack\shell\edit"; ValueType: string; ValueData: "Edit in Pack Editor"
+Root: HKCU; Subkey: "Software\Classes\Lewdware.Pack\shell\edit\command"; ValueType: string; ValueData: """{app}\lewdware-pack-editor.exe"" ""%1"""
+
 ; Update the User PATH variable to expose 'lw' CLI
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Flags: preservestringtype; Tasks: addtopath; Check: NeedsAddPath
 
