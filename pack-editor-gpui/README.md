@@ -128,9 +128,15 @@ bounded file handles from the model, including saved archives, rather than start
 6. Port what's missing and work through the caveats below. Beyond "Not ported yet", the Tauri
    editor also had an **update check** (`commands/update.rs`, against
    `docs/src/data/pack-editor-latest.json`) that this one doesn't.
-7. Build each installer once and install it. One upgrade question to check on Windows: the old
-   Tauri `.msi` install isn't removed by the new installer (only the Inno Setup one is), so both
-   show in Apps until the user uninstalls the old one.
+7. Build each installer once and install it. On Windows, `installer.iss`
+   (`RemoveOldTauriInstalls`) now finds the old Tauri `.msi` installs of the config app and the
+   pack editor (uninstall keys with `WindowsInstaller=1` and DisplayName `Lewdware` /
+   `Lewdware Pack Editor`) and removes them with `msiexec /x ... /qn`, elevated (one UAC prompt)
+   when they were installed per machine. **Not yet run on a real machine.** To check: install an
+   old Tauri `.msi` (build one from git history before `6f80fd0`), confirm both entries in Apps,
+   run the new installer (also try `/VERYSILENT`), and confirm the old entries and
+   `C:\Program Files\Lewdware*` are gone and only one Lewdware remains. Declining the UAC
+   prompt must still finish the install; `/LOG=install.log` shows what happened.
 
 ## Known caveats
 

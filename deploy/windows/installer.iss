@@ -141,9 +141,85 @@ begin
   Sleep(500);
 end;
 
+// The Tauri versions of the config app and pack editor shipped as .msi installers (WiX), which
+// this installer knows nothing about: left alone, both appear in Apps & features next to the new
+// install. Their Apps entries are the MSI's uninstall keys, named by the product code, with the
+// Tauri `productName` as DisplayName ("Lewdware" for the config app, "Lewdware Pack Editor") and
+// WindowsInstaller=1. An Inno install is named `<AppId>_is1` and has no WindowsInstaller value, so
+// it can't be mistaken for one of these.
+function IsOldTauriMsi(Root: Integer; const KeyName: String): Boolean;
+var
+  Key, DisplayName: String;
+  IsMsi: Cardinal;
+begin
+  Result := False;
+  if (Length(KeyName) < 3) or (KeyName[1] <> '{') then
+    Exit;
+  Key := 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\' + KeyName;
+  if not RegQueryDWordValue(Root, Key, 'WindowsInstaller', IsMsi) or (IsMsi <> 1) then
+    Exit;
+  if not RegQueryStringValue(Root, Key, 'DisplayName', DisplayName) then
+    Exit;
+  Result := (CompareText(DisplayName, 'Lewdware') = 0)
+    or (CompareText(DisplayName, 'Lewdware Pack Editor') = 0);
+end;
+
+// Silently uninstalls one old MSI. A per-machine one (HKLM) needs administrator rights, which this
+// per-user installer doesn't have, so it is run elevated (one UAC prompt per product); a per-user
+// one (HKCU) isn't. Failure is logged and otherwise ignored: the user keeps a duplicate Apps entry,
+// but the install itself must not fail over it.
+procedure UninstallOldMsi(Root: Integer; const ProductCode: String);
+var
+  Params: String;
+  ResultCode: Integer;
+  Started: Boolean;
+begin
+  Params := '/x ' + ProductCode + ' /qn /norestart';
+  Log('Removing the old Tauri install ' + ProductCode);
+  if (Root = HKLM64) or (Root = HKLM32) then
+    Started := ShellExec('runas', ExpandConstant('{sys}\msiexec.exe'), Params, '',
+      SW_HIDE, ewWaitUntilTerminated, ResultCode)
+  else
+    Started := Exec(ExpandConstant('{sys}\msiexec.exe'), Params, '',
+      SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // 3010 = removed, reboot wanted (a file was in use); 1605 = already gone.
+  if not Started then
+    Log('Could not start msiexec (declined?)')
+  else if (ResultCode <> 0) and (ResultCode <> 3010) and (ResultCode <> 1605) then
+    Log('msiexec /x ' + ProductCode + ' failed with ' + IntToStr(ResultCode));
+end;
+
+procedure RemoveOldTauriInstalls();
+var
+  Roots: array[0..3] of Integer;
+  Names: TArrayOfString;
+  Done: TStringList;
+  I, J: Integer;
+begin
+  Roots[0] := HKLM64;
+  Roots[1] := HKLM32;
+  Roots[2] := HKCU64;
+  Roots[3] := HKCU32;
+  Done := TStringList.Create();
+  try
+    for I := 0 to 3 do
+      if RegGetSubkeyNames(Roots[I], 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', Names) then
+        for J := 0 to GetArrayLength(Names) - 1 do
+          // The same product can be visible through two registry views.
+          if IsOldTauriMsi(Roots[I], Names[J]) and (Done.IndexOf(Names[J]) < 0) then
+          begin
+            Done.Add(Names[J]);
+            UninstallOldMsi(Roots[I], Names[J]);
+          end;
+  finally
+    Done.Free();
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopLewdware();
+  RemoveOldTauriInstalls();
   Result := '';
 end;
 
