@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::dpi::LogicalSize;
+#[cfg(target_os = "linux")]
+use winit::dpi::PhysicalPosition;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes, WindowLevel};
 
@@ -14,6 +16,12 @@ use super::opts::WindowOpts;
 /// On Linux we keep two pools (one per X11 visual depth) of hidden Dock-type windows.
 /// Windows are moved offscreen rather than unmapped/destroyed to avoid the KWin strut
 /// relayout freeze that Dock-type windows trigger on both XUnmapWindow and XDestroyWindow.
+/// Where released windows are parked. Physical, not logical: X11 coordinates are 16-bit, so a
+/// logical position this far out wraps around onto the screen once scaled (at 2x, -32000 becomes
+/// -64000, which X reads as 1536 -- leaving the closed window visible, frozen on its last frame).
+#[cfg(target_os = "linux")]
+const PARK_POSITION: PhysicalPosition<i32> = PhysicalPosition::new(-30000, -30000);
+
 #[cfg(target_os = "linux")]
 pub struct WindowPool {
     transparent: Vec<Arc<Window>>,
@@ -60,9 +68,7 @@ impl WindowPool {
 
         // Dropping the window texture before moving the window can
         // cause the window to flash black before dissappearing
-        state
-            .window()
-            .set_outer_position(LogicalPosition::new(-32000i32, -32000i32));
+        state.window().set_outer_position(PARK_POSITION);
         drop(target);
 
         let window = state.into_window();
