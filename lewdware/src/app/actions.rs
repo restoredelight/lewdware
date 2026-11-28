@@ -2,14 +2,15 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::atomic::Ordering;
 
+use winit::dpi::LogicalSize;
 use winit::event_loop::ActiveEventLoop;
 
 use crate::error::{LewdwareError, Result};
-use crate::lua::{AudioAction, ItemAction, ItemId, LuaRequest, WindowAction};
-use crate::media::{MediaError, RequirementId, ResolvedMedia};
+use crate::lua::{AudioAction, ItemAction, ItemId, LayerOp, LuaRequest, WindowAction};
+use crate::media::{MediaError, MediaRequirement, RequirementId, ResolvedMedia};
 
-use super::pending::{PendingItem, PendingItemOpts};
-use super::{ItemSlot, LewdwareApp};
+use super::pending::{PendingItem, PendingItemOpts, RequirementState};
+use super::{ItemSlot, LayerLoad, LewdwareApp};
 
 impl LewdwareApp {
     pub(super) fn process_lua_request(
@@ -91,6 +92,12 @@ impl LewdwareApp {
                 event_loop.exit();
                 return true;
             }
+            LuaRequest::ItemAction {
+                id,
+                action: ItemAction::Window(WindowAction::Layer { tx, layer, op }),
+            } => tx
+                .send(self.apply_layer_op(id, layer, op, event_loop))
+                .is_ok(),
             LuaRequest::ItemAction {
                 id,
                 action: ItemAction::Window(action),
@@ -310,17 +317,7 @@ impl LewdwareApp {
                     };
                     tx.send(value).is_ok()
                 }
-                WindowAction::Layer { tx, layer, op } => {
-                    let applied = match entry.get_mut() {
-                        ItemSlot::Window(popup) => popup.layers_mut().apply(layer, op),
-                        ItemSlot::Pending(item) => item
-                            .opts
-                            .window_mut()
-                            .is_some_and(|pending| pending.layers.apply(layer, op)),
-                        _ => false,
-                    };
-                    tx.send(applied).is_ok()
-                }
+                WindowAction::Layer { .. } => unreachable!("handled by apply_layer_op"),
                 WindowAction::SetTitle { tx, title } => {
                     match entry.get_mut() {
                         ItemSlot::Window(popup) => popup.state.set_title(title),
@@ -512,12 +509,134 @@ impl LewdwareApp {
         }
     }
 
+    /// Apply a layer operation to a window, live or pending, and ask for any image it now needs.
+    /// Returns whether the layer was there to apply it to.
+    pub(super) fn apply_layer_op(
+        &mut self,
+        id: ItemId,
+        layer: u64,
+        op: LayerOp,
+        event_loop: &ActiveEventLoop,
+    ) -> bool {
+        let applied = match self.items.get_mut(&id) {
+            Some(ItemSlot::Window(popup)) => popup.layers_mut().apply(layer, op),
+            Some(ItemSlot::Pending(item)) => item
+                .opts
+                .window_mut()
+                .is_some_and(|pending| pending.layers.apply(layer, op)),
+            _ => false,
+        };
+        if applied {
+            self.request_layer_media(id, event_loop);
+        }
+        applied
+    }
+
+    /// Ask the media manager for the images the window's layers need and nobody has asked for.
+    pub(super) fn request_layer_media(&mut self, id: ItemId, event_loop: &ActiveEventLoop) {
+        let requests = match self.items.get_mut(&id) {
+            Some(ItemSlot::Window(popup)) => {
+                let bound = popup.state.inner_size();
+                popup.layers_mut().take_media_requests(bound)
+            }
+            Some(ItemSlot::Pending(item)) => match item.opts.window_mut() {
+                Some(pending) => {
+                    let opts = &pending.window.popup_opts;
+                    let bound = LogicalSize::new(opts.width, opts.height)
+                        .to_physical::<u32>(pending.window.monitor.scale_factor);
+                    pending.layers.take_media_requests(bound)
+                }
+                None => return,
+            },
+            _ => return,
+        };
+
+        for request in requests {
+            let requirement = self.new_requirement(MediaRequirement::Image {
+                media_id: request.media_id,
+                width: request.width,
+                height: request.height,
+            });
+            let load = LayerLoad {
+                item: id,
+                layer: request.layer,
+                media_id: request.media_id,
+            };
+            let RequirementState::Pending(media) = requirement.state else {
+                continue;
+            };
+            self.layer_loads.insert(requirement.id, load);
+            if let Err(err) = self.media_manager.resolve(requirement.id, media) {
+                self.layer_loads.remove(&requirement.id);
+                self.layer_media_failed(load, err, event_loop);
+            }
+        }
+    }
+
+    /// A layer's image arrived (or failed to).
+    fn handle_layer_media(
+        &mut self,
+        load: LayerLoad,
+        result: Result<ResolvedMedia, MediaError>,
+        event_loop: &ActiveEventLoop,
+    ) {
+        let image = match result {
+            Ok(ResolvedMedia::Image(image)) => image,
+            Ok(_) => {
+                return self.layer_media_failed(load, "the media was not an image", event_loop);
+            }
+            Err(err) => return self.layer_media_failed(load, err, event_loop),
+        };
+
+        match self.items.get_mut(&load.item) {
+            Some(ItemSlot::Window(popup)) => {
+                popup
+                    .layers_mut()
+                    .set_image(load.layer, load.media_id, &image);
+            }
+            Some(ItemSlot::Pending(item)) => {
+                if let Some(pending) = item.opts.window_mut() {
+                    pending.layers.set_image(load.layer, load.media_id, &image);
+                }
+            }
+            _ => {}
+        }
+        self.try_finalize_item(event_loop, load.item);
+    }
+
+    /// A layer whose image can't be loaded is removed; its window carries on without it.
+    fn layer_media_failed(
+        &mut self,
+        load: LayerLoad,
+        err: impl std::fmt::Display,
+        event_loop: &ActiveEventLoop,
+    ) {
+        let removed = match self.items.get_mut(&load.item) {
+            Some(ItemSlot::Window(popup)) => {
+                popup.layers_mut().media_failed(load.layer, load.media_id)
+            }
+            Some(ItemSlot::Pending(item)) => item
+                .opts
+                .window_mut()
+                .is_some_and(|pending| pending.layers.media_failed(load.layer, load.media_id)),
+            _ => false,
+        };
+        if removed {
+            tracing::warn!("A layer's image failed to load, so the layer was removed: {err}");
+        }
+        self.try_finalize_item(event_loop, load.item);
+    }
+
     pub(super) fn handle_media_resolved(
         &mut self,
         requirement_id: RequirementId,
         result: Result<ResolvedMedia, MediaError>,
         event_loop: &ActiveEventLoop,
     ) {
+        if let Some(load) = self.layer_loads.remove(&requirement_id) {
+            return self.handle_layer_media(load, result, event_loop);
+        }
+
         let Some(item_id) = self.requirement_owners.remove(&requirement_id) else {
             return;
         };

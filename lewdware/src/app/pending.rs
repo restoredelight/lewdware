@@ -49,10 +49,16 @@ impl PendingItem {
         Ok(())
     }
 
+    /// Whether everything the item waits for is here: its own media, and every image its
+    /// window's layers show, so that they are all on its first frame.
     pub fn is_resolved(&self) -> bool {
         self.requirements
             .iter()
             .all(|requirement| matches!(requirement.state, RequirementState::Resolved(_)))
+            && self
+                .opts
+                .window()
+                .is_none_or(|window| !window.layers.is_loading())
     }
 
     pub fn into_resolved(self) -> Result<(PendingItemOpts, ResolvedRequirements)> {
@@ -118,6 +124,16 @@ pub type PendingCues = Vec<(u64, Duration)>;
 impl PendingItemOpts {
     pub fn is_window(&self) -> bool {
         !matches!(self, Self::Audio { .. })
+    }
+
+    pub fn window(&self) -> Option<&PendingWindowOpts> {
+        match self {
+            Self::Image { window, .. }
+            | Self::Video { window, .. }
+            | Self::Dialog { window, .. }
+            | Self::Text { window, .. } => Some(window),
+            Self::Audio { .. } => None,
+        }
     }
 
     pub fn window_mut(&mut self) -> Option<&mut PendingWindowOpts> {

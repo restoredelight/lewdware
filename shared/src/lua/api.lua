@@ -374,9 +374,9 @@ function Window:set_opacity(opacity) end
 
 -- ─── Layers ──────────────────────────────────────────────────────────────────
 
----A layer is paint attached to a window — text, or a filled box — drawn over the window's content
----and under its border and header. Use layers for captions on an image, speech bubbles, stamps,
----tints and bars.
+---A layer is paint attached to a window — text, an image, or a filled box — drawn over the
+---window's content and under its border and header. Use layers for captions on an image, speech
+---bubbles, stamps, stickers, tints and bars.
 ---
 ---**Layer space.** Every position and size in a layer is measured in *layer space*:
 ---
@@ -408,12 +408,17 @@ Layer = {}
 ---Change some of the layer's properties, leaving the rest as they are:
 ---`caption:update{ text = "Good." }`. `type` and `id` cannot be changed. Raises an error if the
 ---result is not a valid layer (an unparseable colour, say), in which case nothing changes.
+---
+---Setting `x`, `y` or `anchor` stops a [move](lua://Layer.move) in progress, and setting `opacity`
+---stops a [fade](lua://Layer.fade); their callbacks then never run. An update that sets neither
+---leaves a running animation alone. Giving an image layer a new `image` keeps the old picture on
+---screen until the new one has loaded.
 ---@param props table A partial [LayerSpec](lua://LayerSpec).
 ---@return boolean
 function Layer:update(props) end
 
 ---Set the layer's opacity, multiplied by the window's own. Unlike a window's opacity, this works on
----any window, transparent or not.
+---any window, transparent or not. Stops a [fade](lua://Layer.fade) in progress.
 ---@param opacity number Between 0 (invisible) and 1.
 ---@return boolean
 function Layer:set_opacity(opacity) end
@@ -424,9 +429,52 @@ function Layer:set_opacity(opacity) end
 ---@return boolean
 function Layer:set_z_index(z_index) end
 
----Remove the layer from its window. Returns false if it was already removed.
+---Remove the layer from its window. Returns false if it was already removed. A move or fade in
+---progress stops, and its callback never runs.
 ---@return boolean
 function Layer:remove() end
+
+---@class LayerMoveOpts
+---Where to move a layer, in layer space (see [Layer](lua://Layer)). Like
+---[MoveOpts](lua://MoveOpts), for a layer instead of a window.
+---@field x? number | { percent: number } Where to move it horizontally. Stays where it is if
+---  omitted.
+---@field y? number | { percent: number } Where to move it vertically. Stays where it is if
+---  omitted.
+---@field anchor? Anchor Which point of the layer goes to `x`, `y`. Defaults to `"top-left"`,
+---  whatever anchor the layer itself was placed with.
+---@field relative? boolean If true, `x` and `y` are distances from where the layer is now.
+---  Defaults to false.
+---@field duration? number How long the move takes, in milliseconds. By default it is instant.
+---@field easing? Easing How the movement is animated.
+---@field clamp? boolean Keep the whole layer inside layer space, adjusting the target if it
+---  would go past an edge. Defaults to true; set it to false to slide a layer in from outside the
+---  window, or off it.
+
+---Move the layer within its window. The engine animates it; this returns immediately.
+---
+---```lua
+---local stamp = window:add_layer{ type = "image", image = stamp_image, width = 160 }
+---stamp:move({ x = 300, duration = 800, easing = "ease-out" }, function() stamp:remove() end)
+---```
+---
+---Works exactly like [Window:move()](lua://Window.move): calling it again cancels the move in
+---progress (whose callback then never runs), so `layer:move()` with no options stops the layer
+---where it is, and `cb` runs only if the move completes.
+---@param opts? LayerMoveOpts
+---@param cb? fun() Called when the layer has finished moving.
+---@return boolean
+function Layer:move(opts, cb) end
+
+---Change the layer's opacity gradually. The engine animates it; this returns immediately.
+---
+---Works exactly like [Window:fade()](lua://Window.fade), except that it works on every window, as
+---[Layer:set_opacity()](lua://Layer.set_opacity) does: a later `fade()` cancels this one (whose
+---callback then never runs), and `cb` runs only if the fade completes.
+---@param opts? FadeOpts
+---@param cb? fun() Called when the layer's opacity has finished changing.
+---@return boolean
+function Layer:fade(opts, cb) end
 
 ---@class LayerOpts
 ---The fields every kind of layer accepts. Positions and sizes are in layer space (see
@@ -464,7 +512,25 @@ function Layer:remove() end
 ---@field outline_width? number Outline width. Defaults to 2.
 ---@field corner_radius? number Rounds the corners.
 
----@alias LayerSpec TextLayerSpec | RectLayerSpec
+---@alias LayerFit
+---| "'contain'" # As large as fits inside the layer's box, keeping its shape. The default.
+---| "'cover'" # Fills the whole box, keeping its shape, and cuts off what doesn't fit.
+---| "'stretch'" # Exactly the box, stretching the picture if the shapes differ.
+
+---@class ImageLayerSpec : LayerOpts
+---A picture from the pack: a stamp, a sticker, a frame, a watermark. Without a `width` or
+---`height` it covers the whole window; with only one of them, the other follows the picture's own
+---shape.
+---
+---A window spawned with image layers appears once their pictures have loaded, so they are there
+---on its first frame. An image layer added later draws nothing until its picture has loaded. If
+---a picture can't be loaded, its layer is removed (with a warning in `lw mode dev`) and the window
+---carries on without it.
+---@field type "'image'"
+---@field image Image The picture.
+---@field fit? LayerFit How the picture fills the layer's box. Defaults to `"contain"`.
+
+---@alias LayerSpec TextLayerSpec | ImageLayerSpec | RectLayerSpec
 
 ---Add a [layer](lua://Layer) to the window.
 ---

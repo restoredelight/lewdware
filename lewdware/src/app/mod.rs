@@ -47,6 +47,9 @@ pub struct LewdwareApp {
     items: HashMap<ItemId, ItemSlot>,
     window_ids: HashMap<WindowId, ItemId>,
     requirement_owners: HashMap<RequirementId, ItemId>,
+    /// Routes each image a layer asked for back to its layer. Entries for windows that have since
+    /// closed are left to find nothing when their image arrives.
+    layer_loads: HashMap<RequirementId, LayerLoad>,
     next_requirement_id: u64,
     default_wallpaper: shared::wallpaper::Snapshot,
     /// The image file the desktop wallpaper currently points at, held for exactly as long as it
@@ -74,6 +77,14 @@ pub struct LewdwareApp {
     /// Coalesces Windows redraw wake-ups: while this is true, one `RedrawRequested` user event is
     /// already queued and any further per-window redraw requests can ride on the same event.
     redraw_wakeup_pending: Arc<AtomicBool>,
+}
+
+/// An image one layer of a window is waiting for.
+#[derive(Clone, Copy)]
+struct LayerLoad {
+    item: ItemId,
+    layer: u64,
+    media_id: u64,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -166,6 +177,7 @@ impl LewdwareApp {
             items: HashMap::new(),
             window_ids: HashMap::new(),
             requirement_owners: HashMap::new(),
+            layer_loads: HashMap::new(),
             next_requirement_id: 0,
             default_wallpaper: wallpaper,
             wallpaper_file: None,
@@ -223,6 +235,8 @@ impl LewdwareApp {
                 return Err(err.into());
             }
         }
+        // The window's layers' images too: it waits for them as well (`PendingItem::is_resolved`).
+        self.request_layer_media(id, event_loop);
 
         self.try_finalize_item(event_loop, id);
 
@@ -442,6 +456,13 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
                 poll = true;
             }
 
+            // Layer moves and fades step at about the display's rate, and only while one runs.
+            if popup.layers_animating() {
+                popup.tick_layers(now);
+                let at = now + LAYER_FRAME;
+                wake_at = Some(wake_at.map_or(at, |soonest| soonest.min(at)));
+            }
+
             if popup.is_video() {
                 // Draw only a video whose next frame is due; asking for every video to be drawn
                 // on every pass spun the loop flat out.
@@ -513,6 +534,9 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
         }
     }
 }
+
+/// How often a moving or fading layer is stepped and redrawn.
+const LAYER_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// How late a video frame may go up so that frames falling due close together are drawn on the
 /// same pass and share one submission. Well under the 16.7 ms a 60 Hz display shows each frame

@@ -813,6 +813,24 @@ impl<T: EventPoster> InnerWindow<T> {
         Ok(())
     }
 
+    /// One of the window's layers finished a move. Its callback runs with no borrow held, since it
+    /// may well add or remove layers.
+    pub fn on_layer_move_finished(&self, layer: u64, move_id: u64) -> anyhow::Result<()> {
+        let handle = self.layers.try_borrow()?.get(layer);
+        if let Some(handle) = handle {
+            handle.on_move_finished(move_id)?;
+        }
+        Ok(())
+    }
+
+    pub fn on_layer_fade_finished(&self, layer: u64, fade_id: u64) -> anyhow::Result<()> {
+        let handle = self.layers.try_borrow()?.get(layer);
+        if let Some(handle) = handle {
+            handle.on_fade_finished(fade_id)?;
+        }
+        Ok(())
+    }
+
     pub fn on_fade_finished(&self, fade_id: u64) -> anyhow::Result<()> {
         let cb = {
             let mut state = self.state.try_borrow_mut()?;
@@ -878,7 +896,7 @@ impl InnerWindowState {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Default, Clone, Copy)]
+#[derive(Debug, Serialize, Deserialize, Default, Clone, Copy, PartialEq)]
 pub enum Easing {
     #[serde(rename = "linear")]
     #[default]
@@ -941,7 +959,7 @@ impl FromLua for MoveOpts {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default, Clone, PartialEq)]
 pub struct FadeOpts {
     pub opacity: f32,
     #[serde(default)]

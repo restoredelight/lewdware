@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use mlua::{Lua, LuaSerdeExt};
 use winit::dpi::PhysicalSize;
@@ -251,6 +252,7 @@ fn text_paints_its_colour() {
     ));
     let raster = stack.layers[0].raster.as_ref().unwrap();
     let solid_red = raster
+        .painted
         .pixmap
         .pixels()
         .iter()
@@ -267,7 +269,14 @@ fn empty_text_draws_nothing_but_still_has_a_box() {
     stack.add(1, spec(r#"{ type = "text", text = "" }"#));
     stack.prepare(half_scale());
     let raster = stack.layers[0].raster.as_ref().unwrap();
-    assert!(raster.pixmap.pixels().iter().all(|p| p.alpha() == 0));
+    assert!(
+        raster
+            .painted
+            .pixmap
+            .pixels()
+            .iter()
+            .all(|p| p.alpha() == 0)
+    );
 }
 
 // ── Stacking and changes ────────────────────────────────────────────────────────────────────
@@ -346,6 +355,360 @@ fn unchanged_updates_are_not_changes() {
     stack.take_changed();
     assert!(stack.update(1, |_| {}));
     assert!(!stack.take_changed());
+}
+
+// ── Image layers ────────────────────────────────────────────────────────────────────────────
+
+/// An image layer spec for a `width` by `height` pack image with media id 9, plus `extra` fields.
+fn image_spec(width: u32, height: u32, extra: &str) -> LayerSpec {
+    spec(&format!(
+        r#"{{ type = "image", image = {{ id = 9, name = "pic", type = "image",
+              width = {width}, height = {height}, transparent = false }} {extra} }}"#
+    ))
+}
+
+fn solid_image(width: u32, height: u32, rgba: [u8; 4]) -> ImageData {
+    ImageData::from_pixel(width, height, image::Rgba(rgba))
+}
+
+/// A stack with one image layer whose picture (solid red, `w` by `h`) has loaded.
+fn loaded_image(w: u32, h: u32, extra: &str) -> LayerStack {
+    let mut stack = LayerStack::default();
+    stack.add(1, image_spec(w, h, extra));
+    assert!(stack.set_image(1, 9, &solid_image(w, h, [255, 0, 0, 255])));
+    stack
+}
+
+#[test]
+fn an_image_draws_nothing_until_it_loads() {
+    let mut stack = LayerStack::default();
+    stack.add(1, image_spec(40, 20, ""));
+    assert!(stack.is_loading());
+    stack.prepare(half_scale());
+    assert_eq!(stack.placement(1), None);
+
+    assert!(stack.set_image(1, 9, &solid_image(40, 20, [255, 0, 0, 255])));
+    assert!(!stack.is_loading());
+    assert!(stack.prepare(half_scale()));
+    assert!(stack.placement(1).is_some());
+}
+
+#[test]
+fn each_image_is_requested_once_at_a_size_covering_the_window() {
+    let mut stack = LayerStack::default();
+    stack.add(1, image_spec(4000, 1000, ""));
+    stack.add(2, spec(RED));
+
+    let requests = stack.take_media_requests(PhysicalSize::new(200, 150));
+    // Covering 200x150 with a 4:1 picture takes 150 tall, so 600 wide.
+    assert_eq!(
+        requests,
+        vec![MediaRequest {
+            layer: 1,
+            media_id: 9,
+            width: 600,
+            height: 150
+        }]
+    );
+    assert!(
+        stack
+            .take_media_requests(PhysicalSize::new(200, 150))
+            .is_empty()
+    );
+
+    // Never larger than the picture itself.
+    assert_eq!(
+        decode_size((100, 50), PhysicalSize::new(800, 800)),
+        (100, 50)
+    );
+}
+
+#[test]
+fn a_stale_image_is_ignored_and_a_swap_keeps_the_old_one_meanwhile() {
+    let mut stack = loaded_image(40, 20, "");
+    stack.prepare(half_scale());
+    assert!(stack.update(1, |spec| {
+        let LayerKind::Image(image) = &mut spec.kind else {
+            unreachable!()
+        };
+        image.image.id = 10;
+    }));
+    assert!(stack.is_loading());
+    stack.prepare(half_scale());
+    assert!(stack.placement(1).is_some(), "the old picture stays up");
+
+    assert!(
+        !stack.set_image(1, 9, &solid_image(40, 20, [0; 4])),
+        "not what it wants now"
+    );
+    assert!(!stack.media_failed(1, 9), "nor is a failure of the old one");
+    assert!(stack.media_failed(1, 10));
+    assert_eq!(
+        stack.order(),
+        Vec::<u64>::new(),
+        "a failed image removes its layer"
+    );
+}
+
+#[test]
+fn an_unsized_image_covers_layer_space_and_contains_its_picture() {
+    // A 2:1 picture in the 4:3 half-scale space (200x150 px): contained, it is 200x100, centred.
+    let mut stack = loaded_image(40, 20, "");
+    stack.prepare(half_scale());
+    assert_eq!(
+        stack.placement(1).unwrap(),
+        Placement {
+            x: 0,
+            y: 25,
+            width: 200,
+            height: 100
+        }
+    );
+}
+
+#[test]
+fn one_dimension_follows_the_aspect_ratio() {
+    let mut stack = loaded_image(40, 20, ", width = 100, x = 10, y = 10");
+    stack.prepare(half_scale());
+    // 100x50 units at half scale.
+    assert_eq!(
+        stack.placement(1).unwrap(),
+        Placement {
+            x: 5,
+            y: 5,
+            width: 50,
+            height: 25
+        }
+    );
+}
+
+#[test]
+fn cover_crops_to_the_box_and_stretch_fills_it() {
+    for (fit, expected) in [
+        ("cover", (40, 40)),
+        ("stretch", (40, 40)),
+        ("contain", (40, 20)),
+    ] {
+        let mut stack = loaded_image(
+            40,
+            20,
+            &format!(r#", width = 80, height = 80, fit = "{fit}""#),
+        );
+        stack.prepare(half_scale());
+        let placement = stack.placement(1).unwrap();
+        assert_eq!((placement.width, placement.height), expected, "{fit}");
+    }
+}
+
+#[test]
+fn an_image_composites_its_pixels() {
+    let mut stack = LayerStack::default();
+    stack.add(
+        1,
+        image_spec(
+            2,
+            2,
+            r#", x = 3, y = 4, width = 4, height = 4, fit = "stretch""#,
+        ),
+    );
+    assert!(stack.set_image(1, 9, &solid_image(2, 2, [0, 0, 255, 255])));
+    let pixels = composite(&mut stack, content_rect(10, 10), (10.0, 10.0));
+    assert_eq!(pixels[5 * 10 + 4], 0x0000_00FF);
+    assert_eq!(pixels[3 * 10 + 3], 0x0080_8080, "above the image");
+}
+
+#[test]
+fn straight_alpha_is_premultiplied_on_load() {
+    let pixmap = premultiplied_pixmap(&solid_image(1, 1, [255, 255, 255, 128])).unwrap();
+    let pixel = pixmap.pixel(0, 0).unwrap();
+    assert_eq!((pixel.red(), pixel.alpha()), (128, 128));
+}
+
+// ── Moves and fades ─────────────────────────────────────────────────────────────────────────
+
+fn move_opts(source: &str) -> crate::lua::LayerMoveOpts {
+    let lua = Lua::new();
+    let value: mlua::Value = lua.load(source).eval().unwrap();
+    lua.from_value(value).unwrap()
+}
+
+fn fade_opts(opacity: f32, duration: u64) -> crate::lua::FadeOpts {
+    crate::lua::FadeOpts {
+        opacity,
+        duration,
+        easing: crate::lua::Easing::Linear,
+    }
+}
+
+fn x_of(stack: &LayerStack, id: u64) -> f32 {
+    stack.spec(id).unwrap().geometry.x.unwrap().resolve(0.0)
+}
+
+/// A 40x20 rect at (100, 60) in the half-scale space, already rasterised.
+fn box_stack() -> LayerStack {
+    let mut stack = LayerStack::default();
+    stack.add(
+        1,
+        spec(r##"{ type = "rect", color = "#ff0000", x = 100, y = 60, width = 40, height = 20 }"##),
+    );
+    stack.prepare(half_scale());
+    stack.take_changed();
+    stack
+}
+
+#[test]
+fn a_move_steps_the_position_without_repainting() {
+    let mut stack = box_stack();
+    let start = Instant::now();
+    assert!(stack.start_move(1, 7, move_opts("{ x = 300, duration = 1000 }")));
+    assert!(stack.is_animating());
+
+    assert!(stack.tick(start, half_scale()).is_empty());
+    assert_eq!(x_of(&stack, 1), 100.0, "starts where it is");
+    assert!(
+        stack
+            .tick(start + Duration::from_millis(500), half_scale())
+            .is_empty()
+    );
+    assert_eq!(x_of(&stack, 1), 200.0, "linear by default");
+    assert!(stack.take_changed());
+    assert!(!stack.prepare(half_scale()), "a move only places");
+    assert_eq!(stack.placement(1).unwrap().x, 100);
+
+    let events = stack.tick(start + Duration::from_millis(1000), half_scale());
+    assert_eq!(
+        events,
+        vec![LayerEvent::MoveFinished {
+            layer: 1,
+            move_id: 7
+        }]
+    );
+    assert_eq!(x_of(&stack, 1), 300.0);
+    assert!(!stack.is_animating());
+}
+
+#[test]
+fn a_move_targets_its_own_anchor_and_can_be_relative() {
+    let mut stack = box_stack();
+    let now = Instant::now();
+    // The box's centre to (200, 150): its top-left goes to (180, 140).
+    stack.start_move(
+        1,
+        0,
+        move_opts(r#"{ x = 200, y = 150, anchor = "center" }"#),
+    );
+    stack.tick(now, half_scale());
+    assert_eq!(x_of(&stack, 1), 180.0);
+    assert_eq!(
+        stack.spec(1).unwrap().geometry.y.unwrap().resolve(0.0),
+        140.0
+    );
+
+    stack.start_move(1, 1, move_opts("{ x = -30, relative = true }"));
+    stack.tick(now, half_scale());
+    assert_eq!(x_of(&stack, 1), 150.0);
+}
+
+#[test]
+fn a_clamped_move_keeps_the_layer_inside_and_an_unclamped_one_need_not() {
+    let mut stack = box_stack();
+    let now = Instant::now();
+    stack.start_move(1, 0, move_opts("{ x = 1000 }"));
+    stack.tick(now, half_scale());
+    assert_eq!(x_of(&stack, 1), 360.0, "400 wide, less the box's 40");
+
+    stack.start_move(1, 1, move_opts("{ x = -100, clamp = false }"));
+    stack.tick(now, half_scale());
+    assert_eq!(x_of(&stack, 1), -100.0);
+}
+
+#[test]
+fn a_new_move_supersedes_the_old_one() {
+    let mut stack = box_stack();
+    let now = Instant::now();
+    stack.start_move(1, 0, move_opts("{ x = 300, duration = 1000 }"));
+    stack.tick(now, half_scale());
+    stack.start_move(1, 1, move_opts("{ x = 0, duration = 0 }"));
+    let events = stack.tick(now + Duration::from_millis(2000), half_scale());
+    assert_eq!(
+        events,
+        vec![LayerEvent::MoveFinished {
+            layer: 1,
+            move_id: 1
+        }]
+    );
+}
+
+#[test]
+fn an_update_keeps_an_animated_position_unless_it_sets_one() {
+    let mut stack = box_stack();
+    stack.start_move(1, 0, move_opts("{ x = 300 }"));
+    stack.tick(Instant::now(), half_scale());
+
+    // Lua's copy of the spec still says x = 100.
+    let stale =
+        spec(r##"{ type = "rect", color = "#00ff00", x = 100, y = 60, width = 40, height = 20 }"##);
+    assert!(stack.apply(
+        1,
+        LayerOp::Replace {
+            spec: stale.clone(),
+            position: false,
+            opacity: false,
+        }
+    ));
+    assert_eq!(x_of(&stack, 1), 300.0);
+
+    stack.start_move(1, 1, move_opts("{ x = 50, duration = 1000 }"));
+    assert!(stack.apply(
+        1,
+        LayerOp::Replace {
+            spec: stale,
+            position: true,
+            opacity: false,
+        }
+    ));
+    assert_eq!(x_of(&stack, 1), 100.0);
+    assert!(!stack.is_animating(), "setting the position stops the move");
+}
+
+#[test]
+fn a_fade_steps_opacity_and_set_opacity_stops_it() {
+    let mut stack = box_stack();
+    let start = Instant::now();
+    stack.start_fade(1, 3, fade_opts(0.0, 100));
+    stack.tick(start, half_scale());
+    stack.tick(start + Duration::from_millis(25), half_scale());
+    assert_eq!(stack.spec(1).unwrap().geometry.opacity, 0.75);
+    assert!(!stack.prepare(half_scale()), "a fade never repaints");
+
+    let events = stack.tick(start + Duration::from_millis(100), half_scale());
+    assert_eq!(
+        events,
+        vec![LayerEvent::FadeFinished {
+            layer: 1,
+            fade_id: 3
+        }]
+    );
+    assert_eq!(stack.spec(1).unwrap().geometry.opacity, 0.0);
+
+    stack.start_fade(1, 4, fade_opts(1.0, 100));
+    stack.set_opacity(1, 0.5);
+    assert!(!stack.is_animating());
+}
+
+#[test]
+fn a_text_move_uses_its_laid_out_box() {
+    let mut stack = LayerStack::default();
+    stack.add(
+        1,
+        spec(r#"{ type = "text", text = "Hi", font_size = 20, x = 0 }"#),
+    );
+    let mapping = Mapping::new(None, PhysicalSize::new(200, 100), 1.0);
+    stack.prepare(mapping);
+    let width = stack.layers[0].raster.as_ref().unwrap().painted.box_size.0 as f32;
+    stack.start_move(1, 0, move_opts(r#"{ x = 200, anchor = "top-right" }"#));
+    stack.tick(Instant::now(), mapping);
+    assert_eq!(x_of(&stack, 1), 200.0 - width);
 }
 
 // ── Software compositing ────────────────────────────────────────────────────────────────────
@@ -595,6 +958,34 @@ fn layer_preview() {
     for (id, source) in specs.iter().enumerate() {
         stack.add(id as u64, spec(source));
     }
+
+    // A 2:1 picture — a gradient with a translucent disc — in boxes of 120x120, fitted each way,
+    // along the right-hand edge; the last one mid-way through a move.
+    let picture = ImageData::from_fn(80, 40, |x, y| {
+        let (dx, dy) = (x as f32 - 40.0, y as f32 - 20.0);
+        let alpha = if dx * dx + dy * dy < 15.0 * 15.0 {
+            140
+        } else {
+            255
+        };
+        image::Rgba([(x * 3) as u8, (y * 6) as u8, 160, alpha])
+    });
+    for (i, fit) in ["contain", "cover", "stretch"].iter().enumerate() {
+        let id = 100 + i as u64;
+        let extra = format!(
+            r##", fit = "{fit}", x = 470, y = {}, width = 120, height = 120"##,
+            10 + i * 130
+        );
+        stack.add(id, image_spec(80, 40, &extra));
+        stack.set_image(id, 9, &picture);
+    }
+    stack.add(110, image_spec(80, 40, ", x = 20, y = 300, width = 100"));
+    stack.set_image(110, 9, &picture);
+    stack.prepare(mapping);
+    let start = Instant::now();
+    stack.start_move(110, 0, move_opts("{ x = 300, duration = 1000 }"));
+    stack.tick(start, mapping);
+    stack.tick(start + Duration::from_millis(500), mapping);
     stack.prepare(mapping);
 
     let mut pixels = vec![0u32; 600 * 400];

@@ -150,7 +150,7 @@ fn update_merges_into_the_current_spec() {
         let replaced: Vec<_> = layer_ops(&harness)
             .into_iter()
             .filter_map(|(_, op, _)| match op {
-                LayerOp::Replace(spec) => Some(spec),
+                LayerOp::Replace { spec, .. } => Some(spec),
                 _ => None,
             })
             .collect();
@@ -190,7 +190,7 @@ fn set_opacity_and_set_z_index_send_their_ops() {
         let ops = layer_ops(&harness);
         assert_eq!(ops[1].1, LayerOp::SetOpacity(1.0), "clamped to 0..1");
         assert_eq!(ops[2].1, LayerOp::SetZIndex(-3));
-        let LayerOp::Replace(spec) = &ops[3].1 else {
+        let LayerOp::Replace { spec, .. } = &ops[3].1 else {
             panic!("expected a replace");
         };
         assert_eq!(spec.geometry.opacity, 1.0);
@@ -281,5 +281,214 @@ fn layers_work_on_every_window_type() {
             .count();
         assert_eq!(spawned, 2);
         assert!(layer_ops(&harness).iter().all(|(_, _, applied)| *applied));
+    });
+}
+
+#[test]
+fn image_layers_take_an_image_and_nothing_else() {
+    run_test(async {
+        let harness = run(r##"
+            local image = lewdware.media.get_image("pic.avif")
+            local window = lewdware.popup.image(image, {
+                layers = { { type = "image", image = image, width = 10, fit = "cover" } },
+            })
+            local stamp = window:add_layer{ type = "image", image = image }
+            assert(stamp.removed == false)
+
+            local video = { id = 5, name = "clip.webm", type = "video", width = 8, height = 8,
+                            duration = 1, transparent = false }
+            local ok, err = pcall(window.add_layer, window, { type = "image", image = video })
+            assert(not ok and tostring(err):find("needs an image", 1, true), tostring(err))
+            ok, err = pcall(stamp.update, stamp, { image = video })
+            assert(not ok and tostring(err):find("needs an image", 1, true), tostring(err))
+            ok = pcall(lewdware.popup.image, image, {
+                layers = { { type = "image", image = video } },
+            })
+            assert(not ok, "spawn-time layers are checked too")
+            assert(not pcall(window.add_layer, window, { type = "image", image = image,
+                                                         fit = "squash" }))
+        "##);
+
+        let spawned: Vec<_> = harness
+            .recorded()
+            .into_iter()
+            .filter_map(|recorded| match recorded {
+                Recorded::SpawnLayer { spec, .. } => Some(spec),
+                _ => None,
+            })
+            .collect();
+        let LayerKind::Image(layer) = &spawned[0].kind else {
+            panic!("expected an image layer");
+        };
+        assert_eq!(layer.image.id, 1);
+        assert_eq!(layer.fit, crate::lua::LayerFit::Cover);
+    });
+}
+
+#[test]
+fn move_and_fade_send_numbered_ops() {
+    run_test(async {
+        let harness = run(r##"
+            local image = lewdware.media.get_image("pic.avif")
+            local window = lewdware.popup.image(image)
+            local layer = window:add_layer{ type = "rect" }
+            assert(layer:move({ x = 30, duration = 500, easing = "ease-out" }) == true)
+            assert(layer:move() == true, "no options stops it where it is")
+            assert(layer:fade{ opacity = 2, duration = 100 } == true)
+            assert(not pcall(layer.move, layer, { x = "far" }))
+        "##);
+
+        let ops = layer_ops(&harness);
+        let LayerOp::Move { id, opts } = &ops[1].1 else {
+            panic!("expected a move, got {:?}", ops[1].1);
+        };
+        assert_eq!(*id, 0);
+        assert_eq!(opts.x, Some(crate::lua::LayerCoord::Value(30.0)));
+        assert_eq!(opts.duration, 500);
+        assert!(opts.clamp, "clamped by default, as windows are");
+        assert!(matches!(ops[2].1, LayerOp::Move { id: 1, .. }));
+        let LayerOp::Fade { id, opts } = &ops[3].1 else {
+            panic!("expected a fade");
+        };
+        assert_eq!(*id, 0);
+        assert_eq!(opts.opacity, 1.0, "clamped to 0..1");
+    });
+}
+
+/// A window (`ItemId(0)`) with one layer (engine id 0) and counters for its callbacks.
+const ANIMATED: &str = r##"
+    moved, faded = 0, 0
+    local image = lewdware.media.get_image("pic.avif")
+    window = lewdware.popup.image(image)
+    layer = window:add_layer{ type = "rect" }
+"##;
+
+fn animated(rest: &str) -> Harness {
+    let source = format!("{ANIMATED}\n{rest}");
+    let mut harness = Harness::new(&[("main.lua", &source)], true);
+    harness.run_entrypoint("main.lua").unwrap();
+    harness
+}
+
+fn finish_move(harness: &mut Harness, move_id: u64) {
+    harness.send_event(crate::lua::Event::LayerMoveFinish {
+        id: crate::lua::ItemId(0),
+        layer: 0,
+        move_id,
+    });
+    harness.pump_events();
+}
+
+fn finish_fade(harness: &mut Harness, fade_id: u64) {
+    harness.send_event(crate::lua::Event::LayerFadeFinish {
+        id: crate::lua::ItemId(0),
+        layer: 0,
+        fade_id,
+    });
+    harness.pump_events();
+}
+
+#[test]
+fn callbacks_run_when_their_animation_finishes() {
+    run_test(async {
+        let mut harness = animated(
+            r#"
+            layer:move({ x = 10 }, function() moved = moved + 1 end)
+            layer:fade({ opacity = 0 }, function() faded = faded + 1 end)
+        "#,
+        );
+        finish_move(&mut harness, 0);
+        finish_fade(&mut harness, 0);
+        assert_eq!(harness.eval_number("moved"), 1.0);
+        assert_eq!(harness.eval_number("faded"), 1.0);
+
+        finish_move(&mut harness, 0);
+        assert_eq!(harness.eval_number("moved"), 1.0, "a callback runs once");
+    });
+}
+
+#[test]
+fn a_later_call_supersedes_the_callback() {
+    run_test(async {
+        let mut harness = animated(
+            r#"
+            layer:move({ x = 10 }, function() moved = moved + 1 end)
+            layer:move({ x = 20 })
+            layer:fade({ opacity = 0 }, function() faded = faded + 1 end)
+            layer:set_opacity(1)
+        "#,
+        );
+        finish_move(&mut harness, 0);
+        finish_move(&mut harness, 1);
+        finish_fade(&mut harness, 0);
+        assert_eq!(harness.eval_number("moved"), 0.0);
+        assert_eq!(harness.eval_number("faded"), 0.0);
+    });
+}
+
+#[test]
+fn an_update_takes_over_only_what_it_sets() {
+    run_test(async {
+        let mut harness = animated(
+            r##"
+            layer:move({ x = 10 }, function() moved = moved + 1 end)
+            layer:fade({ opacity = 0 }, function() faded = faded + 1 end)
+            layer:update{ color = "#ff0000" }
+            layer:update{ y = 5 }
+        "##,
+        );
+        let ops = layer_ops(&harness);
+        assert!(matches!(
+            ops[3].1,
+            LayerOp::Replace {
+                position: false,
+                opacity: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            ops[4].1,
+            LayerOp::Replace {
+                position: true,
+                opacity: false,
+                ..
+            }
+        ));
+
+        finish_move(&mut harness, 0);
+        finish_fade(&mut harness, 0);
+        assert_eq!(
+            harness.eval_number("moved"),
+            0.0,
+            "setting y cancelled the move"
+        );
+        assert_eq!(harness.eval_number("faded"), 1.0, "the fade was left alone");
+    });
+}
+
+#[test]
+fn removing_or_closing_drops_pending_callbacks() {
+    run_test(async {
+        let mut harness = animated(
+            r#"
+            layer:move({ x = 10 }, function() moved = moved + 1 end)
+            layer:remove()
+            assert(layer:move({ x = 1 }) == false)
+            assert(layer:fade({ opacity = 1 }) == false)
+
+            other = window:add_layer{ type = "rect" }
+            other:fade({ opacity = 0 }, function() faded = faded + 1 end)
+            window:close()
+        "#,
+        );
+        finish_move(&mut harness, 0);
+        harness.send_event(crate::lua::Event::LayerFadeFinish {
+            id: crate::lua::ItemId(0),
+            layer: 1,
+            fade_id: 0,
+        });
+        harness.pump_events();
+        assert_eq!(harness.eval_number("moved"), 0.0);
+        assert_eq!(harness.eval_number("faded"), 0.0);
     });
 }

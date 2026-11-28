@@ -40,11 +40,12 @@ use crate::{
 };
 
 #[cfg(test)]
-pub use api::{Anchor, LayerCoord};
+pub use api::Anchor;
+pub use api::LayerCoord;
 pub use api::{
     Color, Coord, DEFAULT_LAYER_FONT_SIZE, DEFAULT_TEXT_POPUP_FONT_SIZE, DialogButton,
-    DialogElement, DialogElementUpdate, FontSize, LayerKind, LayerSpec, Notification,
-    PopupSpawnOpts, RectLayer, TextAlign, TextFont, TextLayer, TextStyle,
+    DialogElement, DialogElementUpdate, FontSize, ImageLayer, LayerFit, LayerKind, LayerMoveOpts,
+    LayerSpec, Notification, PopupSpawnOpts, RectLayer, TextAlign, TextFont, TextLayer, TextStyle,
 };
 pub use audio::VolumeFadeOpts;
 pub use media::{Media, MediaData, MediaType};
@@ -82,6 +83,18 @@ pub enum Event {
     },
     FadeFinish {
         id: ItemId,
+        fade_id: u64,
+    },
+    /// A layer's `move()` ran to completion.
+    LayerMoveFinish {
+        id: ItemId,
+        layer: u64,
+        move_id: u64,
+    },
+    /// A layer's `fade()` ran to completion.
+    LayerFadeFinish {
+        id: ItemId,
+        layer: u64,
         fade_id: u64,
     },
     VolumeFadeFinish {
@@ -607,6 +620,20 @@ impl<T: EventPoster> LuaRuntime<T> {
             Event::FadeFinish { id, fade_id } => {
                 if let Some(window) = self.get_window(id)? {
                     window.inner_window().on_fade_finished(fade_id)?;
+                }
+            }
+            Event::LayerMoveFinish { id, layer, move_id } => {
+                if let Some(window) = self.get_window(id)? {
+                    window
+                        .inner_window()
+                        .on_layer_move_finished(layer, move_id)?;
+                }
+            }
+            Event::LayerFadeFinish { id, layer, fade_id } => {
+                if let Some(window) = self.get_window(id)? {
+                    window
+                        .inner_window()
+                        .on_layer_fade_finished(layer, fade_id)?;
                 }
             }
             Event::VolumeFadeFinish { id, fade_id } => {

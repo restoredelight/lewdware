@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Anchor, Color, FontSize, TextStyle, default_outline_width};
+use crate::lua::{Easing, Media, MediaData};
 
 /// A length or position in layer space: a plain number, or a percentage of the layer space along
 /// the same axis.
@@ -99,11 +100,44 @@ pub struct RectLayer {
     pub corner_radius: f32,
 }
 
+/// How a media layer's picture fills the layer's box.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LayerFit {
+    /// Exactly the box, distorting the picture if the box has another aspect ratio.
+    Stretch,
+    /// As large as fits inside the box, keeping its aspect ratio.
+    #[default]
+    Contain,
+    /// The whole box, keeping its aspect ratio and cropping what overhangs.
+    Cover,
+}
+
+/// A picture from the pack.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ImageLayer {
+    pub image: Media,
+    #[serde(default)]
+    pub fit: LayerFit,
+}
+
+impl ImageLayer {
+    /// The image's own size, in pixels, as the pack records it.
+    pub fn native_size(&self) -> (u32, u32) {
+        match self.image.media_data {
+            MediaData::Image { width, height, .. } => (width, height),
+            // Rejected by `LayerSpec::validate`; any size will do for a layer that never loads.
+            _ => (1, 1),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum LayerKind {
     Text(TextLayer),
     Rect(RectLayer),
+    Image(ImageLayer),
 }
 
 /// One layer, as a mode wrote it.
@@ -115,6 +149,53 @@ pub struct LayerSpec {
     pub geometry: LayerGeometry,
     #[serde(flatten)]
     pub kind: LayerKind,
+}
+
+impl LayerSpec {
+    /// The checks serde can't make: that an image layer was given an image.
+    pub fn validate(&self) -> Result<(), String> {
+        if let LayerKind::Image(layer) = &self.kind
+            && !matches!(layer.image.media_data, MediaData::Image { .. })
+        {
+            return Err(format!(
+                "an image layer needs an image, but \"{}\" is not one",
+                layer.image.name
+            ));
+        }
+        Ok(())
+    }
+
+    /// The pack media this layer shows, if it shows any.
+    pub fn media_id(&self) -> Option<u64> {
+        match &self.kind {
+            LayerKind::Image(layer) => Some(layer.image.id),
+            LayerKind::Text(_) | LayerKind::Rect(_) => None,
+        }
+    }
+}
+
+/// `Layer:move()`'s options: `MoveOpts`, in layer space.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct LayerMoveOpts {
+    #[serde(default)]
+    pub x: Option<LayerCoord>,
+    #[serde(default)]
+    pub y: Option<LayerCoord>,
+    #[serde(default)]
+    pub anchor: Anchor,
+    #[serde(default)]
+    pub duration: u64,
+    #[serde(default)]
+    pub easing: Easing,
+    #[serde(default)]
+    pub relative: bool,
+    /// Keep the whole layer inside layer space, as a window's `clamp` keeps it on its monitor.
+    #[serde(default = "default_clamp")]
+    pub clamp: bool,
+}
+
+fn default_clamp() -> bool {
+    true
 }
 
 #[cfg(test)]

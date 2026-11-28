@@ -176,7 +176,7 @@ pub(super) fn spawn_dialog<T: EventPoster>(
     let monitor = resolve_monitor(&opts.window_opts, &request_sender)?;
     let auto_transparent = opts.window_opts.opacity.is_some_and(|o| o < 1.0);
     let transparent = opts.window_opts.transparent.unwrap_or(auto_transparent);
-    crate::lua::layer::check_unique_ids(&opts.window_opts.layers)?;
+    crate::lua::layer::check_spawn_layers(&opts.window_opts.layers)?;
     let window_opts = PopupSpawnOpts::resolve(
         opts.window_opts,
         WindowSizeBehaviour::UseDefaults {

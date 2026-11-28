@@ -11,7 +11,7 @@ use crate::window::content::{
     Content, ContentInit, ContentStatus, CpuFrame, EguiContent, GpuFrame, ImageContent, Rect,
     VideoContent,
 };
-use crate::window::layers::{LayerStack, Mapping};
+use crate::window::layers::{LayerEvent, LayerStack, Mapping};
 use crate::window::state::WindowState;
 use crate::window::target::{FrameBatch, RenderTarget};
 
@@ -114,6 +114,33 @@ impl Popup {
     pub fn layers_mut(&mut self) -> &mut LayerStack {
         self.state.request_redraw();
         &mut self.layers
+    }
+
+    /// Whether a layer is moving or fading, so the window needs ticking.
+    pub fn layers_animating(&self) -> bool {
+        self.layers.is_animating()
+    }
+
+    /// Step the layers' moves and fades, and tell Lua about the ones that finished.
+    pub fn tick_layers(&mut self, now: std::time::Instant) {
+        let mapping = self.layer_mapping();
+        let events = self.layers.tick(now, mapping);
+        self.state.request_redraw();
+
+        let id = self.state.popup_id();
+        for event in events {
+            let event = match event {
+                LayerEvent::MoveFinished { layer, move_id } => {
+                    crate::lua::Event::LayerMoveFinish { id, layer, move_id }
+                }
+                LayerEvent::FadeFinished { layer, fade_id } => {
+                    crate::lua::Event::LayerFadeFinish { id, layer, fade_id }
+                }
+            };
+            if self.state.lua_event_tx().try_send(event).is_err() {
+                tracing::debug!("Couldn't send a layer event: Lua thread has shut down");
+            }
+        }
     }
 
     fn layer_mapping(&self) -> Mapping {

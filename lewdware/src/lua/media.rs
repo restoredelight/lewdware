@@ -1,7 +1,7 @@
 use mlua::{FromLua, IntoLua, LuaSerdeExt, serde::SerializeOptions};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct Media {
     pub id: u64,
     pub name: String,
@@ -11,7 +11,7 @@ pub struct Media {
     pub media_data: MediaData,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(tag = "type")]
 pub enum MediaData {
     #[serde(rename = "image")]

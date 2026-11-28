@@ -14,14 +14,28 @@ use mlua::{
 
 use crate::{
     app::EventPoster,
-    lua::{LayerOp, LayerSpec, dev_log::log_noop, request::WindowRequestSender},
+    lua::{
+        FadeOpts, LayerMoveOpts, LayerOp, LayerSpec, dev_log::log_noop,
+        request::WindowRequestSender,
+    },
 };
 
 impl FromLua for LayerSpec {
     fn from_lua(value: mlua::Value, lua: &Lua) -> mlua::Result<Self> {
+        let spec: Self = lua.from_value(value)?;
+        spec.validate().map_err(mlua::Error::runtime)?;
+        Ok(spec)
+    }
+}
+
+impl FromLua for LayerMoveOpts {
+    fn from_lua(value: mlua::Value, lua: &Lua) -> mlua::Result<Self> {
         lua.from_value(value)
     }
 }
+
+/// The spec fields a move animates; an update that sets one of them takes over the position.
+const POSITION_FIELDS: [&str; 3] = ["x", "y", "anchor"];
 
 pub struct LayerHandle<T: EventPoster> {
     /// The engine's id for the layer, unique within its window.
@@ -34,6 +48,12 @@ pub struct LayerHandle<T: EventPoster> {
 struct LayerState {
     spec: LayerSpec,
     removed: bool,
+    /// The running move's completion callback, with the id its event will carry. Replaced (so
+    /// superseded) by the next `move()`, as `Window:move()`'s is.
+    move_callback: Option<(u64, mlua::Function)>,
+    next_move_id: u64,
+    fade_callback: Option<(u64, mlua::Function)>,
+    next_fade_id: u64,
 }
 
 impl<T: EventPoster> LayerHandle<T> {
@@ -46,7 +66,14 @@ impl<T: EventPoster> LayerHandle<T> {
     ) -> Self {
         Self {
             id,
-            state: RefCell::new(LayerState { spec, removed }),
+            state: RefCell::new(LayerState {
+                spec,
+                removed,
+                move_callback: None,
+                next_move_id: 0,
+                fade_callback: None,
+                next_fade_id: 0,
+            }),
             request_sender,
             dev_mode,
         }
@@ -60,8 +87,44 @@ impl<T: EventPoster> LayerHandle<T> {
         self.state.borrow().removed
     }
 
+    /// Dead for good. Pending callbacks are dropped as well as never run: one usually captures
+    /// this layer's own userdata, and a Rust-held callback would keep that cycle alive forever.
     fn mark_removed(&self) {
-        self.state.borrow_mut().removed = true;
+        let mut state = self.state.borrow_mut();
+        state.removed = true;
+        state.move_callback = None;
+        state.fade_callback = None;
+    }
+
+    /// Run the move callback if `move_id` is the move it belongs to.
+    pub fn on_move_finished(&self, move_id: u64) -> mlua::Result<()> {
+        let callback = {
+            let mut state = self.state.try_borrow_mut().into_lua_err()?;
+            match state.move_callback.take() {
+                Some((id, callback)) if id == move_id => Some(callback),
+                other => {
+                    state.move_callback = other;
+                    None
+                }
+            }
+        };
+        run_callback(callback);
+        Ok(())
+    }
+
+    pub fn on_fade_finished(&self, fade_id: u64) -> mlua::Result<()> {
+        let callback = {
+            let mut state = self.state.try_borrow_mut().into_lua_err()?;
+            match state.fade_callback.take() {
+                Some((id, callback)) if id == fade_id => Some(callback),
+                other => {
+                    state.fade_callback = other;
+                    None
+                }
+            }
+        };
+        run_callback(callback);
+        Ok(())
     }
 
     /// Send `op` for this layer, unless it is already dead. Marks it dead if the main thread no
@@ -93,19 +156,80 @@ impl<T: EventPoster> UserData for LayerHandle<T> {
                 }
                 return Ok(false);
             }
+            let mut position = false;
+            for key in POSITION_FIELDS {
+                position |= !props.get::<mlua::Value>(key)?.is_nil();
+            }
+            let opacity = !props.get::<mlua::Value>("opacity")?.is_nil();
+
             let spec = merge(lua, &this.state.borrow().spec, props)?;
-            let applied = this.send(lua, "Layer:update()", LayerOp::Replace(spec.clone()))?;
+            let op = LayerOp::Replace {
+                spec: spec.clone(),
+                position,
+                opacity,
+            };
+            let applied = this.send(lua, "Layer:update()", op)?;
             if applied {
-                this.state.borrow_mut().spec = spec;
+                let mut state = this.state.borrow_mut();
+                state.spec = spec;
+                // Setting a field cancels its animation, callback and all.
+                if position {
+                    state.move_callback = None;
+                }
+                if opacity {
+                    state.fade_callback = None;
+                }
             }
             Ok(applied)
         });
+
+        methods.add_method(
+            "move",
+            |lua, this, (opts, cb): (Option<LayerMoveOpts>, Option<mlua::Function>)| {
+                let id = {
+                    let mut state = this.state.try_borrow_mut().into_lua_err()?;
+                    let id = state.next_move_id;
+                    state.next_move_id += 1;
+                    // Superseded whether or not this call brings a callback of its own.
+                    state.move_callback = None;
+                    id
+                };
+                let opts = opts.unwrap_or_default();
+                let applied = this.send(lua, "Layer:move()", LayerOp::Move { id, opts })?;
+                if applied && let Some(cb) = cb {
+                    this.state.try_borrow_mut().into_lua_err()?.move_callback = Some((id, cb));
+                }
+                Ok(applied)
+            },
+        );
+
+        methods.add_method(
+            "fade",
+            |lua, this, (opts, cb): (Option<FadeOpts>, Option<mlua::Function>)| {
+                let id = {
+                    let mut state = this.state.try_borrow_mut().into_lua_err()?;
+                    let id = state.next_fade_id;
+                    state.next_fade_id += 1;
+                    state.fade_callback = None;
+                    id
+                };
+                let mut opts = opts.unwrap_or_default();
+                opts.opacity = opts.opacity.clamp(0.0, 1.0);
+                let applied = this.send(lua, "Layer:fade()", LayerOp::Fade { id, opts })?;
+                if applied && let Some(cb) = cb {
+                    this.state.try_borrow_mut().into_lua_err()?.fade_callback = Some((id, cb));
+                }
+                Ok(applied)
+            },
+        );
 
         methods.add_method("set_opacity", |lua, this, opacity: f32| {
             let opacity = opacity.clamp(0.0, 1.0);
             let applied = this.send(lua, "Layer:set_opacity()", LayerOp::SetOpacity(opacity))?;
             if applied {
-                this.state.borrow_mut().spec.geometry.opacity = opacity;
+                let mut state = this.state.borrow_mut();
+                state.spec.geometry.opacity = opacity;
+                state.fade_callback = None;
             }
             Ok(applied)
         });
@@ -147,7 +271,15 @@ fn merge(lua: &Lua, current: &LayerSpec, props: mlua::Table) -> mlua::Result<Lay
         let (key, value) = pair?;
         merged.set(key, value)?;
     }
-    lua.from_value(mlua::Value::Table(merged))
+    LayerSpec::from_lua(mlua::Value::Table(merged), lua)
+}
+
+fn run_callback(callback: Option<mlua::Function>) {
+    if let Some(callback) = callback
+        && let Err(err) = callback.call::<()>(())
+    {
+        tracing::error!("{err}");
+    }
 }
 
 /// Every layer handle a window has given out, so `Window:layer()` can find them by name and a
@@ -192,6 +324,14 @@ impl<T: EventPoster> LayerRegistry<T> {
             self.handles.insert(id, (handle, userdata));
         }
         Ok(())
+    }
+
+    /// The handle for engine id `id`, while it is live.
+    pub fn get(&self, id: u64) -> Option<Rc<LayerHandle<T>>> {
+        self.handles
+            .get(&id)
+            .filter(|(handle, _)| !handle.is_removed())
+            .map(|(handle, _)| handle.clone())
     }
 
     /// The live layer the mode named `name`.
@@ -254,8 +394,12 @@ impl<T: EventPoster> LayerRegistry<T> {
     }
 }
 
-/// Reject a list of spawn-time layers that reuses an id, before the window is spawned.
-pub fn check_unique_ids(layers: &[LayerSpec]) -> mlua::Result<()> {
+/// Reject a list of spawn-time layers that reuses an id, or has an invalid layer, before the
+/// window is spawned.
+pub fn check_spawn_layers(layers: &[LayerSpec]) -> mlua::Result<()> {
+    for layer in layers {
+        layer.validate().map_err(mlua::Error::runtime)?;
+    }
     let mut seen = std::collections::HashSet::new();
     for name in layers.iter().filter_map(|layer| layer.id.as_deref()) {
         if !seen.insert(name) {

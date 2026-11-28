@@ -121,6 +121,15 @@ pub(super) enum AxisAnchor {
 }
 
 impl AxisAnchor {
+    /// How far along the box this anchor is: 0 at the start, 1 at the end.
+    fn fraction(self) -> f32 {
+        match self {
+            Self::Start => 0.0,
+            Self::Center => 0.5,
+            Self::End => 1.0,
+        }
+    }
+
     fn resolve(self, coord: i32, size: u32) -> i32 {
         match self {
             Self::Start => coord,
@@ -145,6 +154,12 @@ impl Anchor {
             Self::CenterLeft | Self::Center | Self::CenterRight => AxisAnchor::Center,
             Self::BottomLeft | Self::BottomCenter | Self::BottomRight => AxisAnchor::End,
         }
+    }
+
+    /// Where this anchor point is within a box, as fractions of its width and height: `(0, 0)` is
+    /// the top-left corner and `(1, 1)` the bottom-right.
+    pub fn fractions(&self) -> (f32, f32) {
+        (self.horizontal().fraction(), self.vertical().fraction())
     }
 
     pub fn resolve_x(&self, coord: i32, width: u32) -> i32 {

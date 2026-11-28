@@ -126,7 +126,7 @@ pub(super) fn spawn_text_popup<T: EventPoster>(
         0.0
     };
 
-    crate::lua::layer::check_unique_ids(&opts.window_opts.layers)?;
+    crate::lua::layer::check_spawn_layers(&opts.window_opts.layers)?;
     let window_opts = PopupSpawnOpts::resolve(
         opts.window_opts,
         WindowSizeBehaviour::MeasureText {
@@ -209,7 +209,7 @@ pub(super) fn spawn_image_popup<T: EventPoster>(
 
     let monitor = resolve_monitor(&opts.window_opts, &request_sender)?;
     let transparent = opts.window_opts.transparent.unwrap_or(false);
-    crate::lua::layer::check_unique_ids(&opts.window_opts.layers)?;
+    crate::lua::layer::check_spawn_layers(&opts.window_opts.layers)?;
     let window_opts = PopupSpawnOpts::resolve(
         opts.window_opts,
         WindowSizeBehaviour::ResizeWithMedia {
@@ -322,7 +322,7 @@ pub(super) fn spawn_video_popup<T: EventPoster>(
     let transparent = opts.window_opts.transparent.unwrap_or(false);
     // Always wants GPU rendering (unlike images, not conditional on transparency) -- see the
     // original comment on `App::spawn_video`.
-    crate::lua::layer::check_unique_ids(&opts.window_opts.layers)?;
+    crate::lua::layer::check_spawn_layers(&opts.window_opts.layers)?;
     let window_opts = PopupSpawnOpts::resolve(
         opts.window_opts,
         WindowSizeBehaviour::ResizeWithMedia {

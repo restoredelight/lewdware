@@ -13,7 +13,8 @@ use crate::{
     lua::{
         ItemId, WindowProps,
         api::{
-            DialogElement, DialogElementUpdate, LayerSpec, Notification, PopupSpawnOpts, TextStyle,
+            DialogElement, DialogElementUpdate, LayerMoveOpts, LayerSpec, Notification,
+            PopupSpawnOpts, TextStyle,
         },
         audio::VolumeFadeOpts,
         window::{FadeOpts, MoveOpts},
@@ -351,9 +352,28 @@ pub enum LayerOp {
     Add(LayerSpec),
     /// The layer's whole new spec: `Layer:update()` merges the change on the Lua side, where the
     /// current spec is already known, so the main thread never has to merge partial tables.
-    Replace(LayerSpec),
+    ///
+    /// Moves and fades change a layer's position and opacity on the main thread, where the Lua
+    /// side's copy of the spec doesn't follow them. So the spec's position (`x`, `y`, `anchor`)
+    /// and `opacity` are only taken when the update set them — `position` and `opacity` say
+    /// whether it did, and setting one cancels the animation of it — and otherwise the layer
+    /// keeps the ones it has.
+    Replace {
+        spec: LayerSpec,
+        position: bool,
+        opacity: bool,
+    },
     SetOpacity(f32),
     SetZIndex(i32),
+    /// Start a move, `id` numbering it for its completion event.
+    Move {
+        id: u64,
+        opts: LayerMoveOpts,
+    },
+    Fade {
+        id: u64,
+        opts: FadeOpts,
+    },
     Remove,
 }
 

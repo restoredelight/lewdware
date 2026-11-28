@@ -4,9 +4,12 @@
 --   * an image popup (the pack's first image, if it has one) with spawn-time layers: a tint, a
 --     speech bubble near its top-left, and an outlined caption at the bottom that changes every
 --     two seconds. Two overlapping squares swap their z_index every three seconds, and a stamp
---     blinks with set_opacity. Positions are in the image's own pixels, so the composition looks
---     the same however large the popup is shown.
+--     pulses with chained fades. A sticker (an image layer of a second picture) slides back and
+--     forth with chained moves, and every four seconds a small copy of the picture is added at
+--     runtime, fades in, slides off the right edge unclamped, and removes itself. Positions are in
+--     the image's own pixels, so the composition looks the same however large the popup is shown.
 --   * a text popup and a dialog, each with a badge layer, since layers work on every window type.
+--     The text popup also has a faint image layer over it, cropped to cover it.
 --   * a second image popup of the same image at twice the size: its layers should scale with it.
 --
 -- The "Crowd" option replaces all that with that many image popups, each with a caption and a
@@ -17,6 +20,7 @@ local config = lewdware.config
 ---@cast config { crowd: integer }
 
 local image = lewdware.media.random_image()
+local sticker_image = lewdware.media.random_image() or image
 
 local CAPTIONS = { "Good.", "Obey.", "Keep looking.", "A much longer caption that has to wrap onto a second line" }
 
@@ -109,11 +113,43 @@ local function showcase()
 			end
 		end)
 
-		local stamp_shown = true
-		lewdware.every(700, function()
-			stamp_shown = not stamp_shown
+		-- A pulse made of fades, each started from the last one's callback.
+		local function pulse(opacity)
 			local stamp = window:layer("stamp")
-			if stamp then stamp:set_opacity(stamp_shown and 1 or 0.15) end
+			if stamp then
+				stamp:fade({ opacity = opacity, duration = 700, easing = "ease-in-out" }, function()
+					pulse(opacity == 1 and 0.15 or 1)
+				end)
+			end
+		end
+		pulse(0.15)
+
+		-- An image layer of another picture, sliding between the right and left edges.
+		local sticker = window:add_layer{
+			type = "image", image = sticker_image, width = w * 0.3, fit = "contain",
+			x = w * 0.97, y = h * 0.6, anchor = "top-right",
+		}
+		local function slide(to_left)
+			sticker:move({
+				x = to_left and w * 0.03 or w * 0.97,
+				anchor = to_left and "top-left" or "top-right",
+				duration = 2000,
+				easing = "ease-in-out",
+			}, function() slide(not to_left) end)
+		end
+		slide(true)
+
+		-- A picture slammed on at runtime: it loads, fades in, slides off the edge, and goes.
+		lewdware.every(4000, function()
+			local slam = window:add_layer{
+				type = "image", image = image, width = w * 0.25, opacity = 0, z_index = 5,
+				x = { percent = 50 }, y = { percent = 40 }, anchor = "center",
+			}
+			slam:fade({ opacity = 1, duration = 300 }, function()
+				slam:move({ x = w * 1.2, duration = 900, easing = "ease-in", clamp = false }, function()
+					slam:remove()
+				end)
+			end)
 		end)
 
 		-- The same composition at twice the size: everything should scale with the image.
@@ -138,6 +174,9 @@ local function showcase()
 		background_color = "#202020",
 		color = "#ffffff",
 	})
+	if sticker_image then
+		text:add_layer{ type = "image", image = sticker_image, fit = "cover", opacity = 0.25 }
+	end
 	text:add_layer{
 		type = "text", text = "NEW", font_size = 14, color = "#ffffff", background_color = "#d03030",
 		corner_radius = 4, x = { percent = 100 }, y = 0, anchor = "top-right",
