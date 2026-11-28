@@ -59,17 +59,17 @@ Source: "..\..\assets\icons\documents\mode.ico"; DestDir: "{app}\icons"; Flags: 
 ; linked into the core; the OFL requires the same of the fonts the apps embed.
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\lewdware\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\pack-editor-gpui\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; DestName: "THIRD_PARTY_LICENSES-pack-editor.md"; Flags: ignoreversion
-Source: "..\..\pack-editor-gpui\COPYING.LGPLv2.1"; DestDir: "{app}"; DestName: "COPYING.LGPLv2.1.txt"; Flags: ignoreversion
+Source: "..\..\pack-editor\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; DestName: "THIRD_PARTY_LICENSES-pack-editor.md"; Flags: ignoreversion
+Source: "..\..\pack-editor\COPYING.LGPLv2.1"; DestDir: "{app}"; DestName: "COPYING.LGPLv2.1.txt"; Flags: ignoreversion
 Source: "..\..\assets\fonts\licenses\*"; DestDir: "{app}\fonts"; Flags: ignoreversion
 ; The shared core: every app
 Source: "..\..\target\release\lewdware_core.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; The config app (user-facing entry point)
 Source: "..\..\target\release\launcher-config.exe"; DestDir: "{app}"; DestName: "lewdware.exe"; Flags: ignoreversion
 ; The pack editor, and its image encoder, which it looks for in binaries\ beside the core
-; (pack-editor-gpui/src/lib.rs, `sidecar_dirs`)
+; (pack-editor/src/lib.rs, `sidecar_dirs`)
 Source: "..\..\target\release\launcher-pack-editor.exe"; DestDir: "{app}"; DestName: "lewdware-pack-editor.exe"; Flags: ignoreversion
-Source: "..\..\pack-editor-gpui\binaries\lewdware-avifenc.exe"; DestDir: "{app}\binaries"; Flags: ignoreversion
+Source: "..\..\pack-editor\binaries\lewdware-avifenc.exe"; DestDir: "{app}\binaries"; Flags: ignoreversion
 ; Engine (internal, launched by the supervisor)
 Source: "..\..\target\release\launcher-engine.exe"; DestDir: "{app}"; DestName: "lewdware-engine.exe"; Flags: ignoreversion
 ; Supervisor (internal, owns session lifecycle and scheduling)

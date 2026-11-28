@@ -1,7 +1,7 @@
 # Lewdware UI design guide
 
-This is the agreed-upon visual language for the config app (`config-gpui/`) and the
-pack editor (`pack-editor-gpui/`), both gpui apps sharing `shared-gpui/`. It was set
+This is the agreed-upon visual language for the config app (`config/`) and the
+pack editor (`pack-editor/`), both gpui apps sharing `shared-gpui/`. It was set
 during the July 2026 visual-identity pass, when both apps were Svelte + Tauri, and
 carried over in the November 2026 port to gpui. **If you are touching UI in these
 apps, follow this document.** When something here conflicts with a quick fix, the design guide wins —
@@ -107,7 +107,7 @@ Carmine is powerful only because it's rare. One red used to mean "primary,"
    `Checkbox`, `Toggle`, `RadioGroup`).
 
    In the config app, Launch/Stop lives permanently in the sidebar footer
-   (`config-gpui/src/shell.rs`), so a page-level primary would compete with it on every
+   (`config/src/shell.rs`), so a page-level primary would compete with it on every
    screen forever. The rule there: **the carmine fill follows the live next step.**
    Launch holds it while it is enabled, and page actions are `secondary`. Where
    Launch is _disabled_ or absent, the page's own call to action takes the fill —
@@ -230,7 +230,7 @@ themselves. An app calls `ui::init(cx)` once at startup to bind Tab.
 ## Feedback conventions
 
 - **Success is silent.** A task's success just dismisses its entry — no green, no
-  toast. `Store::confirm` (config-gpui) shows a brief neutral badge and is
+  toast. `Store::confirm` (config) shows a brief neutral badge and is
   reserved for actions with _no other visible effect_ (currently only clipboard
   copy). The copy toast renders neutral grey.
 - **Don't flash.** Progress feedback appears only after 250ms and, once shown, stays at
@@ -289,7 +289,7 @@ menu and never in the trigger: the trigger names the current choice, it doesn't
 re-explain it.
 
 Not a component, but worth knowing: the config app's **task feedback**
-(`config-gpui/src/store.rs`, drawn by `shell.rs`) is the single transient status
+(`config/src/store.rs`, drawn by `shell.rs`) is the single transient status
 message the app is showing, and the queue behind it. Only the highest-priority
 message is drawn (error > warning > progress), and success dismisses rather than
 showing anything, because a successful outcome is already visible in the UI.

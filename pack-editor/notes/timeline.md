@@ -83,7 +83,7 @@ StageTabs, StageEditor, TransitionEditor and EventScheduleEditor, apart from wha
 ## Verification
 
 - `cargo test -p pack-editor-core`: 118 passed, 2 ignored. That includes the 16 new tests.
-- `cargo clippy -p pack-editor-gpui -p pack-editor-core`: nothing in this track's files.
+- `cargo clippy -p pack-editor -p pack-editor-core`: nothing in this track's files.
 - `cargo check -p lewdware-pack-editor` (the Tauri app) after moving the command bodies: clean. Its
   build script needs the ffmpeg sidecars in `pack-editor/src-tauri/binaries`, so I symlinked the main
   tree's copies for the check and removed the link afterwards.
@@ -189,7 +189,7 @@ membership.update(cx, |m, cx| m.set_media(new_id, cx));
   - The slot picker and tag list in `widgets.rs`.
 - **Shared target dir.** The worktrees produce identical artifact hashes, so `cargo check` and
   ui-check sometimes built against another worktree's `pack-editor-core`. My final test, clippy and
-  ui-check runs touched `pack-editor-core/src/lib.rs` and `pack-editor-gpui/src/main.rs` first and
+  ui-check runs touched `pack-editor-core/src/lib.rs` and `pack-editor/src/main.rs` first and
   didn't use `--no-build`. The final test and clippy runs also used `CARGO_INCREMENTAL=0`.
 - **Shared scratchpad.** The agents' scratchpad directory is shared too, and another agent
   overwrote a helper script of mine. Mine now live in `scratchpad/timeline-track/`.

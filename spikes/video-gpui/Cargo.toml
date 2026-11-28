@@ -6,7 +6,7 @@ authors = ["restoredelight"]
 edition = "2024"
 publish = false
 
-# Build and run with `-p video-gpui-spike` only; see config-gpui/README.md for why a workspace-wide
+# Build and run with `-p video-gpui-spike` only; see config/README.md for why a workspace-wide
 # build (zbus's `tokio` feature) breaks gpui apps.
 
 [dependencies]

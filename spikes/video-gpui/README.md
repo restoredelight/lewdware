@@ -13,7 +13,7 @@ cargo run -p video-gpui-spike --release -- /path/to/video.mp4
 ```
 
 Anything in the same build that enables zbus's `tokio` feature crashes GPUI at startup; see
-[config-gpui](../../config-gpui/README.md), "Build".
+[config](../../config/README.md), "Build".
 The spike links system FFmpeg libraries and uses the default audio device through rodio.
 
 Space pauses/resumes, Left/Right seek five seconds, Home restarts, Up/Down change volume,

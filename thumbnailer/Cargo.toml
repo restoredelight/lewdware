@@ -1,8 +1,13 @@
 [package]
-name = "lewdware-thumbnailer"
+name = "thumbnailer"
 version.workspace = true
 edition = "2024"
 description = "Freedesktop thumbnails for Lewdware packs, without the app or FFmpeg"
+
+# The installers and `shared::binaries` look for this binary name.
+[[bin]]
+name = "lewdware-thumbnailer"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"

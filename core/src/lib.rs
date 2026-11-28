@@ -29,15 +29,15 @@ pub unsafe extern "C" fn lewdware_main(role: *const c_char) -> c_int {
 fn run(role: &str) -> c_int {
     match role {
         "config" => {
-            lewdware_config::run();
+            config::run();
             0
         }
         "pack-editor" => {
-            lewdware_pack_editor::run();
+            pack_editor::run();
             0
         }
         "engine" => report(lewdware::run().map(c_int::from)),
-        "supervisor" => report(lewdware_supervisor::run().map(|()| 0)),
+        "supervisor" => report(supervisor::run().map(|()| 0)),
         "lw" => report(lw::run().map(|()| 0)),
         _ => {
             eprintln!("lewdware_core: unknown role {role:?}");

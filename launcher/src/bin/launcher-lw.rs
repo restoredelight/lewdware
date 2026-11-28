@@ -2,7 +2,7 @@
 //! terminal, and on Windows keeps the console it was started from.
 
 fn main() {
-    lewdware_launcher::launch(lewdware_launcher::App {
+    launcher::launch(launcher::App {
         role: "lw",
         name: "lw",
         console: true,

@@ -1,5 +1,5 @@
 // Windows with `static-ffmpeg` (release builds): the system libraries vcpkg's static FFmpeg needs
-// that ffmpeg-sys-next doesn't name itself. pack-editor-gpui/build.rs has the same list.
+// that ffmpeg-sys-next doesn't name itself. pack-editor/build.rs has the same list.
 fn main() {
     if cfg!(target_os = "windows") && cfg!(feature = "static-ffmpeg") {
         println!("cargo:rustc-link-lib=dylib=ole32");

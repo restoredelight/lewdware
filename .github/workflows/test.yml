@@ -11,7 +11,7 @@ on:
 # for the pack editor's previews, `rust-engine` needs FFmpeg, ALSA and X11. Between them they
 # cover every crate in the workspace except the `spikes/`.
 #
-# Every job that compiles `shared`'s tests, `lewdware` or `lewdware-config` has to build the
+# Every job that compiles `shared`'s tests, `lewdware` or `config` has to build the
 # default modes first: all three `include_bytes!` the built `.lwmode` bundles, so without them the
 # crate does not compile at all. Actions has no YAML anchors, hence the repeated step.
 
@@ -135,12 +135,12 @@ jobs:
           done
 
       - name: Run tests
-        run: cargo test -p lewdware-config -p lewdware-pack-editor -p pack-editor-core -p shared-gpui -p media-gpui -p lewdware-supervisor
+        run: cargo test -p config -p pack-editor -p pack-editor-core -p shared-gpui -p media-gpui -p supervisor
 
       - name: Clippy
         # Also the shared core every app is built into for releases, and the launchers that load it.
         # The core links the engine too, hence libxrandr-dev and libxcursor-dev above.
-        run: cargo clippy -p lewdware-config -p lewdware-pack-editor -p pack-editor-core -p shared-gpui -p media-gpui -p lewdware-supervisor -p lewdware-core -p lewdware-launcher --all-targets -- -D warnings
+        run: cargo clippy -p config -p pack-editor -p pack-editor-core -p shared-gpui -p media-gpui -p supervisor -p lewdware-core -p launcher --all-targets -- -D warnings
 
   rust-engine:
     name: Engine Rust tests

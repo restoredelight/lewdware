@@ -2,7 +2,7 @@
 //! (`pack`, `editor_db`), undo history (`history`), and the media pipelines that bring files in
 //! (`encode`, `import`, `thumbnail`).
 //!
-//! The pack editor (`pack-editor-gpui`) edits through `session::Session`; `lw pack` commits
+//! The pack editor (`pack-editor`) edits through `session::Session`; `lw pack` commits
 //! straight to a pack through `pack::PackEdit`.
 //!
 //! Long imports and saves should hold off idle suspend. That is left to the caller (the

@@ -54,11 +54,11 @@ if (-not $SkipModes) {
 foreach ($t in $Targets) {
     switch ($t) {
         "engine"      { Run cargo (@("build", "-p", "lewdware") + $profileArgs) }
-        "supervisor"  { Run cargo (@("build", "-p", "lewdware-supervisor") + $profileArgs) }
+        "supervisor"  { Run cargo (@("build", "-p", "supervisor") + $profileArgs) }
         "lw"          { Run cargo (@("build", "-p", "lw") + $profileArgs) }
-        "config"      { Run cargo (@("build", "-p", "lewdware-config") + $profileArgs) }
-        "pack-editor" { Run cargo (@("build", "-p", "lewdware-pack-editor") + $profileArgs) }
-        "core"        { Run cargo (@("build", "-p", "lewdware-core", "-p", "lewdware-launcher") + $profileArgs) }
+        "config"      { Run cargo (@("build", "-p", "config") + $profileArgs) }
+        "pack-editor" { Run cargo (@("build", "-p", "pack-editor") + $profileArgs) }
+        "core"        { Run cargo (@("build", "-p", "lewdware-core", "-p", "launcher") + $profileArgs) }
         default       { throw "unknown target '$t'" }
     }
 }

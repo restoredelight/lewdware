@@ -47,8 +47,8 @@ mkdir -p "$OUTPUT_DIR"
 # same of the fonts the apps embed.
 cp "LICENSE" "$DOC_DIR/copyright"
 cp "lewdware/THIRD_PARTY_LICENSES.md" "$DOC_DIR/THIRD_PARTY_LICENSES.md"
-cp "pack-editor-gpui/THIRD_PARTY_LICENSES.md" "$DOC_DIR/THIRD_PARTY_LICENSES-pack-editor.md"
-cp "pack-editor-gpui/COPYING.LGPLv2.1" "$DOC_DIR/COPYING.LGPLv2.1"
+cp "pack-editor/THIRD_PARTY_LICENSES.md" "$DOC_DIR/THIRD_PARTY_LICENSES-pack-editor.md"
+cp "pack-editor/COPYING.LGPLv2.1" "$DOC_DIR/COPYING.LGPLv2.1"
 cp -r "assets/fonts/licenses" "$DOC_DIR/fonts"
 
 # The pack editor's image encoder, the one thing it still runs as a separate program. A no-op when
@@ -78,10 +78,10 @@ done
 # libavcodec.so (see lewdware/THIRD_PARTY_LICENSES.md), and the launchers. The config app, in the
 # core, embeds the default modes built above.
 echo "🔨 Building the shared core and the launchers..."
-cargo build -p lewdware-core -p lewdware-launcher --release --features lewdware-core/static-ffmpeg
+cargo build -p lewdware-core -p launcher --release --features lewdware-core/static-ffmpeg
 
 # Separate build: the thumbnailer must not inherit the core's encode/static-ffmpeg features.
-cargo build -p lewdware-thumbnailer --release
+cargo build -p thumbnailer --release
 
 # 2. Stage binaries. The launchers are built as launcher-<app> (launcher/Cargo.toml).
 echo "Staging binaries..."
@@ -92,7 +92,7 @@ cp "target/release/lewdware-thumbnailer" "$STAGE_DIR/usr/bin/lewdware-thumbnaile
 cp "target/release/liblewdware_core.so" "$LIB_DIR/liblewdware_core.so"
 cp "target/release/launcher-engine" "$LIB_DIR/lewdware-engine"
 cp "target/release/launcher-supervisor" "$LIB_DIR/lewdware-supervisor"
-cp "pack-editor-gpui/binaries/lewdware-avifenc" "$LIB_DIR/binaries/lewdware-avifenc"
+cp "pack-editor/binaries/lewdware-avifenc" "$LIB_DIR/binaries/lewdware-avifenc"
 chmod 755 "$STAGE_DIR/usr/bin/"* "$LIB_DIR/"* "$LIB_DIR/binaries/"*
 
 # 3. Dynamic Library Bundling (transitive deps of any dynamically-linked libs).
@@ -168,8 +168,8 @@ done
 
 # 4. Desktop files and icons
 #
-# The two apps' desktop files are named after their windows' app ids (config-gpui/src/lib.rs,
-# pack-editor-gpui/src/lib.rs): that is how Wayland and X11 desktops find a window's icon, since
+# The two apps' desktop files are named after their windows' app ids (config/src/lib.rs,
+# pack-editor/src/lib.rs): that is how Wayland and X11 desktops find a window's icon, since
 # gpui can't set one itself on Linux. The supervisor's is its portal identity (it has no window),
 # also used in compositor permission dialogs.
 echo "Installing desktop entries and icons..."

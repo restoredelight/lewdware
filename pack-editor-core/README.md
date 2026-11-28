@@ -6,7 +6,7 @@ The pack editor's model, with no UI toolkit: the open pack and its working datab
 
 Two front ends use it:
 
-- **The pack editor** (`pack-editor-gpui/`) through `session::Session`: one open pack, edited
+- **The pack editor** (`pack-editor/`) through `session::Session`: one open pack, edited
   synchronously on the UI thread. Each write reports what it changed (`changes::Changes`), worked
   out from the SQLite changeset rather than declared by the caller. See
   [`design/editor-model.md`](../design/editor-model.md).

@@ -1,12 +1,12 @@
-# config-gpui
+# config
 
 The config app, built on [gpui](https://gpui.rs) via [GPUI Kit](https://gpui-kit.com). It
-replaced the Tauri + Svelte app (`config/`, deleted in November 2026). The package is
-`lewdware-config` and the binary `lewdware`: the tray's "Open Lewdware" and
+replaced the Tauri + Svelte app (deleted in November 2026). The package is
+`config` and the binary `lewdware`: the tray's "Open Lewdware" and
 `shared::binaries::find_config_binary` look for those names.
 
 ```sh
-cargo run -p lewdware-config
+cargo run -p config
 ```
 
 ## Layout
@@ -73,7 +73,7 @@ real installation:
 
 ```sh
 # Open Safety, record Ctrl+Q as the stop shortcut, and show what was saved.
-config-gpui/scripts/ui-check.sh /tmp/ui click 60 130 click 880 207 key ctrl+q shot safety config
+config/scripts/ui-check.sh /tmp/ui click 60 130 click 880 207 key ctrl+q shot safety config
 ```
 
 The window fills the 1000x720 virtual screen, so coordinates are window coordinates. The sidebar

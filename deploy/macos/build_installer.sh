@@ -66,7 +66,7 @@ done
 # declared GPL-3.0-or-later (see lewdware/THIRD_PARTY_LICENSES.md), and the launchers. The config
 # app, in the core, embeds the default modes built above.
 echo "Building the shared core and the launchers..."
-cargo build -p lewdware-core -p lewdware-launcher --release --features lewdware-core/static-ffmpeg
+cargo build -p lewdware-core -p launcher --release --features lewdware-core/static-ffmpeg
 
 # 2. Assemble Lewdware.app. The launchers are built as launcher-<app> (launcher/Cargo.toml).
 echo "📦 Assembling Lewdware.app..."
@@ -95,7 +95,7 @@ cp "target/release/liblewdware_core.dylib" "$APP_DIR/Contents/Frameworks/liblewd
 RESOURCES="$APP_DIR/Contents/Resources"
 cp "LICENSE" "$RESOURCES/LICENSE"
 cp "lewdware/THIRD_PARTY_LICENSES.md" "$RESOURCES/THIRD_PARTY_LICENSES.md"
-cp "pack-editor-gpui/COPYING.LGPLv2.1" "$RESOURCES/COPYING.LGPLv2.1"
+cp "pack-editor/COPYING.LGPLv2.1" "$RESOURCES/COPYING.LGPLv2.1"
 cp -r "assets/fonts/licenses" "$RESOURCES/fonts"
 
 # 3. Assemble the pack editor's app
@@ -109,13 +109,13 @@ make_app_bundle "$EDITOR_DIR" "target/release/launcher-pack-editor" \
 EDITOR_RESOURCES="$EDITOR_DIR/Contents/Resources"
 AVIFENC="$EDITOR_RESOURCES/binaries/lewdware-avifenc"
 mkdir -p "$EDITOR_RESOURCES/binaries"
-cp "pack-editor-gpui/binaries/lewdware-avifenc" "$AVIFENC"
+cp "pack-editor/binaries/lewdware-avifenc" "$AVIFENC"
 chmod 755 "$AVIFENC"
 # Apple Silicon won't run unsigned code. Keep the sidecar's own signature if it has one.
 codesign -v "$AVIFENC" 2>/dev/null || codesign --force --sign - "$AVIFENC"
 cp "LICENSE" "$EDITOR_RESOURCES/LICENSE"
-cp "pack-editor-gpui/THIRD_PARTY_LICENSES.md" "$EDITOR_RESOURCES/THIRD_PARTY_LICENSES.md"
-cp "pack-editor-gpui/COPYING.LGPLv2.1" "$EDITOR_RESOURCES/COPYING.LGPLv2.1"
+cp "pack-editor/THIRD_PARTY_LICENSES.md" "$EDITOR_RESOURCES/THIRD_PARTY_LICENSES.md"
+cp "pack-editor/COPYING.LGPLv2.1" "$EDITOR_RESOURCES/COPYING.LGPLv2.1"
 
 # 4. Dynamic Library Bundling and Relinking (dylib)
 # FFmpeg and its codec libraries, dav1d included, are statically linked into the core (see the

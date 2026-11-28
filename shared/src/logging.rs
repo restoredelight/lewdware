@@ -100,7 +100,7 @@ pub fn init_with_id(program: &str, session_id: Option<String>) -> Result<WorkerG
 
     let stderr_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new(if cfg!(debug_assertions) {
-            "warn,lewdware=debug,shared=debug,lewdware_config=debug,lewdware_config_lib=debug,lewdware_pack_editor=debug,lewdware_pack_editor_lib=debug"
+            "warn,lewdware=debug,shared=debug,config=debug,pack_editor=debug"
         } else {
             "warn"
         })

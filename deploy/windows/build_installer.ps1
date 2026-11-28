@@ -83,7 +83,7 @@ foreach ($mode in @("sandbox", "timeline")) {
 # ship; and the launchers, built as launcher-<app>.exe (launcher\Cargo.toml) and renamed by
 # installer.iss. The config app, in the core, embeds the default modes built above.
 Write-Host "Building the shared core and the launchers..."
-cargo build -p lewdware-core -p lewdware-launcher --release --features lewdware-core/static-ffmpeg
+cargo build -p lewdware-core -p launcher --release --features lewdware-core/static-ffmpeg
 Check-LastExitCode
 
 # 2. Build the Installer using Inno Setup

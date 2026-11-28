@@ -16,8 +16,8 @@ docs site.
 | Path | What it is | README |
 | --- | --- | --- |
 | `lewdware/` | The engine (package `lewdware`, binary `lewdware-engine`): spawns/renders windows, plays media, runs the mode. Rust (`winit`, `wgpu`/`softbuffer`, ffmpeg). Never launched directly. | [link](lewdware/README.md) |
-| `config-gpui/` | The user-facing app (package `lewdware-config`, binary `lewdware`): configure the engine, pick pack/mode, launch/stop, updates. gpui. | [link](config-gpui/README.md) |
-| `pack-editor-gpui/` | GUI for creating/editing packs (package/binary `lewdware-pack-editor`); encodes media with the linked ffmpeg. gpui. Its own app, shipped in the same installers. | [link](pack-editor-gpui/README.md) |
+| `config/` | The user-facing app (package `config`, binary `lewdware`): configure the engine, pick pack/mode, launch/stop, updates. gpui. | [link](config/README.md) |
+| `pack-editor/` | GUI for creating/editing packs (package `pack-editor`, binary `lewdware-pack-editor`); encodes media with the linked ffmpeg. gpui. Its own app, shipped in the same installers. | [link](pack-editor/README.md) |
 | `pack-editor-core/` | The pack editor's model: editing sessions, undo, import pipelines. No UI. Also used by `lw pack`. | [link](pack-editor-core/README.md) |
 | `shared-gpui/` | Design tokens, fonts and components shared by the two gpui apps. | — |
 | `media-gpui/` | The pack editor's media previews (ffmpeg decode, gpui images). | [link](media-gpui/README.md) |
@@ -47,7 +47,7 @@ types and logic through the **shared** crate.
 
 - **Rust:** one Cargo workspace (`Cargo.toml` at the root). Build/run crates with
   `cargo run -p <crate>` (e.g. `cargo run -p lewdware`, `cargo run -p lw -- <cmd>`).
-- Run the apps with `cargo run -p lewdware-config` and `cargo run -p lewdware-pack-editor`.
+- Run the apps with `cargo run -p config` and `cargo run -p pack-editor`.
   On Linux they need the xkbcommon-x11 dev headers. Each app has a headless UI harness,
   `scripts/ui-check.sh` (see its README).
 - **JS:** use **pnpm**, not npm. Run the docs site with `pnpm dev` from `docs/`.
@@ -56,9 +56,9 @@ types and logic through the **shared** crate.
 
 ## Conventions
 
-- **Doing UI work in `config-gpui/` or `pack-editor-gpui/`?** Read
+- **Doing UI work in `config/` or `pack-editor/`?** Read
   [`DESIGN.md`](DESIGN.md) first.
 - **Never enable zbus's `tokio` feature** anywhere in the workspace; it crashes the gpui apps
-  at startup. See `config-gpui/README.md`, "Build".
+  at startup. See `config/README.md`, "Build".
 - **Running `lw` or the apps against real files?** Point `XDG_CONFIG_HOME` and `XDG_DATA_HOME`
   at a scratch directory first, so a test can't overwrite the user's own config.

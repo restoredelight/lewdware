@@ -1495,6 +1495,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "config"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-process",
+ "auto-launch",
+ "blocking",
+ "chrono",
+ "dirs 7.0.0",
+ "futures-lite",
+ "gpui-kit",
+ "indexmap 2.14.2",
+ "interprocess",
+ "r2d2",
+ "r2d2_sqlite",
+ "rfd",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "shared",
+ "shared-gpui",
+ "smol",
+ "tempfile",
+ "tracing",
+ "uuid",
+ "winresource",
+]
+
+[[package]]
 name = "console"
 version = "0.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5307,6 +5337,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "launcher"
+version = "0.0.2"
+dependencies = [
+ "embed-resource",
+ "libloading 0.9.1",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5369,126 +5410,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "lewdware-config"
-version = "0.0.2"
-dependencies = [
- "anyhow",
- "async-channel",
- "async-process",
- "auto-launch",
- "blocking",
- "chrono",
- "dirs 7.0.0",
- "futures-lite",
- "gpui-kit",
- "indexmap 2.14.2",
- "interprocess",
- "r2d2",
- "r2d2_sqlite",
- "rfd",
- "rusqlite",
- "serde",
- "serde_json",
- "shared",
- "shared-gpui",
- "smol",
- "tempfile",
- "tracing",
- "uuid",
- "winresource",
-]
-
-[[package]]
 name = "lewdware-core"
 version = "0.0.2"
 dependencies = [
  "anyhow",
+ "config",
  "lewdware",
- "lewdware-config",
- "lewdware-pack-editor",
- "lewdware-supervisor",
  "lw",
-]
-
-[[package]]
-name = "lewdware-launcher"
-version = "0.0.2"
-dependencies = [
- "embed-resource",
- "libloading 0.9.1",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
-]
-
-[[package]]
-name = "lewdware-pack-editor"
-version = "0.0.2"
-dependencies = [
- "anyhow",
- "ashpd 0.14.0",
- "async-channel",
- "dirs 7.0.0",
- "futures",
- "gpui-kit",
- "image",
- "keepawake",
- "media-gpui",
- "pack-editor-core",
- "rfd",
- "shared",
- "shared-gpui",
- "smallvec",
- "tracing",
- "uuid",
- "winresource",
-]
-
-[[package]]
-name = "lewdware-supervisor"
-version = "0.0.2"
-dependencies = [
- "anyhow",
- "ashpd 0.14.0",
- "async-broadcast",
- "async-channel",
- "async-process",
- "async-signal",
- "block2 0.6.2",
- "blocking",
- "chrono",
- "clap",
- "dirs 7.0.0",
- "futures-channel",
- "futures-lite",
- "futures-util",
- "image",
- "ksni",
- "notify-rust",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "rand 0.10.3",
- "rdev",
- "serde",
- "serde_json",
- "shared",
- "smol",
- "tao",
- "tempfile",
- "tracing",
- "tray-icon",
- "uuid",
- "windows 0.62.2",
- "zbus 6.3.0",
-]
-
-[[package]]
-name = "lewdware-thumbnailer"
-version = "0.0.2"
-dependencies = [
- "anyhow",
- "shared",
+ "pack-editor",
+ "supervisor",
 ]
 
 [[package]]
@@ -7228,6 +7158,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
 dependencies = [
  "ttf-parser",
+]
+
+[[package]]
+name = "pack-editor"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "ashpd 0.14.0",
+ "async-channel",
+ "dirs 7.0.0",
+ "futures",
+ "gpui-kit",
+ "image",
+ "keepawake",
+ "media-gpui",
+ "pack-editor-core",
+ "rfd",
+ "shared",
+ "shared-gpui",
+ "smallvec",
+ "tracing",
+ "uuid",
+ "winresource",
 ]
 
 [[package]]
@@ -9572,6 +9525,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "supervisor"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "ashpd 0.14.0",
+ "async-broadcast",
+ "async-channel",
+ "async-process",
+ "async-signal",
+ "block2 0.6.2",
+ "blocking",
+ "chrono",
+ "clap",
+ "dirs 7.0.0",
+ "futures-channel",
+ "futures-lite",
+ "futures-util",
+ "image",
+ "ksni",
+ "notify-rust",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "rand 0.10.3",
+ "rdev",
+ "serde",
+ "serde_json",
+ "shared",
+ "smol",
+ "tao",
+ "tempfile",
+ "tracing",
+ "tray-icon",
+ "uuid",
+ "windows 0.62.2",
+ "zbus 6.3.0",
+]
+
+[[package]]
 name = "svg_fmt"
 version = "0.4.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10077,6 +10069,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "thumbnailer"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "shared",
 ]
 
 [[package]]

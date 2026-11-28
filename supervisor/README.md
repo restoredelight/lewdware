@@ -49,7 +49,7 @@ distributional question — no single session is right or wrong. Two tools answe
 how often it delivers a rule's whole budget. Run the reporting grid with:
 
 ```
-cargo test --release -p lewdware-supervisor delivery_grid -- --ignored --nocapture
+cargo test --release -p supervisor delivery_grid -- --ignored --nocapture
 ```
 
 For a *live* install, set `LEWDWARE_SCHEDULE_DIAGNOSTICS=1` and the supervisor logs
@@ -96,7 +96,7 @@ still takes precedence. The process status avoids a race with reading a final IP
 
 ## Desktop regression tests
 
-`cargo test -p lewdware-supervisor` includes Linux desktop regressions. They require
+`cargo test -p supervisor` includes Linux desktop regressions. They require
 `dbus-run-session`, `gsettings`, `glib-compile-schemas` and the dconf backend. The runner uses a
 private D-Bus, temporary user directories and test schemas; it does not change the real desktop.
 It tests GNOME binding preservation/updates, portal activation and revocation against a mock

@@ -1,5 +1,5 @@
 [package]
-name = "lewdware-launcher"
+name = "launcher"
 version.workspace = true
 description = "The small per-app executables that load the shared core (core/)"
 authors = ["restoredelight"]

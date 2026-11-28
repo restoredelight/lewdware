@@ -3,7 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    lewdware_launcher::launch(lewdware_launcher::App {
+    launcher::launch(launcher::App {
         role: "config",
         name: "Lewdware",
         console: false,

@@ -1,17 +1,17 @@
-# pack-editor-gpui
+# pack-editor
 
-The pack editor, built on gpui. It replaced the Tauri + Svelte app (`pack-editor/`, deleted in
-November 2026). The package and binary are both `lewdware-pack-editor`. In releases its code is
+The pack editor, built on gpui. It replaced the Tauri + Svelte app (deleted in
+November 2026). The package is `pack-editor` and the binary `lewdware-pack-editor`. In releases its code is
 in the shared core (`core/`) and its executable is a launcher (`launcher/`), but it's still an
 app of its own, with its own desktop entry and, on macOS, its own `.app`. It edits packs through
 `pack-editor-core`'s synchronous `Session`; read
 [`design/editor-model.md`](../design/editor-model.md) first.
 
 ```sh
-cargo run -p lewdware-pack-editor
+cargo run -p pack-editor
 ```
 
-Never enable zbus's `tokio` feature anywhere in the workspace; see `config-gpui/README.md`,
+Never enable zbus's `tokio` feature anywhere in the workspace; see `config/README.md`,
 "Build".
 
 ## Layout
@@ -157,7 +157,7 @@ Windows installers haven't been installed and checked yet.
   it, without its controls.
 - **Icons are opt-in:** gpui-kit embeds only its own ~100 Lucide icons. Any other icon has to be
   listed in `shared-gpui/src/icons.rs`'s `ExtraIcons`, or it renders as nothing.
-- **The window icon comes from the installers**, as with config-gpui: a `cargo run` build on
+- **The window icon comes from the installers**, as with config: a `cargo run` build on
   Linux shows a generic icon.
 - **A failed edit's message** stays in the toolbar until the next successful edit or until it's
   dismissed (its close button); that's deliberate, an error that vanished could be missed.

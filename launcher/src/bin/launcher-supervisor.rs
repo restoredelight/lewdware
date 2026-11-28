@@ -5,7 +5,7 @@
 //! starts the daemon without a window.
 
 fn main() {
-    lewdware_launcher::launch(lewdware_launcher::App {
+    launcher::launch(launcher::App {
         role: "supervisor",
         name: "Lewdware",
         console: false,

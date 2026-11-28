@@ -54,8 +54,8 @@ in `pack/tests/content.rs`.
   limits, entry tags incl. reserved-tag refusal and failed edits leaving no tag behind, groups
   incl. from-tag keys `feet`, `feet-2`, slots: choosing existing media keeps its role, scenery
   leaves with its slot and returns on undo, `slot_filled_by_import` updates the index).
-- `cargo test -p pack-editor-gpui`: tag option rules and seconds formatting (`fields.rs`).
-- `cargo clippy -p pack-editor-gpui -p pack-editor-core --tests`: nothing in this track's files.
+- `cargo test -p pack-editor`: tag option rules and seconds formatting (`fields.rs`).
+- `cargo clippy -p pack-editor -p pack-editor-core --tests`: nothing in this track's files.
 - `ui-check.sh --seed 30` runs (screenshots inspected), the last ones built fresh with
   `CARGO_INCREMENTAL=0` after touching the crates:
   - captions: empty state; Add focuses the new field; typing + Enter commits; tag suggestions
@@ -69,7 +69,7 @@ in `pack/tests/content.rs`.
     wallpaper; seeded files have no thumbnails so tiles show their type); choosing one fills the
     slot and shows Replace and Remove.
 - Clippy and tests were re-run per the merger's warning with `CARGO_INCREMENTAL=0` after touching
-  `pack-editor-core/src/lib.rs` and `pack-editor-gpui/src/main.rs`: 114 core tests pass (2
+  `pack-editor-core/src/lib.rs` and `pack-editor/src/main.rs`: 114 core tests pass (2
   ignored), 5 gpui tests pass, clippy clean for this track. One clippy attempt compiled the gpui
   crate against another worktree's core (unresolved `ops::content` items); rerunning after a fresh
   touch passed twice, so that was the collision, not this code.

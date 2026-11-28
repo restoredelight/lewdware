@@ -18,10 +18,10 @@ Lewdware is a Cargo workspace. The apps:
 - `lewdware/` is the main "engine" - it reads the user's config, loads the
   current pack and mode, and does all the window spawning, audio playing, etc.
   Users never run it directly: the supervisor spawns it.
-- `config-gpui/` is how users configure and launch the Lewdware engine. When a
+- `config/` is how users configure and launch the Lewdware engine. When a
   user launches "Lewdware" the application, this is what they launch. It is
   written in Rust with [gpui](https://gpui.rs).
-- `pack-editor-gpui/` is a GUI tool for editing packs, also written with gpui.
+- `pack-editor/` is a GUI tool for editing packs, also written with gpui.
   It encodes images, videos and audio in-process through the linked FFmpeg
   libraries (images through `avifenc`).
 - `lw/` is a CLI tool for creating, editing and building modes, and for editing
@@ -88,7 +88,7 @@ The pack editor encodes video and audio through the linked FFmpeg libraries,
 which for local development need the SVT-AV1, Opus and libwebp encoders (most
 distro FFmpeg builds have all three). Images still go through `avifenc`
 (`libavif-bin` on Debian/Ubuntu, `libavif-tools` on Fedora), found on `PATH` or
-as the `lewdware-avifenc` sidecar in `pack-editor-gpui/binaries/`.
+as the `lewdware-avifenc` sidecar in `pack-editor/binaries/`.
 
 The engine, the config app and `shared`'s test suite all embed the built default
 modes, so they have to be built first -- once per mode project:
@@ -110,19 +110,19 @@ cargo run -p lewdware
 To run the supervisor's diagnostic CLI (`status`, `start`, ...):
 
 ```bash
-cargo run -p lewdware-supervisor -- <subcommand>
+cargo run -p supervisor -- <subcommand>
 ```
 
 To run the config app:
 
 ```bash
-cargo run -p lewdware-config
+cargo run -p config
 ```
 
 To run the pack editor:
 
 ```bash
-cargo run -p lewdware-pack-editor
+cargo run -p pack-editor
 ```
 
 To run `lw`:
@@ -140,8 +140,8 @@ variables and types, use `CARGO_PROFILE_DEV_DEBUG=2 cargo build -p <crate>`
 ## More information
 
 - [`lewdware/README.md`](lewdware/README.md)
-- [`config-gpui/README.md`](config-gpui/README.md)
-- [`pack-editor-gpui/README.md`](pack-editor-gpui/README.md)
+- [`config/README.md`](config/README.md)
+- [`pack-editor/README.md`](pack-editor/README.md)
 - [`lw/README.md`](lw/README.md)
 - [`supervisor/README.md`](supervisor/README.md)
 - [`shared/README.md`](shared/README.md)
@@ -165,4 +165,4 @@ Release builds statically link an LGPL-only build of FFmpeg (no
 licensed codec libraries, and ship the `avifenc` binary beside the apps. The
 details, and what LGPL's relinking terms mean here, are in
 [`lewdware/THIRD_PARTY_LICENSES.md`](lewdware/THIRD_PARTY_LICENSES.md) and
-[`pack-editor-gpui/THIRD_PARTY_LICENSES.md`](pack-editor-gpui/THIRD_PARTY_LICENSES.md).
+[`pack-editor/THIRD_PARTY_LICENSES.md`](pack-editor/THIRD_PARTY_LICENSES.md).

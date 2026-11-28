@@ -1,7 +1,7 @@
 //! Leaves a saved pack with a stale draft: unsaved changes made against a version of the pack
 //! that's since been replaced (by an edit from another data folder). Opening the pack in the
 //! editor then discards the draft and says so. Respects `XDG_DATA_HOME`, so
-//! `pack-editor-gpui/scripts/ui-check.sh --stale-draft` points it at a throwaway directory.
+//! `pack-editor/scripts/ui-check.sh --stale-draft` points it at a throwaway directory.
 //!
 //!     cargo run -p pack-editor-core --example seed_stale_draft -- PACK [ELSEWHERE]
 //!

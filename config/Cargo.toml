@@ -1,11 +1,11 @@
 # The tray's "Open Lewdware" and `shared::binaries::find_config_binary` look for this binary name
-# (and, in dev builds, `cargo run -p lewdware-config`).
+# (and, in dev builds, `cargo run -p config`).
 [[bin]]
 name = "lewdware"
 path = "src/main.rs"
 
 [package]
-name = "lewdware-config"
+name = "config"
 version.workspace = true
 description = "Configure and launch Lewdware"
 authors = ["restoredelight"]

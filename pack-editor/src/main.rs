@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    lewdware_pack_editor::run()
+    pack_editor::run()
 }

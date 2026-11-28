@@ -1,9 +1,14 @@
 [package]
-name = "lewdware-pack-editor"
+name = "pack-editor"
 version.workspace = true
 description = "Create and edit Lewdware packs"
 authors = ["restoredelight <restoreddelight@proton.me>"]
 edition = "2021"
+
+# The installers and `shared::binaries` look for this binary name.
+[[bin]]
+name = "lewdware-pack-editor"
+path = "src/main.rs"
 
 [dependencies]
 async-channel = "2"

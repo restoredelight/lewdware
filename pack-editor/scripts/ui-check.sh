@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Drive the pack editor (pack-editor-gpui/) on a private, headless X display and screenshot it. The pack editor's
-# version of config-gpui/scripts/ui-check.sh; see that script for the approach.
+# Drive the pack editor (pack-editor/) on a private, headless X display and screenshot it. The pack editor's
+# version of config/scripts/ui-check.sh; see that script for the approach.
 #
-#   pack-editor-gpui/scripts/ui-check.sh [options] <out-dir> [step...]
+#   pack-editor/scripts/ui-check.sh [options] <out-dir> [step...]
 #
 # Steps run in order, after the window has settled:
 #
@@ -111,7 +111,7 @@ mkdir -p "$target"
 (
     flock 9
     if [[ $build == 1 ]]; then
-        cargo build -q -p lewdware-pack-editor
+        cargo build -q -p pack-editor
         [[ -z $seed ]] || cargo build -q -p pack-editor-core --example seed_draft
         [[ -z $fixtures ]] || cargo build -q -p pack-editor-core --example seed_previews
         [[ $stale != 1 ]] || cargo build -q -p pack-editor-core --example seed_stale_draft

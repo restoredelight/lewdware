@@ -35,7 +35,7 @@ The behaviour reference was the Tauri editor (`pack-editor/src/lib/MediaGrid.sve
   removal, rename collisions, audio roles, volume "full means no opinion", tag/artist rows,
   thumbnails; filters, sorting, selection gestures, grid steps, label summaries).
 
-### gpui (`pack-editor-gpui/src/views/library/`)
+### gpui (`pack-editor/src/views/library/`)
 
 - `browser.rs` -- one media tab:
   - Header with the tab's purpose line (All media and Audio carry the design doc's copy).
@@ -93,7 +93,7 @@ The behaviour reference was the Tauri editor (`pack-editor/src/lib/MediaGrid.sve
 ## How it was verified
 
 - `cargo test -p pack-editor-core`: 118 passed, 2 ignored (incl. the 15 new in
-  `pack/tests/library.rs`). `cargo clippy -p pack-editor-gpui -p pack-editor-core`: no warnings in
+  `pack/tests/library.rs`). `cargo clippy -p pack-editor -p pack-editor-core`: no warnings in
   these crates (media-gpui's own warnings untouched).
 - `ui-check.sh --seed 10000` (synthetic thumbnails): opened the draft; the Popups grid shows
   8,000 tiles' worth of rows with thumbnails decoded progressively; clicked a tile (inspector +
@@ -145,8 +145,8 @@ _Written at the merge (2026-11-09). Items done since have been removed; the READ
 - `pack-editor-core/examples/seed_draft.rs`: images and videos get a synthetic 100x75 WebP
   thumbnail (a colour per file and a band), as an import would store. ~12 s for 10,000 files in
   a debug build.
-- `pack-editor-gpui/Cargo.toml`: `image` (webp, png, jpeg; 0.25, same as gpui) and `smallvec`.
-- `pack-editor-gpui/src/shell.rs`: `pub fn show_view(view, window, cx)` (a `CurrentShell` global
+- `pack-editor/Cargo.toml`: `image` (webp, png, jpeg; 0.25, same as gpui) and `smallvec`.
+- `pack-editor/src/shell.rs`: `pub fn show_view(view, window, cx)` (a `CurrentShell` global
   set in `Shell::new`, switch deferred) and `Shell::show(view)`, which the sidebar now calls too
   (same drop-media-views-on-leave logic as before, moved into it).
 

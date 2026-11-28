@@ -1,5 +1,5 @@
 [package]
-name = "lewdware-supervisor"
+name = "supervisor"
 version.workspace = true
 edition = "2024"
 
@@ -30,7 +30,7 @@ uuid = { version = "1.18.1", features = ["serde"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # zbus's async-io backend, not tokio: its `tokio` feature switches zbus to tokio for every binary
-# built in the same cargo invocation, and gpui's own portal code (config-gpui, the pack editor's
+# built in the same cargo invocation, and gpui's own portal code (config, the pack editor's
 # gpui port) then panics on threads with no tokio runtime. async-io runs its own reactor.
 ashpd = { version = "0.14.0", default-features = false, features = ["async-io", "global_shortcuts"] }
 ksni = { version = "0.3.6", default-features = false, features = ["async-io"] }

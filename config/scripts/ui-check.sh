@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Drive the config app (config-gpui/) on a private, headless X display and screenshot it. For checking UI changes by
+# Drive the config app (config/) on a private, headless X display and screenshot it. For checking UI changes by
 # eye, and for exercising interactions (clicks, keys, drags) without touching the real desktop.
 #
-#   config-gpui/scripts/ui-check.sh [options] <out-dir> [step...]
+#   config/scripts/ui-check.sh [options] <out-dir> [step...]
 #
 # Steps run in order, after the window has settled:
 #
@@ -41,7 +41,7 @@
 #   --open FILE   open a document at startup (in the isolated instance)
 #   --fresh       start from an empty config rather than a copy of the real one
 #   --config FILE start from FILE as config.json rather than a copy of the real one
-#   --no-build    don't run `cargo build -p lewdware-config` first
+#   --no-build    don't run `cargo build -p config` first
 #   --settle N    seconds to wait after launch before the first step (default 4)
 #   --keep        keep the temporary directory and print its path
 #
@@ -70,7 +70,7 @@ mkdir -p "$out"
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo"
 if [[ $build == 1 ]]; then
-    cargo build -q -p lewdware-config
+    cargo build -q -p config
 fi
 
 lavapipe=$(ls /usr/share/vulkan/icd.d/lvp_icd.*"$(uname -m)".json 2>/dev/null | head -1 || true)

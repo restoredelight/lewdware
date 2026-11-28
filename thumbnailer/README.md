@@ -5,7 +5,7 @@ without one, reads the committed SQLite index in memory and uses the splash thum
 first image thumbnail. No picture leaves the file manager's document icon in place.
 
 ```sh
-cargo build -p lewdware-thumbnailer --release
+cargo build -p thumbnailer --release
 target/release/lewdware-thumbnailer input.lwpack output.png 256
 ```
 

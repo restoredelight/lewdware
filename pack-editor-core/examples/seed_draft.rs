@@ -1,6 +1,6 @@
 //! Creates a draft pack full of synthetic media in the editor's data directory and adds it to the
 //! recent list, for exercising an editor without importing anything. Respects `XDG_DATA_HOME`, so
-//! `pack-editor-gpui/scripts/ui-check.sh` points it at a throwaway directory.
+//! `pack-editor/scripts/ui-check.sh` points it at a throwaway directory.
 //!
 //!     cargo run -p pack-editor-core --example seed_draft -- [FILES] [NAME]
 //!

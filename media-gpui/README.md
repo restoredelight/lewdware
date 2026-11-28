@@ -1,6 +1,6 @@
 # media-gpui
 
-Reusable native previews for `pack-editor-gpui`, extracted from the
+Reusable native previews for `pack-editor`, extracted from the
 [playback spike](../spikes/video-gpui/README.md). The spike uses the same decoders, conversion
 and bounded input now; the engine retains its own renderer and hardware-decode path.
 
@@ -47,7 +47,7 @@ teardown drops the decoder channels and stops the audio player on the worker.
 ## Build and checks
 
 ```sh
-cargo build -p lewdware-pack-editor
+cargo build -p pack-editor
 cargo test -p media-gpui --lib
 cargo test -p pack-editor-core native_preview_range
 ```
@@ -60,7 +60,7 @@ does, so the shipped editor isn't linked against a distro's GPL build: on Linux 
 Headless editor checks can seed valid media without importing through a desktop portal:
 
 ```sh
-pack-editor-gpui/scripts/ui-check.sh --fixtures /tmp/manifest.json /tmp/editor-preview-check \
+pack-editor/scripts/ui-check.sh --fixtures /tmp/manifest.json /tmp/editor-preview-check \
     shot start
 ```
 

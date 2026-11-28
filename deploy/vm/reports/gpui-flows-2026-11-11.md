@@ -105,7 +105,7 @@ messages were retained for follow-up rather than treated as a session failure.
 
 ## macOS permission warning
 
-Confirmed by source inspection: `config-gpui/src/backend/hardware.rs` implements
+Confirmed by source inspection: `config/src/backend/hardware.rs` implements
 `input_monitoring_granted()` as unconditional `true`. Safety only renders the
 permission warning when this function is false. Therefore the warning cannot
 appear on macOS, including when Input Monitoring is denied. This run has not

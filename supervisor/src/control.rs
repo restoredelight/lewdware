@@ -1182,7 +1182,7 @@ impl Control {
 /// Launches the config app, or focuses the one already open.
 ///
 /// Spawning unconditionally is correct rather than lazy: the config app is single-instance
-/// (`config-gpui/src/single_instance.rs`), so a second launch asks the instance already running to
+/// (`config/src/single_instance.rs`), so a second launch asks the instance already running to
 /// raise and focus its window, and then exits. The supervisor needs no
 /// bookkeeping of its own, and this focuses a window the *user* opened, not just one the tray did.
 fn open_config() {

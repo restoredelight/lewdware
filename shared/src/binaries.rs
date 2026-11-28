@@ -60,7 +60,7 @@ pub fn use_bundled_avifenc() {
 /// - macOS: the pack editor's own `Contents/Resources/binaries/`. The editor finds it from its
 ///   `Contents/MacOS/`; `lw`, in `Lewdware.app`, in the pack editor's app beside it.
 ///
-/// Debug builds also look in `pack-editor-gpui/binaries/`, where the `deploy/*/*_avifenc_sidecar`
+/// Debug builds also look in `pack-editor/binaries/`, where the `deploy/*/*_avifenc_sidecar`
 /// scripts put it.
 #[cfg(feature = "encode")]
 fn avifenc_dirs() -> Vec<PathBuf> {
@@ -93,7 +93,7 @@ fn avifenc_dirs() -> Vec<PathBuf> {
         dirs.push(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("..")
-                .join("pack-editor-gpui")
+                .join("pack-editor")
                 .join("binaries"),
         );
     }
@@ -278,7 +278,7 @@ pub fn find_config_binary() -> Option<Command> {
     } else {
         "lewdware"
     };
-    find_binary(bin_name, "lewdware-config")
+    find_binary(bin_name, "config")
 }
 
 /// The installed config app's executable, if there is one (no development fallback).
@@ -291,7 +291,7 @@ pub fn find_config_binary_path() -> Option<PathBuf> {
 }
 
 pub fn find_supervisor_binary() -> Option<Command> {
-    find_binary(supervisor_bin_name(), "lewdware-supervisor")
+    find_binary(supervisor_bin_name(), "supervisor")
 }
 
 pub fn find_supervisor_binary_path() -> Option<PathBuf> {

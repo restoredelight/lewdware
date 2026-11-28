@@ -28,7 +28,7 @@
   - `create_from_edgeware` -> `EdgewareDraft { pack, warnings, media }`: converts first, so a bad
     zip leaves no draft. `ConversionWarning`/`WarningKind` re-exported, `warning_kind_label`.
 
-**gpui (`pack-editor-gpui`)**
+**gpui (`pack-editor`)**
 
 - Import: toolbar "Import" menu (Add files... / Add folder...), actions `ImportFiles` /
   `ImportFolder` (Ctrl/Cmd+I for files) that any view can dispatch (e.g. the library's empty
@@ -75,7 +75,7 @@
   through `Imports` + `Session::import_event`, a closed importer, `stop` waiting, `media_paths`,
   Edgeware zip -> named draft with media waiting and no undo entry, non-pack zip leaves no draft).
   No test needs ffmpeg (CI doesn't have it).
-- `pack-editor-gpui/views/pack/modes.rs` has a unit test for size formatting.
+- `pack-editor/views/pack/modes.rs` has a unit test for size formatting.
 - Headless `ui-check.sh` runs (screenshots looked at):
   - start screen with the Edgeware section;
   - real PNGs imported into a seeded draft (debug hook below): import window mid-import
@@ -111,8 +111,8 @@ _Written at the merge (2026-11-09). Items done since have been removed; the READ
 - `pack-editor-core/src/session/mod.rs`: `mod lifecycle;` -> `pub mod lifecycle;` (to export
   `Imports`, `ImportProgress`, `media_paths`, `create_from_edgeware` ...).
 - `pack-editor-core/src/pack/tests/mod.rs`: `mod lifecycle;` added.
-- New files (mine): `pack-editor-core/src/pack/tests/lifecycle.rs`, `pack-editor-gpui/src/imports.rs`,
-  `pack-editor-gpui/src/menu.rs`, `pack-editor-gpui/src/views/pack/{metadata,modes}.rs`.
+- New files (mine): `pack-editor-core/src/pack/tests/lifecycle.rs`, `pack-editor/src/imports.rs`,
+  `pack-editor/src/menu.rs`, `pack-editor/src/views/pack/{metadata,modes}.rs`.
 - No Cargo.toml changes (converter types are re-exported from core; async types stay generic).
 
 ## For the merger

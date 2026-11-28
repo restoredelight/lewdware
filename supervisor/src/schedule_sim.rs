@@ -281,7 +281,7 @@ const PROFILE_ERROR: &[Scenario] = &[
 ];
 
 /// Prints the whole grid. Not an assertion -- run it while changing the model:
-/// `cargo test -p lewdware-supervisor delivery_grid -- --ignored --nocapture`
+/// `cargo test -p supervisor delivery_grid -- --ignored --nocapture`
 #[test]
 #[ignore = "reporting, not asserting"]
 fn delivery_grid() {
