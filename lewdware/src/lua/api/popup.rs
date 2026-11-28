@@ -34,6 +34,20 @@ pub enum TextFont {
     Pixel,
 }
 
+impl TextFont {
+    /// Every face a mode can name. A dialog registers all of them, since any `text` element may
+    /// ask for any one (see `theme::widget_font_definitions`).
+    pub const ALL: [Self; 4] = {
+        // Fails to compile when a variant is added, as a reminder to list it here.
+        const fn _exhaustive(font: TextFont) {
+            match font {
+                TextFont::Default | TextFont::Mono | TextFont::Display | TextFont::Pixel => {}
+            }
+        }
+        [Self::Default, Self::Mono, Self::Display, Self::Pixel]
+    };
+}
+
 /// What a *standalone* text popup uses when the mode names no size. A dialog's text has a better
 /// answer available — the size of the theme it is sitting in — so it resolves its own default at
 /// paint time instead; see [`TextStyle::font_size`].

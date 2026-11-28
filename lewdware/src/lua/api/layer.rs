@@ -183,7 +183,7 @@ pub struct LayerMoveOpts {
     pub y: Option<LayerCoord>,
     #[serde(default)]
     pub anchor: Anchor,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lua::millis::deserialize")]
     pub duration: u64,
     #[serde(default)]
     pub easing: Easing,

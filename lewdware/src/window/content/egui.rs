@@ -139,16 +139,35 @@ fn paint_dialog(
     edge: &WidgetEdge,
     default_button_style: theme::DefaultButtonStyle,
 ) -> Option<DialogInteraction> {
+    paint_dialog_measured(ui, elements, default_button_id, edge, default_button_style).0
+}
+
+/// The space around a dialog's elements, inside its panel.
+const DIALOG_MARGIN: f32 = 10.0;
+
+/// The narrowest a measured dialog makes room for a text field.
+const MIN_INPUT_WIDTH: f32 = 200.0;
+
+/// [`paint_dialog`], also returning the size the elements took up, margins included: what
+/// [`measure_dialog`] sizes a window from.
+fn paint_dialog_measured(
+    ui: &mut egui::Ui,
+    elements: &mut [DialogElementState],
+    default_button_id: Option<&str>,
+    edge: &WidgetEdge,
+    default_button_style: theme::DefaultButtonStyle,
+) -> (Option<DialogInteraction>, egui::Vec2) {
     let mut interaction = None;
+    let mut used = egui::Vec2::ZERO;
 
     // A `CentralPanel` rather than a bare `Frame`, so the theme's panel fill covers the whole
     // window rather than only the strip its content happens to occupy — matching `paint_text`.
     // A frame on its own sizes to its contents, which left the rest of the window showing the
     // surface's clear colour.
     egui::CentralPanel::default()
-        .frame(egui::Frame::central_panel(ui.style()).inner_margin(10.0))
+        .frame(egui::Frame::central_panel(ui.style()).inner_margin(DIALOG_MARGIN))
         .show_inside(ui, |ui| {
-            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+            let laid_out = ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                 for element in elements.iter_mut() {
                     match element {
                         DialogElementState::Text { text, style, .. } => {
@@ -234,9 +253,162 @@ fn paint_dialog(
                     ui.add_space(10.0);
                 }
             });
+            used = laid_out.response.rect.size() + egui::Vec2::splat(DIALOG_MARGIN * 2.0);
         });
 
-    interaction
+    (interaction, used)
+}
+
+/// The content size a dialog needs for `elements` in `theme`, for a dialog spawned without a
+/// `width`/`height`: as wide as its widest element (unwrapped text, a button row, an image) up to
+/// `max_width`, or exactly `width` if the mode gave one; and as tall as its elements come out at
+/// that width. Measured with [`paint_dialog`] itself, so it can't drift from what gets drawn.
+///
+/// Images are given as their pixel size; nothing needs decoding to measure them.
+pub fn measure_dialog(
+    elements: &[DialogElement<(u32, u32)>],
+    theme: Theme,
+    width: Option<f32>,
+    max_width: f32,
+) -> (u32, u32) {
+    thread_local! {
+        // A context per theme, since building one parses its fonts; dialogs are often spawned in
+        // bursts.
+        static CONTEXTS: std::cell::RefCell<Vec<(Theme, egui::Context)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let ctx = CONTEXTS.with_borrow_mut(|contexts| {
+        if let Some((_, ctx)) = contexts.iter().find(|(t, _)| *t == theme) {
+            return ctx.clone();
+        }
+        let ctx = egui::Context::default();
+        ctx.set_global_style(theme::window_style(theme, theme::Appearance::Light, None));
+        if let Some(fonts) = theme::widget_font_definitions(theme) {
+            ctx.set_fonts(fonts);
+        }
+        contexts.push((theme, ctx.clone()));
+        ctx
+    });
+
+    let max_width = width.unwrap_or(max_width).max(1.0);
+    let max_content = (max_width - DIALOG_MARGIN * 2.0).max(1.0);
+    let mut states: Vec<DialogElementState> = elements
+        .iter()
+        .enumerate()
+        .map(|(index, element)| match element.clone() {
+            DialogElement::Text { id, text, style } => DialogElementState::Text { id, text, style },
+            DialogElement::Image { id, image: (w, h) } => {
+                // Shrunk as `paint_dialog` shrinks it, so the placeholder stays small.
+                let scale = (max_content / w.max(1) as f32).min(1.0);
+                let (w, h) = (
+                    ((w as f32 * scale).round() as usize).max(1),
+                    ((h as f32 * scale).round() as usize).max(1),
+                );
+                let texture = ctx.load_texture(
+                    format!("measure-{index}"),
+                    egui::ColorImage::filled([w, h], egui::Color32::TRANSPARENT),
+                    egui::TextureOptions::default(),
+                );
+                DialogElementState::Image {
+                    id,
+                    texture,
+                    width: w as u32,
+                    height: h as u32,
+                    pixels: Vec::new(),
+                }
+            }
+            DialogElement::Input {
+                id,
+                placeholder,
+                initial_value,
+            } => DialogElementState::Input {
+                id,
+                placeholder,
+                value: initial_value.unwrap_or_default(),
+            },
+            DialogElement::Buttons { id, options } => DialogElementState::Buttons { id, options },
+        })
+        .collect();
+
+    let viewport = |width: f32| egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 10_000.0),
+        )),
+        ..Default::default()
+    };
+
+    let width = match width {
+        Some(width) => width,
+        None => {
+            let mut natural: f32 = 0.0;
+            let _ = ctx.run_ui(viewport(max_width), |ui| {
+                for state in &states {
+                    let w = match state {
+                        DialogElementState::Text { text, style, .. } => {
+                            let galley = ui.ctx().fonts_mut(|fonts| {
+                                fonts.layout_no_wrap(
+                                    text.clone(),
+                                    dialog_text_font_id(ui, style),
+                                    egui::Color32::PLACEHOLDER,
+                                )
+                            });
+                            let outline = if style.outline_color.is_some() {
+                                style.outline_width * 2.0
+                            } else {
+                                0.0
+                            };
+                            // A little over, so rounding never wraps a line that was measured
+                            // to fit.
+                            galley.size().x + outline + 2.0
+                        }
+                        DialogElementState::Image { width, .. } => *width as f32,
+                        DialogElementState::Input {
+                            placeholder, value, ..
+                        } => {
+                            // A field fills whatever width the dialog has (themes set
+                            // `text_edit_width` to infinity), so it asks only for room to show
+                            // what's in it, and a usable minimum.
+                            let shown = if value.is_empty() {
+                                placeholder.clone().unwrap_or_default()
+                            } else {
+                                value.clone()
+                            };
+                            let galley = ui.ctx().fonts_mut(|fonts| {
+                                fonts.layout_no_wrap(
+                                    shown,
+                                    egui::TextStyle::Body.resolve(ui.style()),
+                                    egui::Color32::PLACEHOLDER,
+                                )
+                            });
+                            (galley.size().x + ui.spacing().button_padding.x * 2.0 + 8.0)
+                                .max(MIN_INPUT_WIDTH)
+                        }
+                        DialogElementState::Buttons { options, .. } => {
+                            button_row_width(ui, options)
+                        }
+                    };
+                    natural = natural.max(w);
+                }
+            });
+            (natural + DIALOG_MARGIN * 2.0).ceil().min(max_width)
+        }
+    };
+
+    let edge = theme.widget_edge(theme::Appearance::Light);
+    let mut used = egui::Vec2::ZERO;
+    let _ = ctx.run_ui(viewport(width), |ui| {
+        used = paint_dialog_measured(
+            ui,
+            &mut states,
+            None,
+            &edge,
+            theme.default_button_style(theme::Appearance::Light),
+        )
+        .1;
+    });
+
+    (width.ceil() as u32, used.y.ceil().max(1.0) as u32)
 }
 
 /// The width a row of buttons wants, laid out on one line.
@@ -282,13 +454,7 @@ fn paint_dialog_text(ui: &mut egui::Ui, text: &str, style: &TextStyle) {
     // Taking both from the same `Body` style is also what keeps a dialog looking the same across
     // themes: each theme's size is tuned to its own face, so a single fixed number produced text
     // that visibly changed size as the face changed under it.
-    let body = egui::TextStyle::Body.resolve(ui.style());
-    let font_size = style
-        .font_size
-        .map(|size| size.to_pixels(0))
-        .unwrap_or(body.size);
-    let family = dialog_text_family(ui, style.font);
-    let font_id = egui::FontId::new(font_size, family);
+    let font_id = dialog_text_font_id(ui, style);
 
     // Unset follows the theme, so a dialog's own text is readable in a dark palette rather than
     // black on near-black. The dialog owns its background, so it knows what suits it.
@@ -353,6 +519,16 @@ fn paint_dialog_text(ui: &mut egui::Ui, text: &str, style: &TextStyle) {
     }
 
     painter.galley_with_override_text_color(pos, galley, color);
+}
+
+/// The font a dialog `text` element is set in: see the comment at the top of [`paint_dialog_text`].
+fn dialog_text_font_id(ui: &egui::Ui, style: &TextStyle) -> egui::FontId {
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let font_size = style
+        .font_size
+        .map(|size| size.to_pixels(0))
+        .unwrap_or(body.size);
+    egui::FontId::new(font_size, dialog_text_family(ui, style.font))
 }
 
 fn dialog_text_family(ui: &egui::Ui, font: lua::TextFont) -> egui::FontFamily {
@@ -643,7 +819,7 @@ impl EguiContent {
         let edge = self.edge;
         let default_button_style = self.default_button_style;
         let mut interaction = None;
-        let _ = cpu.redraw(&mut buffer_ref, |ui| {
+        let _ = cpu.redraw(&mut buffer_ref, (content.width, content.height), |ui| {
             interaction = paint.run(ui, &edge, default_button_style);
         });
 

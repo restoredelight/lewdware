@@ -12,10 +12,17 @@ pub use shared::theme::*;
 
 use crate::text_font;
 
-/// Extra font data egui needs loaded before a theme's widget font can be used, or `None` when the
-/// built-in families are enough.
+/// The font data a dialog in `theme` needs: the theme's widget font, plus every face a dialog's
+/// `text` elements can name (`font = "mono"` and the rest), which egui would otherwise panic on.
 pub fn widget_font_definitions(theme: Theme) -> Option<egui::FontDefinitions> {
-    text_font::build_font_definitions(theme.widget_font())
+    let mut faces = vec![theme.widget_font()];
+    for font in crate::lua::TextFont::ALL {
+        let face = Face::from(font);
+        if !faces.contains(&face) {
+            faces.push(face);
+        }
+    }
+    text_font::build_font_definitions_for(faces)
 }
 
 /// A theme's border width and header height in physical pixels at `scale_factor`, as

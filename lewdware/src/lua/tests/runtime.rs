@@ -62,7 +62,7 @@ fn window_and_audio_handles_share_one_id_sequence() {
 }
 
 /// The fixture image carries the tags `red` and `blue`. Exercises the Lua-facing `tags`
-/// argument end-to-end: the plain-list shorthand (= `any`), the `{ any, all, none }` table
+/// argument end-to-end: the single-tag and plain-list shorthands (= `any`), the `{ any, all, none }` table
 /// form, and the unknown-tag semantics documented in `QueryMediaOpts`.
 #[test]
 fn tag_filters_accept_shorthand_and_table_forms() {
@@ -76,6 +76,8 @@ fn tag_filters_accept_shorthand_and_table_forms() {
                         end
 
                         assert(count({ "red" }) == 1, "shorthand list = any")
+                        assert(count("red") == 1, "a single tag = any")
+                        assert(count("unknown") == 0, "a single unknown tag matches nothing")
                         assert(count({ "unknown" }) == 0, "unknown tag matches nothing")
                         assert(count({ any = { "red", "unknown" } }) == 1, "any table form")
                         assert(count({ all = { "red", "blue" } }) == 1, "all satisfied")
@@ -1257,5 +1259,115 @@ fn on_time_rejects_a_negative_time() {
 
         let err = harness.run_entrypoint("main.lua").unwrap_err();
         assert!(err.to_string().contains("non-negative"), "{err}");
+    });
+}
+
+/// Lua has one number type, so a computed delay is often fractional: every millisecond argument
+/// rounds it instead of refusing it as "out of range" for an integer. Negative and non-finite
+/// values are still errors.
+#[test]
+fn millisecond_arguments_accept_fractions() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
+                        lewdware.after(1000.4, function() lewdware.open_link("https://after.example") end)
+                        local interval
+                        interval = lewdware.every(600.6, function()
+                            interval:stop()
+                            lewdware.open_link("https://every.example")
+                        end)
+                        assert(interval:set_duration(700.2) == true)
+
+                        assert(not pcall(lewdware.after, -1, function() end), "negative refused")
+                        assert(not pcall(lewdware.after, 0/0, function() end), "NaN refused")
+
+                        local window = lewdware.popup.image(lewdware.media.get_image("pic.avif"))
+                        assert(window:move({ x = 10, duration = 250.5, easing = "ease-in-out" }) == true)
+                        assert(window:fade({ opacity = 0.5, duration = 99.9 }) == true)
+                        assert(not pcall(window.move, window, { x = 10, duration = -5 }), "negative refused")
+                    "#,
+            )],
+            true,
+        );
+
+        harness.run_entrypoint("main.lua").unwrap();
+        harness.advance(Duration::from_millis(1500)).await;
+
+        let links: Vec<_> = harness
+            .recorded()
+            .into_iter()
+            .filter_map(|r| match r {
+                Recorded::OpenLink { url } => Some(url),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            links,
+            vec!["https://every.example", "https://after.example"]
+        );
+    });
+}
+
+/// The documented easing names are hyphenated; the underscored spellings the API reference used
+/// to show are accepted too, so modes written against it keep working.
+#[test]
+fn easing_accepts_both_spellings() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
+                        local window = lewdware.popup.image(lewdware.media.get_image("pic.avif"))
+                        for _, easing in ipairs({ "linear", "ease-in", "ease-out", "ease-in-out",
+                                                  "ease_in", "ease_out", "ease_in_out" }) do
+                            assert(window:move({ x = 10, duration = 100, easing = easing }) == true, easing)
+                        end
+                        assert(not pcall(window.move, window, { x = 10, easing = "bouncy" }))
+                    "#,
+            )],
+            true,
+        );
+
+        harness.run_entrypoint("main.lua").unwrap();
+    });
+}
+
+/// A dialog given no size fits its elements; one given a size keeps it.
+#[test]
+fn dialogs_without_a_size_fit_their_elements() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
+                        local small = lewdware.popup.dialog{
+                            theme = "plain",
+                            elements = {
+                                { type = "text", text = "Hi" },
+                                { type = "buttons", options = { { id = "ok", label = "OK" } } },
+                            },
+                        }
+                        assert(small.width < 300 and small.height < 200,
+                            "fits: " .. small.width .. "x" .. small.height)
+
+                        local sized = lewdware.popup.dialog{
+                            width = 420, height = 333,
+                            elements = { { type = "text", text = "Hi" } },
+                        }
+                        assert(sized.width == 420 and sized.height == 333, "sized: " .. sized.width .. "x" .. sized.height)
+
+                        local wide = lewdware.popup.dialog{
+                            theme = "plain", width = 420,
+                            elements = { { type = "text", text = "Hi" } },
+                        }
+                        assert(wide.width == 420 and wide.height < 200)
+                    "#,
+            )],
+            true,
+        );
+
+        harness.run_entrypoint("main.lua").unwrap();
     });
 }

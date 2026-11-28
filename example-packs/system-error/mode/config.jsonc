@@ -1,0 +1,98 @@
+{
+  "$schema": "../../../docs/src/data/config.schema.json",
+  // Players' settings and saved progress follow this id. Changing it starts them fresh.
+  "id": "restoredelight.infection",
+  "name": "Infection",
+  "description": "A harmless fake computer virus. It starts as an innocent screensaver installer, spreads error boxes, glitches and wandering viruses across your screen, and ends in a crash. Made for the System Error pack.",
+  "version": "0.1.0",
+  "author": "restoredelight",
+  "include": ["src"],
+  "entrypoint": "src/main.lua",
+  "options": {
+    "duration": {
+      "label": "Time until the crash",
+      "description": "How long the infection takes to go from a single error to a full meltdown",
+      "type": "number",
+      "suffix": "minutes",
+      "default": 10,
+      "min": 1,
+      "max": 120,
+      "step": 1,
+      "slider": true,
+      "logarithmic": true
+    },
+    "intensity": {
+      "label": "Intensity",
+      "description": "How quickly new things happen",
+      "type": "enum",
+      "values": {
+        "calm": "Calm",
+        "normal": "Normal",
+        "chaotic": "Chaotic"
+      },
+      "default": "normal"
+    },
+    "max_windows": {
+      "label": "Most windows at once",
+      "description": "Nothing new opens while this many are on screen",
+      "type": "integer",
+      "default": 40,
+      "min": 5,
+      "max": 200,
+      "slider": true
+    },
+    "theme": {
+      "label": "Window style",
+      "type": "enum",
+      "values": {
+        "redmond": "Retro (Windows 95)",
+        "fluent": "Modern (Windows 11)",
+        "user": "My usual window style"
+      },
+      "default": "redmond"
+    },
+    "intro": {
+      "label": "Start with the fake installer",
+      "type": "boolean",
+      "default": true
+    },
+    "sounds": {
+      "label": "Sounds",
+      "type": "boolean",
+      "default": true
+    },
+    "volume": {
+      "label": "Volume",
+      "type": "number",
+      "default": 0.6,
+      "min": 0,
+      "max": 1,
+      "step": 0.05,
+      "slider": true,
+      "show_when": { "sounds": true }
+    },
+    "wallpaper": {
+      "label": "Infect the wallpaper",
+      "description": "Changes your wallpaper as the infection spreads. Lewdware puts yours back when it stops.",
+      "type": "boolean",
+      "default": true,
+      "needs_permissions": ["set_wallpaper"]
+    },
+    "notifications": {
+      "label": "Threat notifications",
+      "type": "boolean",
+      "default": true,
+      "needs_permissions": ["send_notifications"]
+    },
+    "ending": {
+      "label": "When the infection is complete",
+      "type": "enum",
+      "values": {
+        "crash": "Crash, then exit",
+        "reboot": "Crash, then start over",
+        "endless": "Don't crash: stay at full infection"
+      },
+      "default": "crash"
+    }
+  }
+}

@@ -178,7 +178,8 @@ impl UserData for Interval {
             Ok(true)
         });
 
-        methods.add_method_mut("set_duration", |lua, this, duration: u64| {
+        methods.add_method_mut("set_duration", |lua, this, duration: f64| {
+            let duration = crate::lua::millis::whole(duration, "duration")?;
             if duration == 0 {
                 return Err(mlua::Error::runtime("`duration` must be non-zero"));
             }

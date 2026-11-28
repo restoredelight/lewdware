@@ -1,7 +1,7 @@
 //! The rest of the API surface: wallpaper, audio, links, notifications, monitors, timers,
 //! and shutting the session down.
 
-use std::{rc::Rc, time::Duration};
+use std::rc::Rc;
 
 use mlua::{ExternalError, ExternalResult, FromLua, Lua, LuaSerdeExt};
 use serde::{Deserialize, Serialize};
@@ -156,16 +156,18 @@ pub(super) fn exit<T: EventPoster>(
 
 pub(super) fn after(
     _: &Lua,
-    (ms, function): (u64, mlua::Function),
+    (ms, function): (f64, mlua::Function),
     dev_mode: bool,
 ) -> mlua::Result<Timer> {
-    Ok(Timer::new(Duration::from_millis(ms), function, dev_mode))
+    let duration = crate::lua::millis::duration(ms, "duration")?;
+    Ok(Timer::new(duration, function, dev_mode))
 }
 
 pub(super) fn every(
     _: &Lua,
-    (ms, function): (u64, mlua::Function),
+    (ms, function): (f64, mlua::Function),
     dev_mode: bool,
 ) -> mlua::Result<Interval> {
-    Ok(Interval::new(Duration::from_millis(ms), function, dev_mode))
+    let duration = crate::lua::millis::duration(ms, "duration")?;
+    Ok(Interval::new(duration, function, dev_mode))
 }

@@ -17,7 +17,7 @@ use crate::{
 #[derive(Debug, Serialize, Deserialize, Default, Clone, Copy)]
 pub struct VolumeFadeOpts {
     pub volume: f32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lua::millis::deserialize")]
     pub duration: u64,
     #[serde(default)]
     pub easing: Easing,

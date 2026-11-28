@@ -112,11 +112,13 @@ lewdware.user_appearance = ""
 ---@field width number Width, as a fraction of the monitor's.
 ---@field height number Height, as a fraction of the monitor's.
 
+---How an animation (a move or a fade) speeds up and slows down. The underscored spellings
+---(`"ease_in_out"`) are accepted too.
 ---@alias Easing
 ---| "linear"
----| "ease_in"
----| "ease_out"
----| "ease_in_out"
+---| "ease-in"
+---| "ease-out"
+---| "ease-in-out"
 
 ---A named window look: the border, header, buttons and text fields are all drawn in its style.
 ---Atomic — you cannot mix one theme's header with another's buttons.
@@ -230,6 +232,9 @@ function lewdware.monitors.primary() end
 ---@field x number The x coordinate (in pixels) of the top left coordinate of the window.
 ---@field y number The y coordinate (in pixels) of the top left coordinate of the window.
 ---@field monitor Monitor The monitor that the window is located on.
+---@field z_index integer Where the window stacks among the other popups (see
+---  [PopupOpts.z_index](lua://PopupOpts.z_index)). Change it with
+---  [Window:set_z_index()](lua://Window.set_z_index).
 ---@field closed boolean Whether the window is closed. Once true, it never becomes false again,
 ---  and all of the window's methods are no-ops that return false.
 ---@field spawned boolean Whether the window has actually appeared on screen (popups load their
@@ -260,8 +265,8 @@ function Window:on_close(cb) end
 ---Fires at most once. Registering after the window has already spawned still
 ---runs `cb` (queued like any other callback), so there is no race between
 ---spawning and registering. Useful for sequencing windows that should appear
----on top of others: spawn the second window from the first one's `on_spawn`,
----and creation order gives it the higher stacking position.
+---one after another. To control which window is on top, use
+---[PopupOpts.z_index](lua://PopupOpts.z_index) instead.
 ---
 ---Returns false (and never runs `cb`) if the window is closed — a window
 ---closed before its media loads never spawns.
@@ -352,12 +357,208 @@ function Window:fade(opts, cb) end
 ---@return boolean
 function Window:set_title(title) end
 
+---Change where the window stacks among the other popups (see
+---[PopupOpts.z_index](lua://PopupOpts.z_index)). The window goes above everything with a lower
+---number and below everything with a higher one. Among windows with the same number it goes on
+---top, so calling this with the window's current `z_index` brings it to the front of its group.
+---
+---Works on a window that hasn't spawned yet: it appears in its new place.
+---@param z_index integer
+---@return boolean
+function Window:set_z_index(z_index) end
+
 ---Set the opacity of a window immediately (see also [Window:fade()](lua://Window.fade), for an
 ---animated transition). Subject to the same `transparent` requirement as `fade()`.
 ---
 ---@param opacity number Between 0 (fully transparent) and 1 (opaque).
 ---@return boolean
 function Window:set_opacity(opacity) end
+
+-- ─── Layers ──────────────────────────────────────────────────────────────────
+
+---A layer is paint attached to a window — text, an image, or a filled box — drawn over the
+---window's content and under its border and header. Use layers for captions on an image, speech
+---bubbles, stamps, stickers, tints and bars.
+---
+---**Layer space.** Every position and size in a layer is measured in *layer space*:
+---
+---* On an image or video window, layer space is the media's own pixels (`image.width` by
+---  `image.height`). A layer at `x = 412` sits at pixel 412 of the picture, however large the popup
+---  ends up on screen; positions, sizes, font sizes and outlines all scale with it. Position things
+---  on the art itself and they stay put.
+---* On a text or dialog window, layer space is the window's content area (`window.width` by
+---  `window.height`).
+---
+---A `{ percent = n }` coordinate is a percentage of layer space along the same axis, and inside a
+---layer a `{ percent = n }` *font size* is a percentage of layer space's height (not the
+---monitor's, as on a text popup).
+---
+---Layers are clipped to the content area, so they never cover the header or its close button.
+---They are transparent to the mouse: a click on a layer is a click on the window.
+---
+---Layers stack among themselves like windows do: higher `z_index` on top, and the newest on top
+---among equal numbers. All of them are drawn above the window's content.
+---
+---A layer belongs to its window. When the window closes, its layers are removed with it, and their
+---methods become no-ops returning false (execution model, rule 3).
+---@class Layer
+---@field id string? The `id` it was created with, if any.
+---@field removed boolean True once the layer has been removed, or its window closed. Never
+---  becomes false again.
+Layer = {}
+
+---Change some of the layer's properties, leaving the rest as they are:
+---`caption:update{ text = "Good." }`. `type` and `id` cannot be changed. Raises an error if the
+---result is not a valid layer (an unparseable colour, say), in which case nothing changes.
+---
+---Setting `x`, `y` or `anchor` stops a [move](lua://Layer.move) in progress, and setting `opacity`
+---stops a [fade](lua://Layer.fade); their callbacks then never run. An update that sets neither
+---leaves a running animation alone. Giving an image layer a new `image` keeps the old picture on
+---screen until the new one has loaded.
+---@param props table A partial [LayerSpec](lua://LayerSpec).
+---@return boolean
+function Layer:update(props) end
+
+---Set the layer's opacity, multiplied by the window's own. Unlike a window's opacity, this works on
+---any window, transparent or not. Stops a [fade](lua://Layer.fade) in progress.
+---@param opacity number Between 0 (invisible) and 1.
+---@return boolean
+function Layer:set_opacity(opacity) end
+
+---Change where the layer stacks among the window's other layers. It goes on top of the layers with
+---the same number, so calling this with its current `z_index` brings it to the front of its group.
+---@param z_index integer
+---@return boolean
+function Layer:set_z_index(z_index) end
+
+---Remove the layer from its window. Returns false if it was already removed. A move or fade in
+---progress stops, and its callback never runs.
+---@return boolean
+function Layer:remove() end
+
+---@class LayerMoveOpts
+---Where to move a layer, in layer space (see [Layer](lua://Layer)). Like
+---[MoveOpts](lua://MoveOpts), for a layer instead of a window.
+---@field x? number | { percent: number } Where to move it horizontally. Stays where it is if
+---  omitted.
+---@field y? number | { percent: number } Where to move it vertically. Stays where it is if
+---  omitted.
+---@field anchor? Anchor Which point of the layer goes to `x`, `y`. Defaults to `"top-left"`,
+---  whatever anchor the layer itself was placed with.
+---@field relative? boolean If true, `x` and `y` are distances from where the layer is now.
+---  Defaults to false.
+---@field duration? number How long the move takes, in milliseconds. By default it is instant.
+---@field easing? Easing How the movement is animated.
+---@field clamp? boolean Keep the whole layer inside layer space, adjusting the target if it
+---  would go past an edge. Defaults to true; set it to false to slide a layer in from outside the
+---  window, or off it.
+
+---Move the layer within its window. The engine animates it; this returns immediately.
+---
+---```lua
+---local stamp = window:add_layer{ type = "image", image = stamp_image, width = 160 }
+---stamp:move({ x = 300, duration = 800, easing = "ease-out" }, function() stamp:remove() end)
+---```
+---
+---Works exactly like [Window:move()](lua://Window.move): calling it again cancels the move in
+---progress (whose callback then never runs), so `layer:move()` with no options stops the layer
+---where it is, and `cb` runs only if the move completes.
+---@param opts? LayerMoveOpts
+---@param cb? fun() Called when the layer has finished moving.
+---@return boolean
+function Layer:move(opts, cb) end
+
+---Change the layer's opacity gradually. The engine animates it; this returns immediately.
+---
+---Works exactly like [Window:fade()](lua://Window.fade), except that it works on every window, as
+---[Layer:set_opacity()](lua://Layer.set_opacity) does: a later `fade()` cancels this one (whose
+---callback then never runs), and `cb` runs only if the fade completes.
+---@param opts? FadeOpts
+---@param cb? fun() Called when the layer's opacity has finished changing.
+---@return boolean
+function Layer:fade(opts, cb) end
+
+---@class LayerOpts
+---The fields every kind of layer accepts. Positions and sizes are in layer space (see
+---[Layer](lua://Layer)).
+---@field id? string A name for [Window:layer()](lua://Window.layer). Unique among a window's live
+---  layers.
+---@field x? number | { percent: number } Horizontal position. Defaults to 0.
+---@field y? number | { percent: number } Vertical position. Defaults to 0.
+---@field anchor? Anchor Which point of the layer sits at `x`, `y`. Defaults to `"top-left"`.
+---@field width? number | { percent: number } The layer's width. What happens without one depends
+---  on the type.
+---@field height? number | { percent: number } The layer's height. Ignored by text, which is as
+---  tall as its lines.
+---@field opacity? number Between 0 and 1. Defaults to 1.
+---@field z_index? integer Stacking among the window's layers. Defaults to 0.
+
+---@class TextLayerSpec : LayerOpts, TextStyle
+---Text, in any [TextStyle](lua://TextStyle), optionally on a box. `width` is where the text wraps;
+---without one it doesn't wrap, until it reaches the edge of the window. `font_size` defaults to 6%
+---of layer space's height, and `color` to black.
+---@field type "'text'"
+---@field text string The text. `\n` starts a new line.
+---@field background_color? string A colour to fill the text's box with, for a caption bar or a
+---  speech bubble.
+---@field padding? number Space between the text and the edge of its box. Defaults to a quarter of
+---  the font size when there is a `background_color`, and to nothing otherwise.
+---@field corner_radius? number Rounds the corners of the box.
+
+---@class RectLayerSpec : LayerOpts
+---A filled box: a tint, a bar, a frame. Covers the whole window unless given a `width`/`height`.
+---@field type "'rect'"
+---@field color? string Fill colour, as a hex string (`"#rrggbb"` or `"#rrggbbaa"`). No fill if
+---  omitted.
+---@field outline_color? string Outline colour. The outline is drawn inside the box.
+---@field outline_width? number Outline width. Defaults to 2.
+---@field corner_radius? number Rounds the corners.
+
+---@alias LayerFit
+---| "'contain'" # As large as fits inside the layer's box, keeping its shape. The default.
+---| "'cover'" # Fills the whole box, keeping its shape, and cuts off what doesn't fit.
+---| "'stretch'" # Exactly the box, stretching the picture if the shapes differ.
+
+---@class ImageLayerSpec : LayerOpts
+---A picture from the pack: a stamp, a sticker, a frame, a watermark. Without a `width` or
+---`height` it covers the whole window; with only one of them, the other follows the picture's own
+---shape.
+---
+---A window spawned with image layers appears once their pictures have loaded, so they are there
+---on its first frame. An image layer added later draws nothing until its picture has loaded. If
+---a picture can't be loaded, its layer is removed (with a warning in `lw mode dev`) and the window
+---carries on without it.
+---@field type "'image'"
+---@field image Image The picture.
+---@field fit? LayerFit How the picture fills the layer's box. Defaults to `"contain"`.
+
+---@alias LayerSpec TextLayerSpec | ImageLayerSpec | RectLayerSpec
+
+---Add a [layer](lua://Layer) to the window.
+---
+---```lua
+---local window = lewdware.popup.image(image)
+---local caption = window:add_layer{
+---  type = "text", text = "Good.",
+---  x = { percent = 50 }, y = { percent = 95 }, anchor = "bottom-center",
+---  font = "display", font_size = { percent = 10 },
+---  color = "#ffffff", outline_color = "#000000",
+---}
+---```
+---
+---Works before the window has appeared: the layer appears with it. Raises an error for an invalid
+---spec, or an `id` another of the window's layers already has. On a closed window, returns a layer
+---that is already removed.
+---@param spec LayerSpec
+---@return Layer
+function Window:add_layer(spec) end
+
+---The window's live layer with this `id`, or nil if there is none. This is how to reach layers
+---given in [PopupOpts.layers](lua://PopupOpts.layers). Always the same `Layer` object for the
+---same layer.
+---@param id string
+---@return Layer?
+function Window:layer(id) end
 
 ---@class ImageWindow : Window
 ---@field type "'image'"
@@ -492,12 +693,19 @@ lewdware.media = {}
 ---@field all? string[] Match media with every one of these tags.
 ---@field none? string[] Exclude media with any of these tags.
 
+---@class MediaIdAdjust
+---@field add? integer[] Media ids that match whatever their tags say. `type` and `weights` still
+---  apply to them.
+---@field remove? integer[] Media ids that never match, whatever their tags say. An id in both
+---  lists matches.
+
 ---@class QueryMediaOpts
 ---@field type? MediaType | (MediaType)[] The type of media to include in the result. By default,
 ---  all media will be included (including audio).
 ---@field tags? string | string[] | TagFilter Filter media by tag; a single tag or a plain list
 ---  is shorthand for `{ any = ... }`. Tags the pack doesn't define never match: they are ignored
 ---  in `any` and `none`, while an unknown tag in `all` means nothing can satisfy the filter.
+---@field ids? MediaIdAdjust Adjusts the tag match by media id.
 ---@field weights? table<integer, number> Sparse weights keyed by media id. Missing ids have weight
 ---  1; zero excludes an id from the draw. Used only by the random query functions.
 
@@ -505,6 +713,7 @@ lewdware.media = {}
 ---@field tags? string | string[] | TagFilter Filter media by tag; a single tag or a plain list
 ---  is shorthand for `{ any = ... }`. Tags the pack doesn't define never match: they are ignored
 ---  in `any` and `none`, while an unknown tag in `all` means nothing can satisfy the filter.
+---@field ids? MediaIdAdjust Adjusts the tag match by media id.
 ---@field weights? table<integer, number> Sparse weights keyed by media id. Missing ids have weight
 ---  1; zero excludes an id from the draw. Used only by the random query functions.
 
@@ -654,6 +863,15 @@ lewdware.popup = {}
 ---  it's a dialog, never fires `on_select()`/`on_submit()` either), since it can't receive clicks.
 ---@field clamp? boolean Whether to keep the window entirely within its chosen monitor, adjusting
 ---  the spawn position if it would otherwise go off-screen. Defaults to true.
+---@field z_index? integer Where the window stacks among your other popups. Higher numbers are
+---  drawn above lower ones, so a window with `z_index = 1` always appears above every window
+---  with `z_index = 0`, even one spawned later. Among windows with the same number, the newest is
+---  on top. Defaults to 0, so a mode that never sets it gets the usual "newest on top". Any
+---  integer works, including negative ones: only the order matters. Change it later with
+---  [Window:set_z_index()](lua://Window.set_z_index).
+---
+---  Clicking a window brings it above the others with the same `z_index`, never above a higher
+---  one. Popups are always above the user's other windows, whatever their `z_index`.
 ---@field theme? Theme Which named look to draw the window's border, header, buttons and text
 ---  fields with. **Defaults to the look the user chose in the Lewdware app**
 ---  ([`lewdware.user_theme`](lua://lewdware.user_theme)), so leaving it unset is the right thing
@@ -664,6 +882,9 @@ lewdware.popup = {}
 ---@field appearance? Appearance Which palette that look is drawn in. Defaults to the user's own
 ---  choice ([`lewdware.user_appearance`](lua://lewdware.user_appearance)), which is usually
 ---  `"auto"`.
+---@field layers? LayerSpec[] [Layers](lua://Layer) drawn on the window from its very first frame.
+---  Named ones (with an `id`) can be reached later with [Window:layer()](lua://Window.layer).
+---  Raises an error if two of them share an `id`.
 
 ---@class ImagePopupOpts : PopupOpts
 ---Options for [lewdware.popup.image()](lua://lewdware.popup.image).
@@ -694,6 +915,7 @@ function lewdware.popup.video(video, opts) end
 ---| "default" Ubuntu-Light, matching the window header/chrome. The default.
 ---| "mono" A monospace/typewriter font.
 ---| "display" A bold, high-impact font intended for emphasis/title-style text.
+---| "pixel" W95FA, a Windows 95-style bitmap face.
 
 ---@alias FontSize number | { percent: number } A font size in points, or a percentage of the
 ---  monitor's height (e.g. `{ percent = 3 }` for 3% of the screen height) — useful for text that
@@ -717,7 +939,7 @@ function lewdware.popup.video(video, opts) end
 ---  to black.
 ---@field bold? boolean Whether to render the text in (synthetic) bold. Defaults to false.
 ---@field align? "left" | "center" | "right" Horizontal alignment of the text. Defaults to
----  `"center"`.
+---  `"left"`.
 ---@field outline_color? string Outline colour for the text, as a hex string. If set, the text is
 ---  drawn with a stroke in this colour — useful for keeping text legible against a transparent or
 ---  unpredictable background.
@@ -808,8 +1030,12 @@ function lewdware.popup.text(text, opts) end
 ---Buttons do not close the dialog automatically — call
 ---[Window:close()](lua://Window.close) in `on_select()` if you want that.
 ---
----If `width`/`height` are omitted, the dialog is sized to fit its elements
----(no wider than a third of the monitor's width).
+---If `width`/`height` are omitted, the dialog is sized to fit its elements in its theme: as wide
+---as its widest element (no wider than a third of the monitor's width, wrapping text past that),
+---and as tall as they come out at that width. Give only `width` to fix the width and fit the
+---height. The size is worked out once, at spawn: changing elements later with
+---[DialogWindow:update()](lua://DialogWindow.update) does not resize the dialog, so leave room
+---(or give a size) if the text will grow.
 ---@param opts DialogPopupOpts
 ---@return DialogWindow
 function lewdware.popup.dialog(opts) end
@@ -940,7 +1166,8 @@ function lewdware.exit() end
 -- ─── Timers ──────────────────────────────────────────────────────────────────
 
 ---Run a function once, after a delay.
----@param duration number The amount of time to wait for, in milliseconds.
+---@param duration number The amount of time to wait for, in milliseconds. Fractions are rounded
+---  to the nearest millisecond, as they are for every duration.
 ---@param fun fun() The function to run.
 ---@return Timer
 function lewdware.after(duration, fun) end
@@ -993,24 +1220,27 @@ function Interval:set_duration(duration) end
 ---Only present for a standalone mode (one distributed as its own `.lwmode`
 ---file, run against whichever pack the user has configured) -- `lewdware.pack`
 ---is `nil` for a mode embedded in a pack, since that mode only ever runs
----against its own pack and `lewdware.storage` already accounts for that (see
----below), so there's nothing for this table to add.
+---against its own pack, so there's nothing for this table to add.
+---
+---There's no need to build storage keys from the pack: `lewdware.storage` is
+---already kept per pack unless the mode's scope is `"global"` (see below).
 ---@class LewdwarePack
----@field id string The pack's UUID, as assigned when the pack was created. Preserved by saves in the pack editor, regenerated by "save as" and by conversion.
----@field name string
+---@field name? string The pack's identity, e.g. `"restoredelight.feet-paradise"`: lowercase, set when the pack is first saved, and shared by copies of it. `nil` for a pack last saved before packs had names.
+---@field title string What the pack is called where it's shown. Free text, and may change.
 ---@field author? string
 ---@field version? string
 lewdware.pack = {}
 
 -- ─── Storage ─────────────────────────────────────────────────────────────────
 
----Persistent key-value storage, scoped to this mode (identified by the stable
----id in the mode file's header — generated by `lw mode new`, preserved by
----builds). For a mode embedded in a pack, storage is further scoped to that
----pack (so the same mode embedded in two different packs gets independent
----storage); for a standalone mode, storage is shared across every pack it
----runs against. Values survive Lewdware restarting, letting modes remember
----state between sessions (e.g. whether an intro has been shown).
+---Persistent key-value storage, kept for this mode (by the `id` in its
+---`config.jsonc`) and, unless the mode's `scope` is `"global"`, for the pack it's
+---running with. So by default the same mode run with two packs (embedded in
+---each, or as a standalone file) keeps separate storage for each; with
+---`"scope": "global"` it shares one across every pack. Values survive Lewdware
+---restarting and the mode being rebuilt or moved, letting modes remember state
+---between sessions (e.g. whether an intro has been shown). Changing the mode's
+---id starts it afresh.
 ---
 ---Values may be booleans, numbers, strings, or tables of those (with string
 ---or number keys, and no cycles). Storing any other value (functions,

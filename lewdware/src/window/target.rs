@@ -49,9 +49,26 @@ impl RenderTarget {
         let mut premultiplied_alpha = false;
 
         let surface = if let (true, Some(wgpu)) = (gpu, &wgpu_state) {
-            if !wgpu.error.load(Ordering::Acquire) {
+            let gpu_surface = if wgpu.error.load(Ordering::Acquire) {
+                None
+            } else {
                 let surface = wgpu.instance.create_surface(window.clone())?;
                 let surface_caps = surface.get_capabilities(&wgpu.adapter);
+                if surface_caps.formats.is_empty() {
+                    // The adapter can't present to this window at all: e.g. a hardware adapter on
+                    // a display server it isn't attached to (Xvfb, some remote sessions). Every
+                    // window would hit this, so say it once and draw on the CPU instead.
+                    once!(tracing::warn!(
+                        "The GPU adapter can't present to this display (no surface formats); \
+                         drawing popups on the CPU instead"
+                    ));
+                    None
+                } else {
+                    Some((surface, surface_caps))
+                }
+            };
+
+            if let Some((surface, surface_caps)) = gpu_surface {
                 let surface_format = surface_caps
                     .formats
                     .iter()

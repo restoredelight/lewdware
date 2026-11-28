@@ -408,7 +408,13 @@ pub(super) fn run_fake_handler(
                     })
                     .collect();
                 dialog_values.insert(id, values);
-                let _ = tx.send(Ok(fake_window_props(id)));
+                // The size the dialog was resolved to, as the real app reports it, so a test can
+                // see how a dialog was sized.
+                let _ = tx.send(Ok(WindowProps {
+                    width: window_opts.width,
+                    height: window_opts.height,
+                    ..fake_window_props(id)
+                }));
             }
             LuaRequest::SpawnText {
                 id,

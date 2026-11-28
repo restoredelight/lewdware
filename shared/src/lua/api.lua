@@ -112,11 +112,13 @@ lewdware.user_appearance = ""
 ---@field width number Width, as a fraction of the monitor's.
 ---@field height number Height, as a fraction of the monitor's.
 
+---How an animation (a move or a fade) speeds up and slows down. The underscored spellings
+---(`"ease_in_out"`) are accepted too.
 ---@alias Easing
 ---| "linear"
----| "ease_in"
----| "ease_out"
----| "ease_in_out"
+---| "ease-in"
+---| "ease-out"
+---| "ease-in-out"
 
 ---A named window look: the border, header, buttons and text fields are all drawn in its style.
 ---Atomic — you cannot mix one theme's header with another's buttons.
@@ -913,6 +915,7 @@ function lewdware.popup.video(video, opts) end
 ---| "default" Ubuntu-Light, matching the window header/chrome. The default.
 ---| "mono" A monospace/typewriter font.
 ---| "display" A bold, high-impact font intended for emphasis/title-style text.
+---| "pixel" W95FA, a Windows 95-style bitmap face.
 
 ---@alias FontSize number | { percent: number } A font size in points, or a percentage of the
 ---  monitor's height (e.g. `{ percent = 3 }` for 3% of the screen height) — useful for text that
@@ -936,7 +939,7 @@ function lewdware.popup.video(video, opts) end
 ---  to black.
 ---@field bold? boolean Whether to render the text in (synthetic) bold. Defaults to false.
 ---@field align? "left" | "center" | "right" Horizontal alignment of the text. Defaults to
----  `"center"`.
+---  `"left"`.
 ---@field outline_color? string Outline colour for the text, as a hex string. If set, the text is
 ---  drawn with a stroke in this colour — useful for keeping text legible against a transparent or
 ---  unpredictable background.
@@ -1027,8 +1030,12 @@ function lewdware.popup.text(text, opts) end
 ---Buttons do not close the dialog automatically — call
 ---[Window:close()](lua://Window.close) in `on_select()` if you want that.
 ---
----If `width`/`height` are omitted, the dialog is sized to fit its elements
----(no wider than a third of the monitor's width).
+---If `width`/`height` are omitted, the dialog is sized to fit its elements in its theme: as wide
+---as its widest element (no wider than a third of the monitor's width, wrapping text past that),
+---and as tall as they come out at that width. Give only `width` to fix the width and fit the
+---height. The size is worked out once, at spawn: changing elements later with
+---[DialogWindow:update()](lua://DialogWindow.update) does not resize the dialog, so leave room
+---(or give a size) if the text will grow.
 ---@param opts DialogPopupOpts
 ---@return DialogWindow
 function lewdware.popup.dialog(opts) end
@@ -1159,7 +1166,8 @@ function lewdware.exit() end
 -- ─── Timers ──────────────────────────────────────────────────────────────────
 
 ---Run a function once, after a delay.
----@param duration number The amount of time to wait for, in milliseconds.
+---@param duration number The amount of time to wait for, in milliseconds. Fractions are rounded
+---  to the nearest millisecond, as they are for every duration.
 ---@param fun fun() The function to run.
 ---@return Timer
 function lewdware.after(duration, fun) end

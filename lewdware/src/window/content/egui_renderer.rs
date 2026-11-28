@@ -371,12 +371,25 @@ impl EguiCPUWindow {
         }
     }
 
+    /// Draw into `buffer`, which is the window's content area (`width` x `height` physical
+    /// pixels), not the whole window: egui is told that is its screen, as the GPU path does, or it
+    /// lays out across the border and header too and the right and bottom of the content are cut
+    /// off.
     pub fn redraw(
         &mut self,
         buffer: &mut BufferMutRef,
+        (width, height): (u32, u32),
         run_ui: impl FnMut(&mut egui::Ui),
     ) -> Result<()> {
-        let raw_input = self.state.take_egui_input(&self.window);
+        let mut raw_input = self.state.take_egui_input(&self.window);
+        let pixels_per_point = egui_winit::pixels_per_point(&self.context, &self.window);
+        raw_input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(
+                width as f32 / pixels_per_point,
+                height as f32 / pixels_per_point,
+            ),
+        ));
 
         let full_output = self.context.run_ui(raw_input, run_ui);
 

@@ -84,11 +84,12 @@ impl From<OneOrMore<MediaType>> for MediaTypes {
     }
 }
 
-/// The Lua-facing shape of a tag filter: either a plain list of tags (shorthand for `any`) or
-/// a table with `any`/`all`/`none` lists.
+/// The Lua-facing shape of a tag filter: a single tag or a plain list of tags (both shorthand for
+/// `any`), or a table with `any`/`all`/`none` lists.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 pub(super) enum TagFilterInput {
+    One(String),
     Any(Vec<String>),
     Filter {
         any: Option<Vec<String>>,
@@ -100,6 +101,7 @@ pub(super) enum TagFilterInput {
 impl From<TagFilterInput> for TagFilter {
     fn from(value: TagFilterInput) -> Self {
         match value {
+            TagFilterInput::One(tag) => TagFilter::any_of(vec![tag]),
             TagFilterInput::Any(tags) => TagFilter::any_of(tags),
             TagFilterInput::Filter { any, all, none } => TagFilter {
                 any: any.unwrap_or_default(),

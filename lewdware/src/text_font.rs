@@ -107,26 +107,39 @@ fn bundled(face: Face) -> Bundled {
 /// Always `Some`: every face is bundled, so egui is always told explicitly which file to draw
 /// with rather than falling through to whichever of its own it would otherwise pick.
 pub fn build_font_definitions(font: impl Into<Face>) -> Option<FontDefinitions> {
-    let bundled = bundled(font.into());
+    build_font_definitions_for([font.into()])
+}
 
+/// The font definitions needed to render any of `faces`, for a surface that draws in more than
+/// one: a dialog's widgets use its theme's face, while each of its `text` elements may name its
+/// own. Naming a face egui hasn't been given is a panic, not a fallback, so every face that might
+/// be asked for has to be registered up front.
+pub fn build_font_definitions_for(
+    faces: impl IntoIterator<Item = Face>,
+) -> Option<FontDefinitions> {
     let mut definitions = FontDefinitions::default();
-    definitions.font_data.insert(
-        bundled.data_name.to_owned(),
-        Arc::new(FontData::from_static(bundled.bytes)),
-    );
-
-    // Prepended to the proportional fallback chain rather than replacing it, so anything the face
-    // lacks — most of Unicode, for a UI font — still comes out of egui's own fonts.
-    let mut fallback = definitions
+    let proportional = definitions
         .families
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    fallback.insert(0, bundled.data_name.to_owned());
 
-    definitions
-        .families
-        .insert(FontFamily::Name(bundled.family.into()), fallback);
+    for face in faces {
+        let bundled = bundled(face);
+        definitions.font_data.insert(
+            bundled.data_name.to_owned(),
+            Arc::new(FontData::from_static(bundled.bytes)),
+        );
+
+        // Prepended to the proportional fallback chain rather than replacing it, so anything the
+        // face lacks — most of Unicode, for a UI font — still comes out of egui's own fonts.
+        let mut fallback = proportional.clone();
+        fallback.insert(0, bundled.data_name.to_owned());
+
+        definitions
+            .families
+            .insert(FontFamily::Name(bundled.family.into()), fallback);
+    }
 
     Some(definitions)
 }

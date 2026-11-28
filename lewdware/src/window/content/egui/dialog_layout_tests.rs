@@ -122,6 +122,55 @@ fn unstyled_dialog_text_inherits_the_theme_face_but_explicit_fonts_win() {
     }
 }
 
+/// A `text` element may name any face, not just the theme's: each one used to panic the engine
+/// ("is not bound to any fonts"), since a dialog only had its theme's face loaded.
+#[test]
+fn dialog_text_in_every_face_lays_out() {
+    for &theme in crate::window::theme::ALL_THEMES {
+        let ctx = egui::Context::default();
+        ctx.set_global_style(theme::window_style(theme, Appearance::Light, None));
+        if let Some(fonts) = theme::widget_font_definitions(theme) {
+            ctx.set_fonts(fonts);
+        }
+
+        let mut elements: Vec<_> = lua::TextFont::ALL
+            .into_iter()
+            .map(|font| DialogElementState::Text {
+                id: None,
+                text: format!("{font:?}"),
+                style: TextStyle {
+                    font,
+                    ..Default::default()
+                },
+            })
+            .collect();
+
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(PANEL, 300.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            paint_dialog(
+                ui,
+                &mut elements,
+                None,
+                &theme.widget_edge(Appearance::Light),
+                theme.default_button_style(Appearance::Light),
+            );
+        });
+
+        let drawn = output
+            .shapes
+            .iter()
+            .filter(|shape| matches!(shape.shape, egui::epaint::Shape::Text(_)))
+            .count();
+        assert_eq!(drawn, lua::TextFont::ALL.len(), "{theme:?}");
+    }
+}
+
 /// An unstyled dialog caption is set at the theme's own body size, and an explicit size still
 /// wins.
 ///
@@ -531,4 +580,127 @@ fn the_button_row_follows_the_element_above_it() {
         (0.0..=24.0).contains(&gap),
         "buttons are {gap} below the input, which is not directly beneath it"
     );
+}
+
+fn text(text: &str) -> DialogElement<(u32, u32)> {
+    DialogElement::Text {
+        id: None,
+        text: text.to_owned(),
+        style: TextStyle::default(),
+    }
+}
+
+fn ok_button() -> DialogElement<(u32, u32)> {
+    DialogElement::Buttons {
+        id: None,
+        options: buttons(1),
+    }
+}
+
+/// Lay `elements` out at exactly `size` and return the bottom-most edge of anything drawn other
+/// than the panel's own fill.
+fn content_bottom(theme: Theme, elements: &[DialogElement<(u32, u32)>], size: (u32, u32)) -> f32 {
+    let ctx = egui::Context::default();
+    ctx.set_global_style(theme::window_style(theme, Appearance::Light, None));
+    if let Some(fonts) = theme::widget_font_definitions(theme) {
+        ctx.set_fonts(fonts);
+    }
+    let mut states: Vec<_> = elements
+        .iter()
+        .filter_map(|element| match element.clone() {
+            DialogElement::Text { id, text, style } => {
+                Some(DialogElementState::Text { id, text, style })
+            }
+            DialogElement::Buttons { id, options } => {
+                Some(DialogElementState::Buttons { id, options })
+            }
+            _ => None,
+        })
+        .collect();
+    let panel =
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0 as f32, size.1 as f32));
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(panel),
+            ..Default::default()
+        },
+        |ui| {
+            paint_dialog(
+                ui,
+                &mut states,
+                None,
+                &theme.widget_edge(Appearance::Light),
+                theme.default_button_style(Appearance::Light),
+            );
+        },
+    );
+    output
+        .shapes
+        .iter()
+        .map(|shape| shape.shape.visual_bounding_rect())
+        .filter(|rect| rect.is_finite() && *rect != panel)
+        .map(|rect| rect.bottom())
+        .fold(0.0, f32::max)
+}
+
+/// A dialog spawned without a size fits its elements, as the API reference promises, instead of
+/// always being 400x400: a one-line error box is small, and nothing is cut off.
+#[test]
+fn measured_dialogs_fit_their_elements() {
+    for &theme in crate::window::theme::ALL_THEMES {
+        let elements = [text("Task failed successfully."), ok_button()];
+        let (width, height) = measure_dialog(&elements, theme, None, 600.0);
+        assert!(width < 400 && height < 400, "{theme:?}: {width}x{height}");
+        assert!(width >= 100, "{theme:?}: too narrow for its text ({width})");
+
+        let bottom = content_bottom(theme, &elements, (width, height));
+        assert!(
+            bottom <= height as f32,
+            "{theme:?}: content reaches {bottom}, past the measured {height}"
+        );
+    }
+}
+
+/// Text wider than the cap wraps at it, and the dialog grows taller instead.
+#[test]
+fn long_dialog_text_wraps_at_the_cap() {
+    let long = "An error occurred while displaying the previous error. ".repeat(8);
+    let short = measure_dialog(&[text("Short."), ok_button()], Theme::Plain, None, 300.0);
+    let (width, height) = measure_dialog(&[text(&long), ok_button()], Theme::Plain, None, 300.0);
+    assert_eq!(width, 300);
+    assert!(height > short.1 * 2, "{height} vs {}", short.1);
+
+    let elements = [text(&long), ok_button()];
+    assert!(content_bottom(Theme::Plain, &elements, (width, height)) <= height as f32);
+}
+
+/// A width the mode gave is kept; only the height is measured.
+#[test]
+fn a_given_dialog_width_is_kept() {
+    let (width, _) = measure_dialog(
+        &[text("Hi"), ok_button()],
+        Theme::Redmond,
+        Some(512.0),
+        300.0,
+    );
+    assert_eq!(width, 512);
+}
+
+/// A text field fills its dialog, so it mustn't stretch the dialog to the cap on its own.
+#[test]
+fn a_text_field_does_not_stretch_a_measured_dialog() {
+    for &theme in crate::window::theme::ALL_THEMES {
+        let elements = [
+            text("Type the code:"),
+            DialogElement::Input {
+                id: "code".to_owned(),
+                placeholder: Some("Code".to_owned()),
+                initial_value: None,
+            },
+            ok_button(),
+        ];
+        let (width, _) = measure_dialog(&elements, theme, None, 640.0);
+        assert!(width < 400, "{theme:?}: {width}");
+        assert!(width as f32 >= MIN_INPUT_WIDTH, "{theme:?}: {width}");
+    }
 }

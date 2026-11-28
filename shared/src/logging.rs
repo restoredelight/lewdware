@@ -125,7 +125,36 @@ pub fn init_with_id(program: &str, session_id: Option<String>) -> Result<WorkerG
         )
         .init();
 
+    install_panic_hook();
+
     Ok(guard)
+}
+
+/// Send panics through the log as well as stderr. The supervisor discards the engine's stderr, so
+/// without this a panic in the engine leaves no trace beyond the session ending, which looks the
+/// same as a graceful exit in every log (and in `lw mode dev`, which streams the log).
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let thread = thread.name().unwrap_or("<unnamed>");
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "<non-string panic payload>".to_owned());
+        match info.location() {
+            Some(location) => tracing::error!(
+                "thread '{thread}' panicked at {}:{}:{}: {message}",
+                location.file(),
+                location.line(),
+                location.column()
+            ),
+            None => tracing::error!("thread '{thread}' panicked: {message}"),
+        }
+        previous(info);
+    }));
 }
 
 struct JsonLogLayer {

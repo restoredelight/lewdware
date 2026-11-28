@@ -15,6 +15,7 @@ mod surface;
 mod target;
 pub mod theme;
 
+pub use content::measure_dialog;
 pub use opts::WindowOpts;
 pub use pool::WindowPool;
 pub use popup::{Popup, RenderOutcome};

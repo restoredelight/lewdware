@@ -901,11 +901,11 @@ pub enum Easing {
     #[serde(rename = "linear")]
     #[default]
     Linear,
-    #[serde(rename = "ease-in")]
+    #[serde(rename = "ease-in", alias = "ease_in")]
     EaseIn,
-    #[serde(rename = "ease-out")]
+    #[serde(rename = "ease-out", alias = "ease_out")]
     EaseOut,
-    #[serde(rename = "ease-in-out")]
+    #[serde(rename = "ease-in-out", alias = "ease_in_out")]
     EaseInOut,
 }
 
@@ -943,7 +943,7 @@ pub struct MoveOpts {
     pub y: Option<Coord>,
     #[serde(default)]
     pub anchor: Anchor,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lua::millis::deserialize")]
     pub duration: u64,
     #[serde(default)]
     pub easing: Easing,
@@ -962,7 +962,7 @@ impl FromLua for MoveOpts {
 #[derive(Debug, Serialize, Deserialize, Default, Clone, PartialEq)]
 pub struct FadeOpts {
     pub opacity: f32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lua::millis::deserialize")]
     pub duration: u64,
     #[serde(default)]
     pub easing: Easing,

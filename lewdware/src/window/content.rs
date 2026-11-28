@@ -8,6 +8,7 @@ use crate::window::target::{FrameBatch, RenderTarget};
 
 pub mod bevel;
 mod egui;
+pub use egui::measure_dialog;
 mod egui_renderer;
 mod image;
 mod video;

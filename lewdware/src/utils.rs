@@ -24,7 +24,7 @@ const MIN_POPUP_CAP_HEIGHT: f64 = 200.0;
 
 /// The largest an engine-chosen popup may be on a screen (or area) of this size, in logical
 /// pixels. See [`MIN_POPUP_CAP_WIDTH`].
-fn popup_size_caps(monitor_width: u32, monitor_height: u32) -> (f64, f64) {
+pub(crate) fn popup_size_caps(monitor_width: u32, monitor_height: u32) -> (f64, f64) {
     let (width, height) = (monitor_width as f64, monitor_height as f64);
 
     (

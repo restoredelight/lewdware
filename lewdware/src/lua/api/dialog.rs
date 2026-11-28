@@ -177,12 +177,40 @@ pub(super) fn spawn_dialog<T: EventPoster>(
     let auto_transparent = opts.window_opts.opacity.is_some_and(|o| o < 1.0);
     let transparent = opts.window_opts.transparent.unwrap_or(auto_transparent);
     crate::lua::layer::check_spawn_layers(&opts.window_opts.layers)?;
+    // A dialog given no size is sized to its elements, in the theme it will be drawn in.
+    let (width, height) = if opts.window_opts.width.is_some() && opts.window_opts.height.is_some() {
+        (0, 0) // Both given: `resolve` uses them and ignores these.
+    } else {
+        let theme = opts.window_opts.theme.unwrap_or(chrome.theme).resolve();
+        let width = opts
+            .window_opts
+            .width
+            .as_ref()
+            .map(|w| w.to_pixels(monitor.width).max(1) as f32);
+        let max_width = crate::utils::popup_size_caps(monitor.width, monitor.height).0 as f32;
+        let elements: Vec<DialogElement<(u32, u32)>> = opts
+            .elements
+            .iter()
+            .cloned()
+            .map(|element| {
+                let sized = element.try_map_image(|image| {
+                    Ok::<_, std::convert::Infallible>(match image.media_data {
+                        MediaData::Image { width, height, .. } => (width, height),
+                        _ => (1, 1), // Not reached: checked to be an image above.
+                    })
+                });
+                match sized {
+                    Ok(element) => element,
+                    Err(never) => match never {},
+                }
+            })
+            .collect();
+        crate::window::measure_dialog(&elements, theme, width, max_width)
+    };
+
     let window_opts = PopupSpawnOpts::resolve(
         opts.window_opts,
-        WindowSizeBehaviour::UseDefaults {
-            width: 400,
-            height: 400,
-        },
+        WindowSizeBehaviour::UseDefaults { width, height },
         &monitor,
         chrome,
         gpu_available,
