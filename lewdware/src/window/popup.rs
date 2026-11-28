@@ -7,8 +7,9 @@ use winit::event::WindowEvent;
 use crate::lua::{DialogElement, DialogElementUpdate, TextStyle};
 use crate::media::ImageData;
 use crate::video::VideoDecoder;
-use crate::window::layer::{
-    CpuFrame, EguiLayer, GpuFrame, ImageLayer, Layer, LayerInit, LayerStatus, Rect, VideoLayer,
+use crate::window::content::{
+    Content, ContentInit, ContentStatus, CpuFrame, EguiContent, GpuFrame, ImageContent, Rect,
+    VideoContent,
 };
 use crate::window::state::WindowState;
 use crate::window::target::{FrameBatch, RenderTarget};
@@ -18,7 +19,7 @@ use crate::window::target::{FrameBatch, RenderTarget};
 pub struct Popup {
     // Declared first so it drops first: egui holds an `Arc<Window>` clone that must be released
     // before the state and target let go of theirs.
-    layer: Layer,
+    content: Content,
     pub state: WindowState,
     pub target: RenderTarget,
 }
@@ -36,12 +37,12 @@ pub struct RenderOutcome {
 
 impl Popup {
     pub fn new_image(state: WindowState, target: RenderTarget, image: ImageData) -> Result<Self> {
-        let layer = Layer::Image(ImageLayer::new(
-            &LayerInit::from_window(&state, &target),
+        let content = Content::Image(ImageContent::new(
+            &ContentInit::from_window(&state, &target),
             image,
         )?);
         Ok(Self {
-            layer,
+            content,
             state,
             target,
         })
@@ -52,13 +53,13 @@ impl Popup {
         target: RenderTarget,
         decoder: VideoDecoder,
     ) -> Result<Self> {
-        let layer = Layer::Video(VideoLayer::new(
-            &LayerInit::from_window(&state, &target),
+        let content = Content::Video(VideoContent::new(
+            &ContentInit::from_window(&state, &target),
             decoder,
         )?);
         state.request_redraw();
         Ok(Self {
-            layer,
+            content,
             state,
             target,
         })
@@ -70,14 +71,14 @@ impl Popup {
         elements: Vec<DialogElement<I>>,
         resolve_image: impl FnMut(I) -> Result<ImageData>,
     ) -> Result<Self> {
-        let layer = Layer::Egui(EguiLayer::new_dialog(
+        let content = Content::Egui(EguiContent::new_dialog(
             &state,
             &target,
             elements,
             resolve_image,
         )?);
         Ok(Self {
-            layer,
+            content,
             state,
             target,
         })
@@ -89,9 +90,9 @@ impl Popup {
         text: String,
         style: TextStyle,
     ) -> Result<Self> {
-        let layer = Layer::Egui(EguiLayer::new_text(&state, &target, text, style)?);
+        let content = Content::Egui(EguiContent::new_text(&state, &target, text, style)?);
         Ok(Self {
-            layer,
+            content,
             state,
             target,
         })
@@ -120,16 +121,16 @@ impl Popup {
         })
     }
 
-    /// Draw one frame into `batch`: prepare the content layer and the decorations, then — if
+    /// Draw one frame into `batch`: prepare the content and the decorations, then — if
     /// either has something new to show — record a frame with the content underneath the
     /// decorations. A GPU frame goes up when the batch is submitted; a CPU one is presented now.
     pub fn render_into(&mut self, batch: &mut FrameBatch) -> Result<RenderOutcome> {
-        // A wgpu device loss silently swaps the surface for a software one. The layer's GPU
+        // A wgpu device loss silently swaps the surface for a software one. The content's GPU
         // resources are meaningless against the new surface, so rebuild them before drawing;
         // without this the window renders nothing ever again.
         if self.target.start_render()? {
-            tracing::info!("render target changed backend; rebuilding layers");
-            self.layer.rebuild(&self.state, &self.target)?;
+            tracing::info!("render target changed backend; rebuilding content");
+            self.content.rebuild(&self.state, &self.target)?;
             self.state.attach_decorations(&self.target);
         }
 
@@ -162,9 +163,9 @@ impl Popup {
             opacity,
         };
 
-        let status = self.layer.prepare_gpu(&self.state, &frame, batch)?;
+        let status = self.content.prepare_gpu(&self.state, &frame, batch)?;
         self.send_fired_cues();
-        if status == LayerStatus::Finished {
+        if status == ContentStatus::Finished {
             return Ok(RenderOutcome {
                 submission: None,
                 finished: true,
@@ -178,18 +179,18 @@ impl Popup {
             .decorations_mut()
             .prepare_gpu(&wgpu.queue, opacity);
 
-        if status != LayerStatus::Draw && !decorations_changed {
+        if status != ContentStatus::Draw && !decorations_changed {
             return Ok(RenderOutcome::default());
         }
 
-        let layer = &self.layer;
+        let content = &self.content;
         let decorations = self.state.decorations();
         self.target.draw_wgpu_into(batch, |rpass| {
-            layer.draw_gpu(rpass, &frame);
+            content.draw_gpu(rpass, &frame);
             decorations.draw_gpu(rpass, &overlay_pipeline);
         })?;
 
-        self.layer.flush_events(&self.state);
+        self.content.flush_events(&self.state);
 
         Ok(RenderOutcome::default())
     }
@@ -197,9 +198,9 @@ impl Popup {
     fn render_cpu(&mut self, content: Rect) -> Result<RenderOutcome> {
         let frame = CpuFrame { content };
 
-        let status = self.layer.prepare_cpu(&frame)?;
+        let status = self.content.prepare_cpu(&frame)?;
         self.send_fired_cues();
-        if status == LayerStatus::Finished {
+        if status == ContentStatus::Finished {
             return Ok(RenderOutcome {
                 submission: None,
                 finished: true,
@@ -208,14 +209,14 @@ impl Popup {
 
         // Unlike the GPU path there is no persistent overlay to compare against: a softbuffer
         // frame is rebuilt from scratch every time, so draw whenever we are asked to.
-        let layer = &mut self.layer;
+        let content = &mut self.content;
         let decorations = self.state.decorations_mut();
         self.target.draw_softbuffer(|buffer| {
-            layer.draw_cpu(buffer, &frame);
+            content.draw_cpu(buffer, &frame);
             decorations.draw_cpu(buffer);
         })?;
 
-        self.layer.flush_events(&self.state);
+        self.content.flush_events(&self.state);
 
         Ok(RenderOutcome::default())
     }
@@ -223,11 +224,11 @@ impl Popup {
     /// Forward the cues a video fired while preparing its frame. Sent before a finished video's
     /// window is torn down, so they reach Lua ahead of its `WindowClosed`.
     fn send_fired_cues(&mut self) {
-        let Layer::Video(layer) = &mut self.layer else {
+        let Content::Video(content) = &mut self.content else {
             return;
         };
 
-        for cue_id in layer.take_fired_cues() {
+        for cue_id in content.take_fired_cues() {
             let event = crate::lua::Event::Cue {
                 id: self.state.popup_id(),
                 cue_id,
@@ -239,7 +240,7 @@ impl Popup {
     }
 
     pub fn handle_event(&mut self, event: &WindowEvent) {
-        self.layer.handle_event(&self.state, event);
+        self.content.handle_event(&self.state, event);
     }
 
     /// Consume this popup, dropping its content resources and returning the window's two halves.
@@ -253,11 +254,11 @@ impl Popup {
     // is what the caller already does for a request aimed at the wrong window type.
 
     pub fn set_text(&mut self, text: String) -> bool {
-        let Layer::Egui(layer) = &mut self.layer else {
+        let Content::Egui(content) = &mut self.content else {
             return false;
         };
 
-        if layer.set_text(text) {
+        if content.set_text(text) {
             self.state.request_redraw();
             true
         } else {
@@ -266,11 +267,11 @@ impl Popup {
     }
 
     pub fn update_element(&mut self, id: &str, props: DialogElementUpdate) -> bool {
-        let Layer::Egui(layer) = &mut self.layer else {
+        let Content::Egui(content) = &mut self.content else {
             return false;
         };
 
-        if layer.update_element(id, props) {
+        if content.update_element(id, props) {
             self.state.request_redraw();
             true
         } else {
@@ -279,90 +280,90 @@ impl Popup {
     }
 
     pub fn value(&self, id: &str) -> Option<String> {
-        match &self.layer {
-            Layer::Egui(layer) => layer.value(id),
+        match &self.content {
+            Content::Egui(content) => content.value(id),
             _ => None,
         }
     }
 
     pub fn values(&self) -> HashMap<String, String> {
-        match &self.layer {
-            Layer::Egui(layer) => layer.values(),
+        match &self.content {
+            Content::Egui(content) => content.values(),
             _ => HashMap::new(),
         }
     }
 
     pub fn is_video(&self) -> bool {
-        matches!(self.layer, Layer::Video(_))
+        matches!(self.content, Content::Video(_))
     }
 
     /// When a video popup next needs rendering; `None` for anything else, or a paused video.
     pub fn next_video_wakeup(&mut self) -> Option<std::time::Instant> {
-        let Layer::Video(layer) = &mut self.layer else {
+        let Content::Video(content) = &mut self.content else {
             return None;
         };
-        layer.next_wakeup()
+        content.next_wakeup()
     }
 
     pub fn pause(&mut self) -> bool {
-        let Layer::Video(layer) = &mut self.layer else {
+        let Content::Video(content) = &mut self.content else {
             return false;
         };
-        layer.pause();
+        content.pause();
         true
     }
 
     pub fn play(&mut self) -> bool {
-        let Layer::Video(layer) = &mut self.layer else {
+        let Content::Video(content) = &mut self.content else {
             return false;
         };
-        layer.play();
+        content.play();
         true
     }
 
     pub fn set_volume(&mut self, volume: f32) -> bool {
-        let Layer::Video(layer) = &mut self.layer else {
+        let Content::Video(content) = &mut self.content else {
             return false;
         };
-        layer.set_volume(volume);
+        content.set_volume(volume);
         true
     }
 
     pub fn start_volume_fade(&mut self, id: u64, opts: Option<crate::lua::VolumeFadeOpts>) -> bool {
-        let Layer::Video(layer) = &mut self.layer else {
+        let Content::Video(content) = &mut self.content else {
             return false;
         };
-        layer.start_volume_fade(id, opts);
+        content.start_volume_fade(id, opts);
         true
     }
 
     pub fn update_volume_fade(&mut self) -> Option<u64> {
-        let Layer::Video(layer) = &mut self.layer else {
+        let Content::Video(content) = &mut self.content else {
             return None;
         };
-        layer.update_volume_fade()
+        content.update_volume_fade()
     }
 
     pub fn is_fading_volume(&self) -> bool {
-        let Layer::Video(layer) = &self.layer else {
+        let Content::Video(content) = &self.content else {
             return false;
         };
-        layer.is_fading_volume()
+        content.is_fading_volume()
     }
 
     pub fn set_loop(&self, loop_video: bool) -> bool {
-        let Layer::Video(layer) = &self.layer else {
+        let Content::Video(content) = &self.content else {
             return false;
         };
-        layer.set_loop(loop_video);
+        content.set_loop(loop_video);
         true
     }
 
     pub fn add_cue(&mut self, cue_id: u64, time: Duration) -> bool {
-        let Layer::Video(layer) = &mut self.layer else {
+        let Content::Video(content) = &mut self.content else {
             return false;
         };
-        layer.add_cue(cue_id, time);
+        content.add_cue(cue_id, time);
         true
     }
 }

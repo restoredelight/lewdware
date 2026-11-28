@@ -11,9 +11,9 @@ use winit::{
 use crate::lua::{self, DialogButton, DialogElement, DialogElementUpdate, ItemId, TextStyle};
 use crate::media::ImageData;
 use crate::text_font;
-use crate::window::layer::bevel;
-use crate::window::layer::egui_renderer::{EguiCPUWindow, EguiGpuRenderer};
-use crate::window::layer::{CpuFrame, GpuFrame, LayerStatus};
+use crate::window::content::bevel;
+use crate::window::content::egui_renderer::{EguiCPUWindow, EguiGpuRenderer};
+use crate::window::content::{ContentStatus, CpuFrame, GpuFrame};
 use crate::window::state::WindowState;
 use crate::window::surface::Buffer;
 use crate::window::target::FrameBatch;
@@ -366,7 +366,7 @@ fn dialog_text_family(ui: &egui::Ui, font: lua::TextFont) -> egui::FontFamily {
 /// Content painted with egui: either a dialog (interactive elements) or a static text popup.
 /// The two share all of their plumbing and differ only in what they paint and which Lua
 /// operations apply to them.
-pub struct EguiLayer {
+pub struct EguiContent {
     paint: EguiPaint,
     backend: EguiBackend,
     /// Kept so the backend can be rebuilt after a render-target fallback.
@@ -376,19 +376,19 @@ pub struct EguiLayer {
     edge: WidgetEdge,
     /// Persistent theme-specific mark for the action Enter activates.
     default_button_style: theme::DefaultButtonStyle,
-    /// Set while painting, sent by [`EguiLayer::flush_events`] once the frame is done — building
+    /// Set while painting, sent by [`EguiContent::flush_events`] once the frame is done — building
     /// the values snapshot needs a fresh immutable borrow of `elements`, which the paint closure
     /// held mutably.
     pending: Option<DialogInteraction>,
 }
 
-/// Exactly one of these exists per layer, chosen from the render target it was built for.
+/// Exactly one of these exists per content, chosen from the render target it was built for.
 enum EguiBackend {
     Gpu(Box<EguiGpuRenderer>),
     Cpu(Box<EguiCPUWindow>),
 }
 
-/// What an [`EguiLayer`] paints, and the state backing it.
+/// What an [`EguiContent`] paints, and the state backing it.
 ///
 /// A text popup has no interactive widgets, so (per egui's repaint-on-demand model) it only ever
 /// redraws when `set_text()` is called or the window is first shown. A dialog repaints
@@ -473,7 +473,7 @@ fn build_backend(
     }
 }
 
-impl EguiLayer {
+impl EguiContent {
     pub fn new_dialog<I>(
         state: &WindowState,
         target: &RenderTarget,
@@ -588,9 +588,9 @@ impl EguiLayer {
         state: &WindowState,
         frame: &GpuFrame<'_>,
         batch: &mut FrameBatch,
-    ) -> Result<LayerStatus> {
+    ) -> Result<ContentStatus> {
         let EguiBackend::Gpu(gpu) = &mut self.backend else {
-            return Ok(LayerStatus::Idle);
+            return Ok(ContentStatus::Idle);
         };
 
         let window = state.window().clone();
@@ -607,7 +607,7 @@ impl EguiLayer {
 
         self.pending = interaction;
 
-        Ok(LayerStatus::Draw)
+        Ok(ContentStatus::Draw)
     }
 
     pub fn draw_gpu(&self, rpass: &mut wgpu::RenderPass<'static>, frame: &GpuFrame<'_>) {
@@ -622,8 +622,8 @@ impl EguiLayer {
         rpass.draw(0..4, 0..1);
     }
 
-    pub fn prepare_cpu(&mut self, _frame: &CpuFrame) -> Result<LayerStatus> {
-        Ok(LayerStatus::Draw)
+    pub fn prepare_cpu(&mut self, _frame: &CpuFrame) -> Result<ContentStatus> {
+        Ok(ContentStatus::Draw)
     }
 
     pub fn draw_cpu(&mut self, buffer: &mut Buffer, frame: &CpuFrame) {

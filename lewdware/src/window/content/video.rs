@@ -3,12 +3,12 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 
 use crate::video::{NextFrame, VideoDecoder, VideoFrame, VideoPixelFormat};
+use crate::window::content::{BackendInit, ContentInit, ContentStatus, CpuFrame, GpuFrame};
 use crate::window::gpu_renderer::{GpuRenderer, GpuRendererType};
-use crate::window::layer::{BackendInit, CpuFrame, GpuFrame, LayerInit, LayerStatus};
 use crate::window::surface::Buffer;
 
 /// A playing video.
-pub struct VideoLayer {
+pub struct VideoContent {
     decoder: VideoDecoder,
     backend: VideoBackend,
     last_frame_time: Instant,
@@ -16,7 +16,7 @@ pub struct VideoLayer {
     paused: bool,
 }
 
-/// Exactly one of these exists per layer, chosen from the render target it was built for — there
+/// Exactly one of these exists per content, chosen from the render target it was built for — there
 /// is no "GPU renderer that might be absent" to unwrap.
 enum VideoBackend {
     Gpu(Box<GpuRenderer>),
@@ -24,8 +24,8 @@ enum VideoBackend {
     Cpu(Vec<u32>),
 }
 
-impl VideoLayer {
-    pub fn new(init: &LayerInit<'_>, mut decoder: VideoDecoder) -> Result<Self> {
+impl VideoContent {
+    pub fn new(init: &ContentInit<'_>, mut decoder: VideoDecoder) -> Result<Self> {
         let backend = Self::build_backend(init, &decoder);
 
         decoder.play();
@@ -39,7 +39,7 @@ impl VideoLayer {
         })
     }
 
-    fn build_backend(init: &LayerInit<'_>, decoder: &VideoDecoder) -> VideoBackend {
+    fn build_backend(init: &ContentInit<'_>, decoder: &VideoDecoder) -> VideoBackend {
         let BackendInit::Gpu {
             wgpu,
             format,
@@ -67,14 +67,14 @@ impl VideoLayer {
 
     /// Rebuild GPU/CPU resources after the render target changed backend. The decoder is
     /// backend-independent, so playback continues uninterrupted.
-    pub fn rebuild(&mut self, init: &LayerInit<'_>) -> Result<()> {
+    pub fn rebuild(&mut self, init: &ContentInit<'_>) -> Result<()> {
         self.backend = Self::build_backend(init, &self.decoder);
         Ok(())
     }
 
-    pub fn prepare_gpu(&mut self, frame: &GpuFrame<'_>) -> Result<LayerStatus> {
+    pub fn prepare_gpu(&mut self, frame: &GpuFrame<'_>) -> Result<ContentStatus> {
         let VideoBackend::Gpu(renderer) = &mut self.backend else {
-            return Ok(LayerStatus::Idle);
+            return Ok(ContentStatus::Idle);
         };
 
         renderer.set_opacity(frame.wgpu, frame.opacity);
@@ -84,10 +84,10 @@ impl VideoLayer {
                 if let GpuRendererType::Video(video) = &mut renderer.renderer_type {
                     video.update_video(frame.wgpu, &video_frame);
                 }
-                Ok(LayerStatus::Draw)
+                Ok(ContentStatus::Draw)
             }
-            NextFrame::Finish => Ok(LayerStatus::Finished),
-            NextFrame::None => Ok(LayerStatus::Idle),
+            NextFrame::Finish => Ok(ContentStatus::Finished),
+            NextFrame::None => Ok(ContentStatus::Idle),
         }
     }
 
@@ -107,9 +107,9 @@ impl VideoLayer {
         rpass.draw(0..4, 0..1);
     }
 
-    pub fn prepare_cpu(&mut self, frame: &CpuFrame) -> Result<LayerStatus> {
+    pub fn prepare_cpu(&mut self, frame: &CpuFrame) -> Result<ContentStatus> {
         let VideoBackend::Cpu(buffer) = &mut self.backend else {
-            return Ok(LayerStatus::Idle);
+            return Ok(ContentStatus::Idle);
         };
 
         match self.decoder.next_frame() {
@@ -130,10 +130,10 @@ impl VideoLayer {
                         self.decoder.packed_alpha(),
                     );
                 }
-                Ok(LayerStatus::Draw)
+                Ok(ContentStatus::Draw)
             }
-            NextFrame::Finish => Ok(LayerStatus::Finished),
-            NextFrame::None => Ok(LayerStatus::Idle),
+            NextFrame::Finish => Ok(ContentStatus::Finished),
+            NextFrame::None => Ok(ContentStatus::Idle),
         }
     }
 
@@ -150,7 +150,7 @@ impl VideoLayer {
         );
     }
 
-    /// When this layer next needs rendering for playback to keep up; see
+    /// When this video next needs rendering for playback to keep up; see
     /// [`VideoDecoder::next_wakeup`].
     pub fn next_wakeup(&mut self) -> Option<Instant> {
         if self.paused {

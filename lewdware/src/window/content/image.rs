@@ -2,15 +2,15 @@ use anyhow::Result;
 use tiny_skia::{IntSize, Pixmap};
 
 use crate::media::ImageData;
+use crate::window::content::{BackendInit, ContentInit, ContentStatus, CpuFrame, GpuFrame, Rect};
 use crate::window::gpu_renderer::{GpuRenderer, GpuRendererType};
-use crate::window::layer::{BackendInit, CpuFrame, GpuFrame, LayerInit, LayerStatus, Rect};
 use crate::window::surface::Buffer;
 
 /// A still image.
 ///
 /// The decoded pixels are kept even on the GPU path: they are what a rebuild after a
 /// GPU-to-software fallback re-uploads from, and they are cheap relative to the surface.
-pub struct ImageLayer {
+pub struct ImageContent {
     pixmap: Pixmap,
     backend: ImageBackend,
 }
@@ -20,8 +20,8 @@ enum ImageBackend {
     Cpu,
 }
 
-impl ImageLayer {
-    pub fn new(init: &LayerInit<'_>, image: ImageData) -> Result<Self> {
+impl ImageContent {
+    pub fn new(init: &ContentInit<'_>, image: ImageData) -> Result<Self> {
         let width = image.width();
         let height = image.height();
         let pixmap =
@@ -32,7 +32,7 @@ impl ImageLayer {
         Ok(Self { pixmap, backend })
     }
 
-    fn build_backend(init: &LayerInit<'_>, pixmap: &Pixmap) -> ImageBackend {
+    fn build_backend(init: &ContentInit<'_>, pixmap: &Pixmap) -> ImageBackend {
         let BackendInit::Gpu {
             wgpu,
             premultiplied_alpha,
@@ -58,7 +58,7 @@ impl ImageLayer {
     }
 
     /// Rebuild GPU/CPU resources after the render target changed backend.
-    pub fn rebuild(&mut self, init: &LayerInit<'_>) -> Result<()> {
+    pub fn rebuild(&mut self, init: &ContentInit<'_>) -> Result<()> {
         self.backend = Self::build_backend(init, &self.pixmap);
         Ok(())
     }
@@ -74,11 +74,11 @@ impl ImageLayer {
         }
     }
 
-    pub fn prepare_gpu(&mut self, frame: &GpuFrame<'_>) -> Result<LayerStatus> {
+    pub fn prepare_gpu(&mut self, frame: &GpuFrame<'_>) -> Result<ContentStatus> {
         if let ImageBackend::Gpu(renderer) = &self.backend {
             renderer.set_opacity(frame.wgpu, frame.opacity);
         }
-        Ok(LayerStatus::Draw)
+        Ok(ContentStatus::Draw)
     }
 
     pub fn draw_gpu(&self, rpass: &mut wgpu::RenderPass<'static>, frame: &GpuFrame<'_>) {
@@ -96,8 +96,8 @@ impl ImageLayer {
         rpass.draw(0..4, 0..1);
     }
 
-    pub fn prepare_cpu(&mut self, _frame: &CpuFrame) -> Result<LayerStatus> {
-        Ok(LayerStatus::Draw)
+    pub fn prepare_cpu(&mut self, _frame: &CpuFrame) -> Result<ContentStatus> {
+        Ok(ContentStatus::Draw)
     }
 
     pub fn draw_cpu(&mut self, buffer: &mut Buffer, frame: &CpuFrame) {
@@ -116,8 +116,8 @@ mod tests {
     use super::*;
     use crate::media::ImageData;
     use crate::wgpu::WgpuState;
+    use crate::window::content::Rect;
     use crate::window::decorations::Decorations;
-    use crate::window::layer::Rect;
     use crate::window::redraw::RedrawRequester;
     use crate::window::target::RenderTarget;
     use crate::window::theme::{Appearance, Metrics, Theme};
@@ -158,7 +158,7 @@ mod tests {
         [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
     }
 
-    /// Render an image layer through the production `draw_wgpu` path into an offscreen target,
+    /// Render image content through the production `draw_wgpu` path into an offscreen target,
     /// with decorations composited on top, and read the result back.
     fn render_decorated_image(rgba: [u8; 4]) -> Option<Vec<u8>> {
         render_window(rgba, 1.0, false, true)
@@ -198,7 +198,7 @@ mod tests {
         )
         .with_premultiplied_alpha(premultiplied_alpha);
 
-        let init = LayerInit {
+        let init = ContentInit {
             backend: BackendInit::Gpu {
                 wgpu: &wgpu,
                 format: target.surface_format().unwrap(),
@@ -209,7 +209,7 @@ mod tests {
             opacity,
         };
 
-        let mut layer = ImageLayer::new(&init, solid_image(rgba)).unwrap();
+        let mut content = ImageContent::new(&init, solid_image(rgba)).unwrap();
 
         let mut decorations = Decorations::new(
             decorated,
@@ -232,11 +232,11 @@ mod tests {
             content: CONTENT,
             opacity,
         };
-        layer.prepare_gpu(&frame).unwrap();
+        content.prepare_gpu(&frame).unwrap();
 
         target
             .draw_wgpu(|rpass| {
-                layer.draw_gpu(rpass, &frame);
+                content.draw_gpu(rpass, &frame);
                 decorations.draw_gpu(rpass, &overlay_pipeline);
             })
             .unwrap();
@@ -347,7 +347,7 @@ mod tests {
     }
 
     /// Draw one texel as a full-target quad with the content pipeline and read it back, with the
-    /// shader's flags set directly: the egui layer and the decoration overlay differ from an
+    /// shader's flags set directly: egui content and the decoration overlay differ from an
     /// image only in these.
     fn render_texel(
         texel: [u8; 4],
@@ -606,7 +606,7 @@ mod tests {
         assert!(checked_header, "no header pixels were compared");
     }
 
-    /// Render an image layer alone into a target larger than it, so anything drawn outside its
+    /// Render image content alone into a target larger than it, so anything drawn outside its
     /// rect is visible against the transparent clear colour.
     fn render_image_only(target_size: PhysicalSize<u32>, content: Rect) -> Option<Vec<u8>> {
         let wgpu = wgpu_state()?;
@@ -614,7 +614,7 @@ mod tests {
         let mut target =
             RenderTarget::offscreen(wgpu.clone(), target_size, wgpu::Color::TRANSPARENT);
 
-        let init = LayerInit {
+        let init = ContentInit {
             backend: BackendInit::Gpu {
                 wgpu: &wgpu,
                 format: target.surface_format().unwrap(),
@@ -625,7 +625,7 @@ mod tests {
             opacity: 1.0,
         };
 
-        let layer = ImageLayer::new(&init, solid_image([255, 0, 0, 255])).unwrap();
+        let image = ImageContent::new(&init, solid_image([255, 0, 0, 255])).unwrap();
 
         let pipeline = target.rgba_pipeline();
         let frame = GpuFrame {
@@ -636,7 +636,7 @@ mod tests {
         };
 
         target
-            .draw_wgpu(|rpass| layer.draw_gpu(rpass, &frame))
+            .draw_wgpu(|rpass| image.draw_gpu(rpass, &frame))
             .unwrap();
 
         Some(target.read_back())

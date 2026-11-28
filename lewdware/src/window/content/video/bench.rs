@@ -23,8 +23,8 @@ use super::*;
 use crate::media::MediaSource;
 use crate::video::spawn_video_stream;
 use crate::wgpu::WgpuState;
+use crate::window::content::Rect;
 use crate::window::gpu_renderer::GpuRenderer;
-use crate::window::layer::Rect;
 use crate::window::target::RenderTarget;
 
 const PASSES: usize = 3;

@@ -1,8 +1,8 @@
 pub mod appearance;
+mod content;
 mod decorations;
 mod gpu_renderer;
 mod header;
-mod layer;
 pub mod opts;
 mod pool;
 mod popup;

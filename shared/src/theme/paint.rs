@@ -62,7 +62,7 @@ pub enum BorderRing {
 /// `Bevel` is the one thing `egui::Style` cannot express: `WidgetVisuals::bg_stroke` is a single
 /// `Stroke`, uniform on all four sides, so a raised 3D edge — light on the top and left, dark on
 /// the bottom and right — is inexpressible however the style is tuned. A theme asking for one is
-/// painted by [`crate::window::layer::bevel`] instead of by egui.
+/// painted by [`crate::window::content::bevel`] instead of by egui.
 ///
 /// Reuses [`BorderRing`] rather than a parallel type: a control's raised edge and a window's are
 /// the same idea at different scales.
