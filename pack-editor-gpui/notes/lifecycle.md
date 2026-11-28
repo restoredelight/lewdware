@@ -1,5 +1,9 @@
 # Shell and lifecycle track: notes
 
+> A report from the November 2026 gpui port, comparing the new editor with the Tauri one (since
+> deleted). It's a snapshot and isn't kept up to date: some "left to do" items here have since been
+> done. The current list of open issues is "Known caveats" in [`../README.md`](../README.md).
+
 ## What works
 
 **Core (`pack-editor-core`)**

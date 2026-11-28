@@ -1,7 +1,25 @@
 # lw
 
 `lw` is a CLI tool for creating, editing and building modes (`lw mode`), and for editing packs
-from the command line and from scripts (`lw pack`).
+from the command line and from scripts (`lw pack`). `lw update` checks for (and with `--install`
+installs) a newer Lewdware. The user-facing reference is the website's
+[`lw` CLI page](../docs/src/content/docs/reference/cli.md).
+
+## `lw mode`
+
+```
+lw mode new   [--name …] [--author …] [--id …]
+lw mode build
+lw mode dev
+lw mode types
+```
+
+All but `new` run from inside a mode (a directory with `config.jsonc`). `build` writes
+`build/<name>.lwmode`. `dev` builds, asks the supervisor to run the build (starting the supervisor
+if needed), streams the session's logs, and rebuilds and restarts it whenever `config.jsonc` or an
+included directory changes. `types` writes `.types/lewdware.d.lua` from `shared/src/lua/api.lua`;
+`build` and `dev` do it too. `build --builtin` (hidden) allows the reserved `lewdware.` id prefix,
+for `default-modes/`.
 
 ## `lw pack`
 
@@ -17,6 +35,7 @@ lw pack tag     rename|merge <pack> <from> <to>
 lw pack tag     delete <pack> <tag>
 lw pack artist  …                              (the same, for artists)
 lw pack set     <pack> [--title …] [--name …] [--author …] [--description …] [--version …]
+lw pack icon    <pack> <image> [--crop X,Y,SIZE] | --clear
 lw pack copy    <pack> <new pack>
 lw pack compact <pack>
 ```
@@ -41,5 +60,7 @@ folder stops it, unless `--keep-others` or `--exact` says to keep or remove it.
 
 ## Mode file structure
 
-A mode file consists of (in order) a fixed-size header, the ZSTD-compressed
-Lua files, and binary-encoded metadata.
+A `.lwmode` file (`shared::mode`) consists of (in order) a 48-byte header (`LWMODE` magic,
+format version, and the metadata's offset and length), each Lua file compressed separately with
+Zstandard, and the metadata, CBOR-encoded: the mode's id, name, options and the like, plus each
+source file's offset and length.

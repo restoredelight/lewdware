@@ -52,8 +52,9 @@ Hard rejections from the user, do not reintroduce them:
 constant there (`theme::SURFACE`, `theme::ACCENT_HOVER`, `theme::RADIUS_MD`, ...),
 and `theme::install` feeds them into gpui-component's theme for the few widgets
 that come from it (inputs, sliders). Components use the constants, never raw hex.
-The token names below are the old CSS names (`--ui-surface`); the Rust constants
-are the same names in upper snake case.
+Some prose below still uses the CSS names from the Tauri apps (`--ui-surface`,
+`--ui-shadow-pop`); the Rust constant is the same name in upper snake case
+(`theme::SURFACE`), or a function for the shadow colour (`theme::shadow_pop()`).
 
 Both apps are **dark-only**. Do not add a light theme unless the user asks.
 
@@ -61,30 +62,31 @@ Both apps are **dark-only**. Do not add a light theme unless the user asks.
 
 ## Palette
 
-| Token (`--ui-...` / `--color-...`)  | Hex                   | Role                                         |
+| Constant (`theme::`)            | Hex                   | Role                                         |
 | ------------------------------- | --------------------- | -------------------------------------------- |
-| `bg`                            | `#0a0809`             | Warm black — app background                  |
-| `surface`                       | `#141113`             | Panel surface                                |
-| `surface-raised` / `surface-2`  | `#1f191c`             | Hover / selected surface                     |
-| `border`                        | `#2c2529`             | Seams / borders                              |
-| `border-strong`                 | `#463c41`             | Emphasized borders                           |
-| `text`                          | `#f5f2f3`             | Bone — warm white text                       |
-| `muted`                         | `#9e9398`             | Smoke — secondary text                       |
-| `accent`                        | `#c70036`             | Carmine — the one primary action             |
-| `accent-hover`                  | `#e8003f`             | Carmine hover; also the selection edge       |
-| `accent-foreground`             | `#ff668f`             | Blush — accent text, used _sparingly_        |
-| `focus`                         | `#ff4d7d`             | Hot pink — focus rings, media selection ring |
-| `danger`                        | `#ff6b6b`             | Coral — destructive actions (never carmine)  |
-| `danger-bg` / `danger-border`   | `#321313` / `#7a2929` | Destructive backgrounds/outlines             |
-| `warning`                       | `#d6b271`             | Sand — genuine warnings only                 |
-| `warning-bg` / `warning-border` | `#292112` / `#5c4b24` | Warning backgrounds/outlines                 |
+| `BG`                            | `#0a0809`             | Warm black — app background                  |
+| `SURFACE`                       | `#141113`             | Panel surface                                |
+| `SURFACE_RAISED`                | `#1f191c`             | Hover / selected surface                     |
+| `SURFACE_HIGHLIGHT`             | `#2b2428`             | Hover / selection on an already raised surface |
+| `BORDER`                        | `#2c2529`             | Seams / borders                              |
+| `BORDER_STRONG`                 | `#463c41`             | Emphasized borders                           |
+| `TEXT`                          | `#f5f2f3`             | Bone — warm white text                       |
+| `MUTED`                         | `#9e9398`             | Smoke — secondary text                       |
+| `ACCENT`                        | `#c70036`             | Carmine — the one primary action             |
+| `ACCENT_HOVER`                  | `#e8003f`             | Carmine hover; also the selection edge       |
+| (no constant yet)               | `#ff668f`             | Blush — accent text, used _sparingly_ (the update banner's link hover) |
+| `FOCUS`                         | `#ff4d7d`             | Hot pink — focus rings, media selection ring |
+| `DANGER`                        | `#ff6b6b`             | Coral — destructive actions (never carmine)  |
+| `DANGER_BG` / `DANGER_BORDER`   | `#321313` / `#7a2929` | Destructive backgrounds/outlines             |
+| `WARNING`                       | `#d6b271`             | Sand — genuine warnings only                 |
+| `WARNING_BG` / `WARNING_BORDER` | `#292112` / `#5c4b24` | Warning backgrounds/outlines                 |
 
 **Retired — do not bring these back:**
 
 - **Success green.** Successful outcomes are _silent_ (see Feedback conventions).
-  There is no `--ui-success*` token.
-- **Blue "info".** `--ui-info*` is deliberately mapped to neutral grey
-  (`#9e9398` / `#1f191c` / `#463c41`). Neutral text does the "info" job.
+  There is no success token.
+- **Blue "info".** There is no info token: neutral text (`MUTED`, on `SURFACE_RAISED`
+  with `BORDER_STRONG` if it needs a box) does the "info" job.
 - **Bright amber.** Warnings are desaturated **sand**, and warning color must not be
   used for routine states like "unsaved."
 
@@ -185,31 +187,32 @@ This is the identity. Reuse it; don't invent a second hero treatment.
 `ui::dialog` is the reference implementation. A modal is a **spawned popup
 window**:
 
-- A slim **titlebar** (`--ui-surface-raised`, 32px) with a carmine **dot**, a
+- A slim **titlebar** (`SURFACE_RAISED`, 32px) with a carmine **dot**, a
   **title** (12px / 600, sentence case, ellipsized), and a **✕ close**.
-- **Sharp corners** (`--ui-radius-md`, 3px) and `--ui-border-strong`.
-- A **hard offset shadow** `--ui-shadow-pop` (`6px 6px 0 rgb(0 0 0 / .55)`) — flat,
-  not a soft blur.
-- One faded **echo frame** behind (`::before`, offset `translate(-10px, -10px)`) —
-  the trail of a popup cascade.
+- **Sharp corners** (`RADIUS_MD`, 3px) and `BORDER_STRONG`.
+- A **hard offset shadow** (`theme::shadow_pop()`, black at 55%, offset 6px 6px, no
+  blur) — flat, not a soft blur. Popovers use the same shadow at 4px.
+- One faded **echo frame** behind, offset 10px up and left — the trail of a popup
+  cascade. (`ui::dialog_window` draws the frame, shadow and echo around any body.)
 
 The same stacked-offset-frames construction is the motif for the **drag-and-drop
 "drop to import" overlay**, the **Start-screen mark**, and **empty states**. One
 idea reused until it's identity. Everything around it stays quiet.
 
-Dialog behavior to preserve when editing it: Escape closes it.
+Dialog behavior to preserve when editing it: Escape closes it, and it holds Tab inside itself.
 
 ---
 
 ## Shape, depth, motion
 
-- **Radii:** `--ui-radius-sm` 2px, `--ui-radius-md` 3px, `--ui-radius-lg` 4px. Small
-  and tight — surfaces tile, they don't float. Don't reach for 8–10px card radii.
-- **Depth:** the only "pop" is `--ui-shadow-pop` (hard offset), and it belongs to the
-  spawned-window motif. Ordinary surfaces get **borders/seams**, not drop shadows.
-- **Motion:** subtle. Standard transition is `120ms` on `color / background /
-border-color`. Respect `prefers-reduced-motion`.
-- **Control heights:** `--ui-control-compact` 32px, `--ui-control-normal` 36px.
+- **Radii:** `RADIUS_SM` 2px, `RADIUS_MD` 3px. Small and tight — surfaces tile, they
+  don't float. Don't reach for 8–10px card radii.
+- **Depth:** the only "pop" is the hard offset shadow, and it belongs to the
+  spawned-window motif (dialogs, popovers). Ordinary surfaces get **borders/seams**, not
+  drop shadows.
+- **Motion:** almost none. State changes (hover, selection) are instant; the only
+  animation is `ui::Spinner`.
+- **Control heights:** `CONTROL_COMPACT` 32px, `CONTROL_NORMAL` 36px.
 
 ---
 
@@ -230,9 +233,10 @@ themselves. An app calls `ui::init(cx)` once at startup to bind Tab.
   toast. `Store::confirm` (config-gpui) shows a brief neutral badge and is
   reserved for actions with _no other visible effect_ (currently only clipboard
   copy). The copy toast renders neutral grey.
-- **Don't flash.** Progress badges appear only after ~250ms (CSS `status-appear`
-  delay) so fast operations never blink.
-- **Buttons wait too.** `Button` locks and becomes `aria-busy` immediately, but its spinner appears
+- **Don't flash.** Progress feedback appears only after 250ms and, once shown, stays at
+  least 300ms (`shared-gpui/src/busy.rs`'s `busy::Gate`, used by `ui::busy_status`), so fast
+  operations never blink.
+- **Buttons wait too.** `Button::loading` locks the button immediately, but its spinner appears
   only after 250ms and stays visible for at least 300ms. Keep the action label stable; the shared
   component replaces it in-place so the control never changes size.
 - **Choosing is not loading.** Do not show a spinner while a native file picker is open. Disable
@@ -240,10 +244,10 @@ themselves. An app calls `ui::init(cx)` once at startup to bind Tab.
   destination has been selected and the app starts reading, converting, copying, or saving it.
 - **"Live/go" is the only place red pulses.** A "running" dot is carmine; routine
   states (Allowed/Enabled) are plain text vs. muted, not colored.
-- **Routine states are not warnings.** The pack editor's save/recovery indicator is a
-  bare muted dot next to the pack name — absent when saved, pulsing while backing up,
-  and red + "Backup failed" only on real error. Detail goes in the tooltip. Never use
-  the warning/sand color for "unsaved."
+- **Routine states are not warnings.** The pack editor's save indicator is a bare muted
+  dot next to the pack name — absent when saved, there while a draft or unsaved changes
+  are being saved — and coral + "Couldn't save" only on a real error. Detail goes in the
+  tooltip. Never use the warning/sand color for "unsaved."
 
 ---
 
@@ -307,7 +311,7 @@ showing anything, because a successful outcome is already visible in the UI.
 - [ ] Hover/selection on a raised surface is lighter (`SURFACE_HIGHLIGHT`), never darker.
 - [ ] No all-caps, no letterspacing, no glow, no pills, no soft drop shadows on
       ordinary surfaces.
-- [ ] Radii stay 2–4px.
+- [ ] Radii stay 2–3px.
 - [ ] Success path is silent; no green anywhere.
 - [ ] Overlays/dialogs/empty states reuse the spawned-window motif rather than a new
       hero style.

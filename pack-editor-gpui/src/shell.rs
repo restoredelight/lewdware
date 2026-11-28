@@ -358,7 +358,7 @@ impl Shell {
 
         // A routine state is a bare muted dot, with the detail in its tooltip; only saving
         // progress to a new file is spelled out, and a failed autosave is the one red state
-        // (`shared-ui/DESIGN.md`, "Routine states are not warnings").
+        // (`DESIGN.md`, "Routine states are not warnings").
         // Saving to a new file shows its progress in a modal (`app.rs`).
         let progress: Option<SharedString> = saving.map(|_| "Saving...".into());
         let state: Option<SharedString> = if untitled {

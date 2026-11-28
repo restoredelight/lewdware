@@ -16,28 +16,28 @@ cargo run -p lewdware-config
 | `src/main.rs` | Single-instance handoff, then opens the window. |
 | `src/theme.rs` | Re-exports `shared_gpui::theme` and adds the window themes' faces for the Window style previews. |
 | `src/store.rs` | All app state in one gpui entity: config, loaded pack, the selected mode's schema, supervisor status, task feedback. |
-| `src/backend/` | Non-UI logic ported from `config/src-tauri`. Works on `shared` types directly: no DTOs, no commands. |
+| `src/backend/` | Non-UI logic: packs, modes, schedule, supervisor, wallpaper, diagnostics, hardware probes. Works on `shared` types directly. |
 | `src/shell.rs` | Update banner, sidebar, session control, task status, and page switching. |
 | `src/pages/` | One view per settings page, created when its tab is first shown. |
 | `src/keys.rs` | gpui keystroke to stored stop shortcut. |
 | `src/single_instance.rs` | A second launch asks the running instance to show itself, then exits. |
+| `src/probe.rs` | `lewdware --probe SCRIPT LOG`: a headless stand-in that runs the backend from a script, for machines that can't run gpui (the macOS VMs have no Metal). |
 | `scripts/ui-check.sh` | Runs the app on a private headless display and drives it (see below). |
 
 The design tokens, UI fonts, components (`ui`) and async runtime (`runtime`, smol) live in
-[`shared-gpui/`](../shared-gpui), shared with the pack editor's port.
+[`shared-gpui/`](../shared-gpui), shared with the pack editor. The style guide is
+[`DESIGN.md`](../DESIGN.md).
 
-## Status
+## Behaviour worth knowing
 
-Every page is ported: Pack & mode, Safety, Monitors, Audio, Window style, Scheduling and
+Every page is there: Pack & mode, Safety, Monitors, Audio, Window style, Scheduling and
 Diagnostics, plus the shell (sidebar, session control, task status), the update banner, and
 single-instance handling.
 
-What changed on the way, beyond the rewrite itself:
-
-- **No IPC.** Views call `shared` directly. The ~30 Tauri commands, the DTO layer and
-  `types.ts` are gone.
-- **Mode options are resolved synchronously** from the store on every render. The webview had to
-  save a new mode before it could fetch that mode's options, and briefly showed the old ones.
+- **Views call `shared` directly.** There's no IPC between UI and backend (the Tauri app had ~30
+  commands and a DTO layer); only the supervisor is talked to over IPC.
+- **Mode options are resolved synchronously** from the store on every render, so switching mode
+  never briefly shows the old mode's options.
 - **A pack that fails to load is explained on the Pack & mode page** (`PackProblem` in
   `src/backend/pack.rs`): an older format says to re-import or rebuild it in the pack editor, and
   Launch is off until another pack is chosen.
@@ -47,20 +47,18 @@ What changed on the way, beyond the rewrite itself:
   `cargo build -p lewdware` without a time limit, and the pages say so meanwhile.
 - **Saves can't land out of order.** Each save carries a generation; an older write never
   overwrites a newer one. Schedule edits reload the supervisor only after their write has landed.
+- **Linux autostart is written by the app itself** (`~/.config/autostart/Lewdware.desktop`, with
+  `TryExec` and a quoted `Exec`, honouring `XDG_CONFIG_HOME`); Windows and macOS use
+  auto-launch.
 
-## Replacing `config/`
+## Packaging
 
-1. ~~Rename the package to `lewdware-config` and its binary to `lewdware`.~~ Done.
-2. ~~Point `deploy/` at the new binary.~~ Done. Without a bundler, the installers supply what
-   Tauri used to: `deploy/linux/com.lewdware.config.desktop` (named after the window's app id,
-   which is how Linux desktops find its icon) and the icons from `assets/icons/`;
-   `deploy/macos/bundle.sh` writes `Lewdware.app`'s Info.plist (bundle id `com.lewdware`, as
-   before, so macOS permission grants carry over); `build.rs` embeds the Windows icon.
-3. ~~Add `libxkbcommon-x11-dev` to the Linux CI.~~ Done.
-4. ~~Delete `config/`, and the parts of `shared-ui/` only it used.~~ Done.
-5. Work through the caveats below.
-6. Build each installer once and install it: CI has never run the new scripts. Checked so far
-   on Linux only (see "Untested").
+The package's binary is `lewdware`; the tray's "Open Lewdware" and
+`shared::binaries::find_config_binary` look for it. There's no bundler, so the installers supply
+the rest: `deploy/linux/com.lewdware.config.desktop` (named after the window's app id, which is
+how Linux desktops find its icon) and the icons from `assets/icons/`; `deploy/macos/bundle.sh`
+writes `Lewdware.app`'s Info.plist (bundle id `com.lewdware`); `build.rs` embeds the Windows icon.
+In releases the code is in the shared core (`core/`) and `lewdware` is a launcher for it.
 
 ## Checking UI changes
 
@@ -90,7 +88,7 @@ engine (Audio, Monitors) need `cargo build -p lewdware` first and `--settle 10` 
 
 ## Known caveats
 
-Things that are knowingly wrong or missing, to fix before this replaces `config/`.
+Things that are knowingly wrong or missing.
 
 ### Build
 
@@ -120,18 +118,19 @@ Things that are knowingly wrong or missing, to fix before this replaces `config/
   desktop's trigger read-only instead of the recorder, and the session control shows that trigger
   too. Where the portal is version 2 (`can_configure`), "Change..." sends
   `Request::ConfigureStopShortcut`, and the supervisor calls `ConfigureShortcuts` on its session,
-  which opens the desktop's own settings for the shortcut (on KDE, System Settings → Shortcuts).
-  Older portals get a line pointing to the desktop's settings instead. The configured key still seeds the first bind,
-  but it can't be changed from here until the desktop forgets its binding. Checked by build and
-  unit tests only: the headless check has no supervisor, so the desktop-managed view hasn't been
-  seen on screen. GNOME's gsettings path and X11/Windows/macOS still use the recorded key.
+  which opens the desktop's own settings for the shortcut. Older portals get a line pointing to
+  the desktop's settings instead. The configured key still seeds the first bind, but it can't be
+  changed from here until the desktop forgets its binding. Seen working on KDE Plasma (Wayland)
+  in the 2026-11-22 pass, except that KDE opens System Settings on Keyboard rather than on the
+  Lewdware shortcut (probably upstream). GNOME's gsettings path and X11/Windows/macOS still use
+  the recorded key.
 - **macOS Input Monitoring warning not seen on screen.** The supervisor reports
   `PermissionRequired` and the Safety page shows the warning and "Open settings" from it. The
   supervisor side, the macOS prompt and the settings link were tested on the macOS VM, but the
   page itself needs Metal, so it hasn't been looked at.
-- **Numeric and time fields commit on Enter or leaving the field**, not on every keystroke as
-  the webview's did. Scheduling's time fields are plain text (`HH:MM`) rather than a native time
-  picker; invalid input reverts.
+- **Numeric fields commit on Enter or leaving the field**, not on every keystroke. (Scheduling's
+  times use `shared_gpui::time_field::TimeField`, which emits every change and can't hold an
+  invalid time.)
 - **The window icon comes from the installers.** gpui can't set one at runtime on Linux; the
   desktop file named after the app id (`com.lewdware.config`) supplies it, so a `cargo run`
   build shows a generic icon. On Windows it's the exe's embedded icon (`build.rs`), on macOS
@@ -154,11 +153,11 @@ Things that are knowingly wrong or missing, to fix before this replaces `config/
 - **Theme previews: a held bevelled button doesn't sink.** The webview shifted the label 1px to
   imitate Win95's pressed face (`bevel::button`); here a held button only changes colour.
 - **No echo frame on the task status toast or menus.** They have the hard offset shadow; only
-  the dialog has the spawned-window echo from `DESIGN.md`.
+  the dialog has the spawned-window echo from [`DESIGN.md`](../DESIGN.md).
 - **A nav item can keep its hover colour** after the pointer jumps straight to another item.
   Seen only under xdotool, which moves the pointer instantly; probably not reachable by hand.
 
-### Untested
+### Testing so far
 
 Exercised with `ui-check.sh`, each change checked against the saved config:
 
@@ -182,6 +181,10 @@ file pickers, Test sound, and the live update backend. The gpui app was also bui
 on Windows, including its embedded icon. See the [2026-11-11 test report](../deploy/vm/reports/gpui-flows-2026-11-11.md)
 for platform/build scope, evidence, and the initial Windows probe timeout that passed on retest.
 
-Not yet: the gpui app on macOS or a real Wayland session. None of the new installers has been
-built on macOS or Windows (including the hand-written `.app`), nor has the tray's "Open Lewdware"
-been tried against an installed build.
+The [2026-11-22 release pass](../deploy/vm/reports/release-pass-2026-11-22.md) installed the
+Linux rpm on KDE Plasma (Wayland) and checked the app end to end there: portal file pickers, the
+desktop-managed stop shortcut, a session, wallpaper restore, the tray's "Open Lewdware" against
+the installed build, scheduling, and uninstall.
+
+Not yet: the gpui app on macOS (the VMs have no Metal; `--probe` covers the backend there), and
+installing the macOS `.pkg` (including the hand-written `.app`) and the Windows installer.

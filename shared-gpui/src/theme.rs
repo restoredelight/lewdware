@@ -1,4 +1,4 @@
-//! The design tokens from `shared-ui/DESIGN.md`, as gpui colours, plus the bundled UI fonts and
+//! The design tokens from `DESIGN.md`, as gpui colours, plus the bundled UI fonts and
 //! the gpui-component theme they are fed into.
 //!
 //! This file is the source of truth for the tokens. Change a value here and in `DESIGN.md`'s
@@ -55,7 +55,7 @@ pub fn shadow_pop() -> Hsla {
 }
 
 const FONTS: [&[u8]; 6] = [
-    // Static instances cut from the bundled variable Inter (`shared-ui/fonts`), because gpui's
+    // Static instances cut from the bundled variable Inter (`shared-gpui/assets/fonts`), because gpui's
     // text system ignores a variable font's weight axis: every weight drew as 400. The 650 page
     // title resolves to the nearest of these.
     //

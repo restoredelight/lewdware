@@ -2,7 +2,8 @@
 //! (`pack`, `editor_db`), undo history (`history`), and the media pipelines that bring files in
 //! (`encode`, `import`, `thumbnail`).
 //!
-//! The Tauri editor (`pack-editor/`) wraps this in commands; the gpui port calls it directly.
+//! The pack editor (`pack-editor-gpui`) edits through `session::Session`; `lw pack` commits
+//! straight to a pack through `pack::PackEdit`.
 //!
 //! Long imports and saves should hold off idle suspend. That is left to the caller (the
 //! platform portals involved pull in executor-specific dependencies), which wraps the futures

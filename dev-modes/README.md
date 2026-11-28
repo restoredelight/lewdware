@@ -12,11 +12,13 @@ cargo run -p lw -- mode dev
 ```
 
 That builds the mode, asks the supervisor to run it (starting the supervisor if needed), and
-rebuilds/restarts on every file change. `Shift+Escape` (the default stop shortcut) ends the session.
+rebuilds/restarts on every file change, with the session's logs in the terminal. `Shift+Escape`
+(the default stop shortcut) ends the session.
 
 | Mode | What it is for |
 | --- | --- |
 | `theme-gallery` | Every named window theme, laid out in a grid, so the catalogue can be compared side by side. See [`design/window-themes.md`](../design/window-themes.md). |
 | `audio-stress` | One track played many times at once, to measure what limits simultaneous audio. |
+| `wallpaper-test` | Scripted wallpaper set/reset/exit scenarios, run against the synthetic pack from `deploy/vm/make-wallpaper-pack.py`, to check that the supervisor restores the original wallpaper. |
 | `video-stress` | A fixed number of looping, muted video popups, to measure the steady-state cost of video playback (e.g. one codec against another). |
 | `z-index` | Overlapping windows with different `z_index` values, changed on a timer and by buttons, to check stacking (and that clicks don't break it) on a real desktop. The Crowd option swaps them for up to 400 grey windows (darker = higher; not closeable, so random clicks keep them all) for checking many at once. |

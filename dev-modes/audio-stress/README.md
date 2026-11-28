@@ -35,7 +35,7 @@ grep 'output device sinks' ~/.local/share/lewdware/logs/lewdware.jsonl*
 ## The three explanations it exists to separate
 
 The engine opens **a separate output device stream per playing item** — `setup_decoder` in
-[`lewdware/src/audio.rs`](../../lewdware/src/audio.rs) calls `DeviceSinkBuilder::open_default_sink()`
+[`lewdware/src/audio/device.rs`](../../lewdware/src/audio/device.rs) calls `DeviceSinkBuilder::open_default_sink()`
 every time, so each `AudioPlayer` owns its own `MixerDeviceSink` holding exactly one source.
 
 1. **Per-item device streams.** N sounds means N OS streams, N cpal callback threads, and N device

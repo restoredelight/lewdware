@@ -9,7 +9,7 @@
 //! Uploading picks a file through the desktop's file dialog and imports it into the slot on the
 //! background runtime (ffmpeg), then brings the session up to date with
 //! `Session::slot_filled_by_import`. The slot shows as busy only once a file is chosen: choosing
-//! isn't loading (`shared-ui/DESIGN.md`).
+//! isn't loading (`DESIGN.md`).
 //!
 //! The host owns one entity per slot and calls [`MediaSlotView::set`] with what the slot holds
 //! each time it renders. The title and description above the row are the host's.

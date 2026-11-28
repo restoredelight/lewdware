@@ -12,8 +12,8 @@ cargo build -p video-gpui-spike --release
 cargo run -p video-gpui-spike --release -- /path/to/video.mp4
 ```
 
-Build this package explicitly: building alongside the Tauri apps can unify zbus's `tokio`
-feature into GPUI and crash startup. See [config-gpui](../../config-gpui/README.md).
+Anything in the same build that enables zbus's `tokio` feature crashes GPUI at startup; see
+[config-gpui](../../config-gpui/README.md), "Build".
 The spike links system FFmpeg libraries and uses the default audio device through rodio.
 
 Space pauses/resumes, Left/Right seek five seconds, Home restarts, Up/Down change volume,

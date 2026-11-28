@@ -2,25 +2,30 @@
 
 This is the main engine of Lewdware - it provides the main functionality
 (spawning windows, playing audio, opening links, etc.). Users never
-run this program directly, it is always spawned by other programs (e.g. the
-config app, `lw`).
+run this program directly: the supervisor spawns it (when the config app, `lw`
+or the schedule asks for a session), and tells it when to stop. The package is
+`lewdware` and its executable `lewdware-engine`.
 
 ## Structure
 
-The program is structured as a simple `winit` app. Setup is done in `main.rs`,
-and the main app is in `app.rs`. The main thread is responsible for spawning,
-rendering and updating windows. We spawn some other threads:
+The program is structured as a simple `winit` app. Setup is done in `lib.rs`
+(`main.rs` is the development executable; in releases a launcher loads the
+shared core instead, see `core/`), and the main app is in `app/`. The main thread
+is responsible for spawning, rendering and updating windows (`window/`). We
+spawn some other threads:
 
 - The Lua thread (`src/lua/`) handles running the Lua mode script using mlua. It
-  implements the API defined in `../shared/src/lua/api.lua`.
-- The media manager thread handles reading from the current pack, and decoding
-  images.
+  implements the API defined in `../shared/src/lua/api.lua` (`src/lua/api/`).
+- The media manager thread (`media/manager.rs`) handles reading from the current
+  pack, and decoding images.
 - Since video and audio files require continuous decoding, each video file gets
   its own decoding thread (`video.rs`), and so does each audio file
-  (`audio.rs`). A video file that plays audio therefore spawns two threads.
-- We also spawn some miscellaneous threads (e.g. to listen for the global stop shortcut).
+  (`audio/decode.rs`). A video file that plays audio therefore spawns two threads.
+- The supervisor link (`supervisor_link.rs`) keeps the connection to the
+  supervisor, which owns the stop shortcut, the tray and the wallpaper, and
+  tells the engine to exit.
 
-So, if the Lua mode runs `lewdware.spawn_video_popup(video_object)`, the
+So, if the Lua mode runs `lewdware.popup.video(video_object)`, the
 following steps are taken (assuming the video is valid):
 
 1. The Lua thread sends a message to the media manager thread, telling it
@@ -41,7 +46,7 @@ GPU rendering is faster, but has a memory cost (we might expect to be able to
 spawn fewer GPU-rendered windows than CPU-rendered ones before running out
 of memory).
 
-For image windows and windows rendered using egui, we render the windows using
+For image windows and windows rendered using egui (text popups and dialogs), we render the windows using
 softbuffer by default, since we expect these windows to have to be redrawn
 relatively infrequently. The exception to this is transparent windows, since
 softbuffer does not fully support transparency.
@@ -68,8 +73,9 @@ YUV format (the difference is that NV12 combines the UV channels into a
 single channel). We use shaders for both formats (`shaders/yuv.wgsl` and
 `shaders/nv12.wgsl`).
 
-Videos are encoded using H.264 (see `../pack-editor-core/src/encode.rs`),
-which most computers provide GPU decoding for. We encode transparent videos
+Videos are encoded as AV1 with Opus audio (see `../shared/src/encode/`).
+Hardware AV1 decoding is used where the machine has it, falling back to
+libdav1d in software (`open_av1_decoder` in `video.rs`). We encode transparent videos
 using a vertically packed format, where the top half of the video contains the
 YUV channels of the texture, and the bottom half contains the alpha channel.
 This allows us to use hardware decoding on transparent windows, since

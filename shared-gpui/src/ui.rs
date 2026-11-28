@@ -1,4 +1,4 @@
-//! Small components that carry the design guide's rules (`shared-ui/DESIGN.md`), ported from
+//! Small components that carry the design guide's rules (`DESIGN.md`), ported from
 //! `shared-ui/*.svelte`. gpui-component is still used for the heavier widgets (inputs, selects,
 //! scrolling); these are the pieces whose look is specific enough to be worth owning.
 
@@ -54,7 +54,7 @@ fn move_focus(cx: &mut App, advance: fn(&mut Window, &mut App)) {
 }
 
 fn ring_shadow(color: gpui_kit::Hsla, spread: Pixels) -> Vec<gpui_kit::BoxShadow> {
-    // A hard ring, not a glow: no blur, one flat colour (`shared-ui/DESIGN.md`, Keyboard focus).
+    // A hard ring, not a glow: no blur, one flat colour (`DESIGN.md`, Keyboard focus).
     // Inset, so it takes no room, can't be clipped by a parent, and shows on a control with no
     // background of its own.
     vec![gpui_kit::BoxShadow {
@@ -511,7 +511,7 @@ impl RenderOnce for IconButton {
 
 /// One entry in a vertical nav. Active is a raised, filled row with white text; the rest are
 /// muted until hovered. (The 2px carmine edge was dropped from the nav in November 2026; see
-/// `shared-ui/DESIGN.md`.)
+/// `DESIGN.md`.)
 #[derive(IntoElement)]
 pub struct NavItem {
     id: ElementId,

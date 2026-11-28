@@ -1,4 +1,4 @@
-//! The "don't flash" rules for busy feedback (`shared-ui/DESIGN.md`, Feedback conventions): a
+//! The "don't flash" rules for busy feedback (`DESIGN.md`, Feedback conventions): a
 //! spinner or progress message appears only once the work has taken [`SHOW_AFTER`], so a fast
 //! operation never blinks, and once shown it stays for at least [`MIN_VISIBLE`], so a slow one
 //! never strobes. [`Gate`] is the timing as plain data; [`use_busy`] wires it to a gpui window.

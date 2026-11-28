@@ -21,9 +21,8 @@ across ordinary save/rename, including subsequent seeks. Both audio and video us
 bounded AVIO cursors and positional reads on that handle. Static images read only the same
 bounded range. No HTTP server or extracted temporary video is needed.
 
-The rare disk-full in-place save fallback can still rewrite bytes in an open generation, as
-with the Tauri editor's media streams. A handle pins a renamed file, not an immutable snapshot
-against in-place writes.
+The rare disk-full in-place save fallback can still rewrite bytes in an open generation. A
+handle pins a renamed file, not an immutable snapshot against in-place writes.
 
 ## Ownership and work
 

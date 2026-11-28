@@ -4,8 +4,9 @@ description: Reference for the commands provided by the `lw` command line tool.
 ---
 
 `lw` is a command line tool for creating, developing and building Lewdware
-[modes](/reference/mode-config/). It is automatically installed alongside
-Lewdware; type `lw` in a terminal to verify it's available.
+[modes](/reference/mode-config/), and for editing packs from a terminal or a
+script. It is automatically installed alongside Lewdware; type `lw` in a
+terminal to verify it's available.
 
 ## `lw mode new`
 
@@ -37,18 +38,17 @@ to `build/<name>.lwmode`.
 ## `lw mode dev`
 
 ```bash frame="none"
-lw mode dev [mode]
+lw mode dev
 ```
 
-Builds the mode and launches it with Lewdware, watching `config.jsonc` and
-your Lua files for changes. Whenever a file changes, the running instance is
-restarted with a fresh build, so you can iterate without leaving your editor.
+Builds the mode in the current directory and runs it with Lewdware, watching
+`config.jsonc` and your Lua files for changes. Whenever a file changes, the
+running session is restarted with a fresh build, so you can iterate without
+leaving your editor. The session's log messages (including your mode's
+`print` output and errors) are shown in the terminal.
 
-- `mode` - the key of the mode (as defined under `modes` in `config.jsonc`) to
-  run. Defaults to the first mode listed in the config.
-
-Press <kbd>Ctrl</kbd> + <kbd>C</kbd> to stop watching; the temporary build
-file is removed on exit.
+Press <kbd>Ctrl</kbd> + <kbd>C</kbd> to stop watching, and Lewdware's stop
+shortcut (<kbd>Shift</kbd> + <kbd>Esc</kbd> by default) to end the session.
 
 ## `lw mode types`
 
@@ -59,6 +59,43 @@ lw mode types
 Writes (or updates) `.types/lewdware.d.lua` in the current mode to match the
 [Lua API](/reference/lua-api/) of the installed `lw` version. Note that this
 is done by `lw mode dev` and `lw mode build` automatically.
+
+## `lw pack`
+
+Edits a `.lwpack` file without opening the pack editor. Every command that
+changes a pack either completes or leaves the pack as it was, and is refused
+while the pack editor has the pack open.
+
+```bash frame="none"
+lw pack new     <pack> [--title …] [--author …] [--name …]
+lw pack info    <pack>
+lw pack ls      <pack> [names…] [--tagged <tag>] [--json]
+lw pack add     <pack> <files or folders…> [--tag <tag>…] [--rename | --replace]
+lw pack sync    <pack> <folder> [--keep-others | --exact] [--rename]
+lw pack rm      <pack> <names…>
+lw pack tag     add|remove <pack> <tag> <names…>
+lw pack tag     rename|merge <pack> <from> <to>
+lw pack tag     delete <pack> <tag>
+lw pack artist  …   (the same, for artists)
+lw pack set     <pack> [--title …] [--name …] [--author …] [--description …] [--version …]
+lw pack icon    <pack> <image> [--crop X,Y,SIZE] | --clear
+lw pack copy    <pack> <new pack>
+lw pack compact <pack>
+```
+
+- Media is named by its file name in the pack, exactly or as a quoted glob
+  (`'*.webp'`), or selected with `--tagged` or `--all`.
+- `add` encodes media the same way the pack editor does. Files the pack
+  already has are skipped. A file with the same name as a different one in the
+  pack is refused unless `--rename` (adds it as `name (1).webp`) or `--replace`
+  (gives the existing file the new content, keeping its tags).
+- `sync` makes a pack's media match a folder: it adds new files, updates
+  changed ones (keeping their tags), follows moved ones and removes deleted
+  ones. If the pack has media that didn't come from the folder, it stops,
+  unless `--keep-others` (keep it) or `--exact` (remove it).
+- Changing a pack's `--name` resets players' settings and saved progress for
+  it, like changing a mode's id.
+- `lw pack <command> --help` lists every option.
 
 ## `lw update`
 

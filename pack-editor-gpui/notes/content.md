@@ -1,5 +1,9 @@
 # Behaviour: content track
 
+> A report from the November 2026 gpui port, comparing the new editor with the Tauri one (since
+> deleted). It's a snapshot and isn't kept up to date: some "left to do" items here have since been
+> done. The current list of open issues is "Known caveats" in [`../README.md`](../README.md).
+
 The Content view (`src/views/content/`): content groups, captions, prompts, notifications, web
 links, and the pack's wallpaper and splash slots, ported from `Content.svelte` and what it
 contains. Core logic is in `pack-editor-core` (`pack/ops/content.rs`, `session/content.rs`), tested

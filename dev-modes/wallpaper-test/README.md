@@ -14,5 +14,8 @@ Enable the application's wallpaper permission. The `scenario` option selects:
 
 Capture the original raw desktop settings before starting, inspect the visible
 desktop during each stage, then verify exact restoration before resetting a VM.
-Normal Lua exit currently triggers an erroneous supervisor restart; see
+A deliberate Lua exit (`explicit`, `completion`) ends the session without a
+restart: the engine exits with `MODE_COMPLETED_EXIT_CODE` and the supervisor
+restores the wallpaper (see `supervisor/README.md`, "Deliberate mode
+completion"). Before that, it triggered an erroneous restart; see
 `deploy/vm/reports/ubuntu-wallpaper-2026-11-09.md`.

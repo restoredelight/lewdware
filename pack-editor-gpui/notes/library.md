@@ -1,5 +1,9 @@
 # Media library track: notes
 
+> A report from the November 2026 gpui port, comparing the new editor with the Tauri one (since
+> deleted). It's a snapshot and isn't kept up to date: some "left to do" items here have since been
+> done. The current list of open issues is "Known caveats" in [`../README.md`](../README.md).
+
 Status of the Media library track of the gpui port (Popups, Audio, All media, Tags, Artists).
 The behaviour reference was the Tauri editor (`pack-editor/src/lib/MediaGrid.svelte`,
 `AudioList.svelte`, `MediaToolbar.svelte`, `Sidebar.svelte`, `MediaViewer.svelte`,

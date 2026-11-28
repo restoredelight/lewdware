@@ -13,32 +13,51 @@ set of modes.
 
 ## Structure
 
-Lewdware is split into several crates:
+Lewdware is a Cargo workspace. The apps:
 
-- `lewdware/` is the main "engine" - it reads the users config, loads the
+- `lewdware/` is the main "engine" - it reads the user's config, loads the
   current pack and mode, and does all the window spawning, audio playing, etc.
+  Users never run it directly: the supervisor spawns it.
 - `config-gpui/` is how users configure and launch the Lewdware engine. When a
   user launches "Lewdware" the application, this is what they launch. It is
   written in Rust with [gpui](https://gpui.rs).
 - `pack-editor-gpui/` is a GUI tool for editing packs, also written with gpui.
-  It uses the ffmpeg CLI to encode and compress images, videos and audio.
-- `lw/` is a CLI tool, mostly used for creating, editing and building modes.
+  It encodes images, videos and audio in-process through the linked FFmpeg
+  libraries (images through `avifenc`).
+- `lw/` is a CLI tool for creating, editing and building modes, and for editing
+  packs from the command line and from scripts.
 - `supervisor/` is a background daemon that owns session lifecycle, scheduling,
-  the tray icon and the stop shortcut.
+  the tray icon, the stop shortcut and the wallpaper.
+
+And the libraries and tools behind them:
+
+- `shared/` holds what the apps share: the pack format, `behaviour.json`, the Lua
+  mode API, media encoding, config, IPC, scheduling and wallpaper handling.
+- `pack-editor-core/` is the pack editor's model (editing sessions, undo, import),
+  with no UI; `lw pack` uses it too.
+- `shared-gpui/` and `media-gpui/` are the gpui apps' shared design tokens and
+  components, and the pack editor's media previews.
+- `converter/` converts Edgeware/Edgeware++ packs for the pack editor's importer.
+- `thumbnailer/` makes freedesktop thumbnails for `.lwpack` files.
 
 `deploy/` contains scripts for bundling and distributing the tools (done in
 `.github/workflows/build.yml`). Everything is distributed together, one installer
 per platform. In releases the engine, supervisor, config app, pack editor and
 `lw` are built into one shared library (`core/`), which a small executable per
 app loads (`launcher/`), so their code is on disk once; the pack editor is still
-an app of its own.
+an app of its own. `deploy/vm/` is the harness for testing builds on Windows,
+macOS and other Linux desktops in local VMs.
 
 `docs/` contains the code for the [website](https://lewdware.net), written in
-Astro and Starlight, and hosted on Cloudflare. The Lua mode API can be found
-at `docs/src/data/config.schema.json`.
+Astro and Starlight, and hosted on Cloudflare. The Lua mode API is defined in
+`shared/src/lua/api.lua` (the website generates its reference page from it), and
+the mode `config.jsonc` schema is `docs/src/data/config.schema.json`.
 
 `default-modes/` contains the code for the modes included by default in
-Lewdware.
+Lewdware (Sandbox and Timeline). `dev-modes/` contains modes for exercising the
+engine during development, which aren't shipped.
+
+The UI style guide for both gpui apps is [`DESIGN.md`](DESIGN.md).
 
 ## Goals
 
@@ -80,12 +99,18 @@ for mode in sandbox timeline; do
 done
 ```
 
-Once those are built, you should be able to run the four apps.
+Once those are built, you should be able to run the apps.
 
-To run the lewdware engine:
+To run the lewdware engine on its own (normally the supervisor spawns it):
 
 ```bash
 cargo run -p lewdware
+```
+
+To run the supervisor's diagnostic CLI (`status`, `start`, ...):
+
+```bash
+cargo run -p lewdware-supervisor -- <subcommand>
 ```
 
 To run the config app:
@@ -120,14 +145,24 @@ variables and types, use `CARGO_PROFILE_DEV_DEBUG=2 cargo build -p <crate>`
 - [`lw/README.md`](lw/README.md)
 - [`supervisor/README.md`](supervisor/README.md)
 - [`shared/README.md`](shared/README.md)
+- [`pack-editor-core/README.md`](pack-editor-core/README.md)
+- [`media-gpui/README.md`](media-gpui/README.md)
 - [`converter/README.md`](converter/README.md)
+- [`thumbnailer/README.md`](thumbnailer/README.md)
+- [`dev-modes/README.md`](dev-modes/README.md)
+- [`deploy/vm/README.md`](deploy/vm/README.md)
 - [`docs/README.md`](docs/README.md)
+- [`DESIGN.md`](DESIGN.md)
 
 ## License
 
 All of Lewdware's own source code is licensed under the MIT License (see
 [`LICENSE`](LICENSE)). That covers everything you write or change in this
-repository. Additionally, all the binaries distributed by Lewdware are
-MIT-licensed, _except_ [`lewdware-pack-editor`](./pack-editor-gpui/), which
-is GPL-licensed since it bundles a GPL-licensed ffmpeg binary (see
-[`pack-editor-gpui/THIRD_PARTY_LICENSES.md`](pack-editor-gpui/THIRD_PARTY_LICENSES.md)).
+repository.
+
+Release builds statically link an LGPL-only build of FFmpeg (no
+`--enable-gpl`, `--enable-version3` or `--enable-nonfree`) with permissively
+licensed codec libraries, and ship the `avifenc` binary beside the apps. The
+details, and what LGPL's relinking terms mean here, are in
+[`lewdware/THIRD_PARTY_LICENSES.md`](lewdware/THIRD_PARTY_LICENSES.md) and
+[`pack-editor-gpui/THIRD_PARTY_LICENSES.md`](pack-editor-gpui/THIRD_PARTY_LICENSES.md).

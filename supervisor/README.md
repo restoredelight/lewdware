@@ -24,9 +24,16 @@ The daemon is the sole owner of session lifecycle. It:
 - serves an **IPC server** that the config app, `lw`, and the CLI client connect
   to.
 
-It is started on demand over IPC (see `shared::ipc::ensure_supervisor_running`) —
+It is started on demand over IPC (see `shared::ipc::control::ensure_supervisor_running`) —
 the config app doesn't launch the engine directly, it asks the supervisor to — and
-it self-terminates when idle.
+it self-terminates when idle. On Linux it refuses to start without `DISPLAY` or
+`WAYLAND_DISPLAY`: its lock and socket are per user, so one started over ssh would be reused
+by desktop launches whose engines couldn't reach the display.
+
+SIGTERM, SIGHUP and SIGINT record the stop (see `shutdown.rs`), then stop the running session so
+its exit restores the wallpaper before the daemon leaves. The engine, in turn, exits when its
+link to the supervisor drops. Children it launches (the tray's "Open Lewdware", a wallpaper
+helper) are reaped.
 
 Running the binary directly gives you a set of **diagnostic CLI subcommands**
 (`status`, `start`, etc.): a thin one-shot client against an already-running daemon.

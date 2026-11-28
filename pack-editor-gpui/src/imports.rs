@@ -2,7 +2,7 @@
 //! the "drop to import" overlay, and the Edgeware import warnings. Ported from
 //! `pack-editor/src/lib/UploadProgress.svelte`, `DropOverlay.svelte` and `ImportWarnings.svelte`.
 //!
-//! All three use the spawned-window motif (`shared-ui/DESIGN.md`): a slim titlebar with a carmine
+//! All three use the spawned-window motif (`DESIGN.md`): a slim titlebar with a carmine
 //! dot and a mono title, a hard offset shadow, and one faded echo frame behind.
 
 use std::cell::Cell;

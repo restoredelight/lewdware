@@ -5,7 +5,7 @@
 //! move and scrolls to resize. "Set icon" renders that square to the icon (a 512×512 WebP at
 //! most, `pack_editor_core::icon`) and sets it as one undoable edit. Reading the picture and
 //! rendering it run on the background runtime (ffmpeg); the view shows as busy only once a file
-//! is chosen, since choosing isn't loading (`shared-ui/DESIGN.md`).
+//! is chosen, since choosing isn't loading (`DESIGN.md`).
 
 use std::collections::HashMap;
 use std::sync::Arc;

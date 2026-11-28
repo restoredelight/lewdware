@@ -3,7 +3,7 @@
 //! guide's tokens and fonts (`theme`), the components that carry it (`ui`), Lucide icons (`icons`), and where
 //! background work runs (`runtime`).
 //!
-//! Read `shared-ui/DESIGN.md` before changing anything here.
+//! Read `DESIGN.md` before changing anything here.
 
 pub mod busy;
 pub mod documents;
