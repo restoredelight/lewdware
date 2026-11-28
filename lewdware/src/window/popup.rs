@@ -11,6 +11,7 @@ use crate::window::content::{
     Content, ContentInit, ContentStatus, CpuFrame, EguiContent, GpuFrame, ImageContent, Rect,
     VideoContent,
 };
+use crate::window::layers::{LayerStack, Mapping};
 use crate::window::state::WindowState;
 use crate::window::target::{FrameBatch, RenderTarget};
 
@@ -20,6 +21,11 @@ pub struct Popup {
     // Declared first so it drops first: egui holds an `Arc<Window>` clone that must be released
     // before the state and target let go of theirs.
     content: Content,
+    /// Paint the mode attached to the window, drawn over the content (`design/layers.md`).
+    layers: LayerStack,
+    /// The size of layer space: the popup media's own pixels for an image or video window, and
+    /// `None` (the content area's logical size) for anything else.
+    layer_space: Option<(f32, f32)>,
     pub state: WindowState,
     pub target: RenderTarget,
 }
@@ -41,11 +47,7 @@ impl Popup {
             &ContentInit::from_window(&state, &target),
             image,
         )?);
-        Ok(Self {
-            content,
-            state,
-            target,
-        })
+        Ok(Self::with_content(content, state, target))
     }
 
     pub fn new_video(
@@ -58,11 +60,7 @@ impl Popup {
             decoder,
         )?);
         state.request_redraw();
-        Ok(Self {
-            content,
-            state,
-            target,
-        })
+        Ok(Self::with_content(content, state, target))
     }
 
     pub fn new_dialog<I>(
@@ -77,11 +75,7 @@ impl Popup {
             elements,
             resolve_image,
         )?);
-        Ok(Self {
-            content,
-            state,
-            target,
-        })
+        Ok(Self::with_content(content, state, target))
     }
 
     pub fn new_text(
@@ -91,11 +85,43 @@ impl Popup {
         style: TextStyle,
     ) -> Result<Self> {
         let content = Content::Egui(EguiContent::new_text(&state, &target, text, style)?);
-        Ok(Self {
+        Ok(Self::with_content(content, state, target))
+    }
+
+    fn with_content(content: Content, state: WindowState, target: RenderTarget) -> Self {
+        Self {
             content,
+            layers: LayerStack::default(),
+            layer_space: None,
             state,
             target,
-        })
+        }
+    }
+
+    /// Set the size of layer space, for a window showing media of that size. Layer positions are
+    /// in the media's pixels, scaled to however large the window shows it.
+    pub fn set_layer_space(&mut self, width: f32, height: f32) {
+        self.layer_space = Some((width, height));
+        self.state.request_redraw();
+    }
+
+    /// Take over the layers set up while the window was pending.
+    pub fn set_layers(&mut self, layers: LayerStack) {
+        self.layers = layers;
+        self.state.request_redraw();
+    }
+
+    pub fn layers_mut(&mut self) -> &mut LayerStack {
+        self.state.request_redraw();
+        &mut self.layers
+    }
+
+    fn layer_mapping(&self) -> Mapping {
+        Mapping::new(
+            self.layer_space,
+            self.state.inner_size(),
+            self.state.window().scale_factor(),
+        )
     }
 
     fn content_rect(&self) -> Rect {
@@ -131,6 +157,7 @@ impl Popup {
         if self.target.start_render()? {
             tracing::info!("render target changed backend; rebuilding content");
             self.content.rebuild(&self.state, &self.target)?;
+            self.layers.drop_gpu();
             self.state.attach_decorations(&self.target);
         }
 
@@ -164,6 +191,10 @@ impl Popup {
         };
 
         let status = self.content.prepare_gpu(&self.state, &frame, batch)?;
+        let mapping = self.layer_mapping();
+        self.layers.prepare(mapping);
+        let layers_changed = self.layers.take_changed();
+        self.layers.prepare_gpu(&wgpu, opacity);
         self.send_fired_cues();
         if status == ContentStatus::Finished {
             return Ok(RenderOutcome {
@@ -179,14 +210,17 @@ impl Popup {
             .decorations_mut()
             .prepare_gpu(&wgpu.queue, opacity);
 
-        if status != ContentStatus::Draw && !decorations_changed {
+        if status != ContentStatus::Draw && !decorations_changed && !layers_changed {
             return Ok(RenderOutcome::default());
         }
 
         let content = &self.content;
+        let layers = &self.layers;
+        let outer = self.target.gpu_size();
         let decorations = self.state.decorations();
         self.target.draw_wgpu_into(batch, |rpass| {
             content.draw_gpu(rpass, &frame);
+            layers.draw_gpu(rpass, &overlay_pipeline, frame.content, outer);
             decorations.draw_gpu(rpass, &overlay_pipeline);
         })?;
 
@@ -199,6 +233,9 @@ impl Popup {
         let frame = CpuFrame { content };
 
         let status = self.content.prepare_cpu(&frame)?;
+        let mapping = self.layer_mapping();
+        self.layers.prepare(mapping);
+        self.layers.take_changed();
         self.send_fired_cues();
         if status == ContentStatus::Finished {
             return Ok(RenderOutcome {
@@ -209,10 +246,13 @@ impl Popup {
 
         // Unlike the GPU path there is no persistent overlay to compare against: a softbuffer
         // frame is rebuilt from scratch every time, so draw whenever we are asked to.
+        let content_rect = frame.content;
         let content = &mut self.content;
+        let layers = &self.layers;
         let decorations = self.state.decorations_mut();
         self.target.draw_softbuffer(|buffer| {
             content.draw_cpu(buffer, &frame);
+            layers.draw_cpu(buffer, content_rect);
             decorations.draw_cpu(buffer);
         })?;
 

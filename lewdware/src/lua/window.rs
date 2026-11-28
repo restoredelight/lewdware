@@ -10,6 +10,7 @@ use crate::{
         api::{Anchor, Coord},
         cue::{self, CueOwner, CueRegistry, SharedCueRegistry},
         dev_log::log_noop,
+        layer::LayerRegistry,
         request::WindowRequestSender,
     },
     monitor::Monitor,
@@ -388,6 +389,8 @@ pub struct InnerWindow<T: EventPoster> {
     /// `VideoWindow:on_time()`'s cues. Kept here rather than on `VideoWindow` so `close()`, which
     /// every window shares, can drop them the moment it returns.
     cues: SharedCueRegistry,
+    /// Every `Layer` handle this window has given out.
+    layers: RefCell<LayerRegistry<T>>,
     monitor: Monitor,
     request_sender: WindowRequestSender<T>,
     dev_mode: bool,
@@ -448,10 +451,25 @@ impl<T: EventPoster> InnerWindow<T> {
             outer_height: props.outer_height,
             state: RefCell::new(InnerWindowState::new(props.x, props.y, props.z_index)),
             cues: SharedCueRegistry::default(),
+            layers: RefCell::new(LayerRegistry::default()),
             monitor: props.monitor,
             request_sender: request_tx,
             dev_mode,
         }
+    }
+
+    /// Record the layers the window was spawned with, so `Window:layer()` can hand them out.
+    pub fn adopt_layers(
+        &self,
+        lua: &Lua,
+        layers: Vec<(u64, crate::lua::LayerSpec)>,
+    ) -> mlua::Result<()> {
+        self.layers.try_borrow_mut().into_lua_err()?.adopt(
+            lua,
+            layers,
+            &self.request_sender,
+            self.dev_mode,
+        )
     }
 
     /// Logs a dev-mode warning (with the Lua call site) when `happened` is `false` -- i.e. the
@@ -523,6 +541,11 @@ impl<T: EventPoster> InnerWindow<T> {
                     .into_lua_err()?
                     .closed = true;
                 CueRegistry::clear(&this.inner_window().cues).into_lua_err()?;
+                this.inner_window()
+                    .layers
+                    .try_borrow_mut()
+                    .into_lua_err()?
+                    .close();
             }
 
             Ok(this
@@ -653,6 +676,28 @@ impl<T: EventPoster> InnerWindow<T> {
             },
         );
 
+        methods.add_method("add_layer", |lua, this, spec: crate::lua::LayerSpec| {
+            let window = this.inner_window();
+            let closed = window.state.try_borrow().into_lua_err()?.closed;
+            window.layers.try_borrow_mut().into_lua_err()?.add(
+                lua,
+                spec,
+                closed,
+                &window.request_sender,
+                window.dev_mode,
+            )
+        });
+
+        methods.add_method("layer", |_, this, name: String| {
+            let found: Option<mlua::AnyUserData> = this
+                .inner_window()
+                .layers
+                .try_borrow()
+                .into_lua_err()?
+                .find(&name);
+            Ok(found)
+        });
+
         methods.add_method("set_title", |lua, this, title: Option<String>| {
             let result = this
                 .inner_window()
@@ -688,6 +733,7 @@ impl<T: EventPoster> InnerWindow<T> {
     pub fn on_close(&self) -> anyhow::Result<()> {
         self.state.try_borrow_mut().into_lua_err()?.closed = true;
         CueRegistry::clear(&self.cues)?;
+        self.layers.try_borrow_mut()?.close();
 
         let callbacks = {
             let state = self.state.try_borrow()?;

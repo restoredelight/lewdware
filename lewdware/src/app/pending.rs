@@ -10,7 +10,7 @@ use crate::{
     lua::{DialogElement, FadeOpts, MoveOpts, TextStyle, VolumeFadeOpts},
     media::{ImageData, MediaRequirement, RequirementId, ResolvedMedia},
     video::VideoDecoder,
-    window::WindowOpts,
+    window::{WindowOpts, layers::LayerStack},
 };
 
 pub struct PendingItem {
@@ -137,17 +137,45 @@ pub struct PendingWindowOpts {
     pub title: Option<String>,
     pub pending_move: Option<(u64, MoveOpts)>,
     pub pending_fade: Option<(u64, FadeOpts)>,
+    /// The window's layers: those it was spawned with, plus any added (or changed) since. Moved
+    /// into the popup when it is built, so they are there for its first frame.
+    pub layers: LayerStack,
+}
+
+/// Everything about a pending window that is applied to the popup once it has been built.
+pub struct PendingMutations {
+    pub opacity: f32,
+    pub title: Option<String>,
+    pub pending_move: Option<(u64, MoveOpts)>,
+    pub pending_fade: Option<(u64, FadeOpts)>,
+    pub layers: LayerStack,
+    pub layer_space: Option<(f32, f32)>,
 }
 
 impl PendingWindowOpts {
-    pub fn new(window: WindowOpts) -> Self {
+    pub fn new(mut window: WindowOpts) -> Self {
+        let layers = LayerStack::with_layers(std::mem::take(&mut window.popup_opts.layers));
         Self {
             opacity: window.popup_opts.opacity,
             title: window.popup_opts.title.clone(),
             pending_move: None,
             pending_fade: None,
+            layers,
             window,
         }
+    }
+
+    /// Split into the options the real window is built from, and what to apply to it afterwards.
+    pub fn split(self) -> (WindowOpts, PendingMutations) {
+        let mutations = PendingMutations {
+            opacity: self.opacity,
+            title: self.title,
+            pending_move: self.pending_move,
+            pending_fade: self.pending_fade,
+            layers: self.layers,
+            layer_space: self.window.popup_opts.layer_space,
+        };
+        (self.window, mutations)
     }
 }
 

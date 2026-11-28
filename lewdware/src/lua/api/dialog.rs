@@ -144,7 +144,7 @@ impl FromLua for SpawnDialogOpts {
 }
 
 pub(super) fn spawn_dialog<T: EventPoster>(
-    _: &Lua,
+    lua: &Lua,
     opts: SpawnDialogOpts,
     request_sender: RequestSender<T>,
     windows: Windows<T>,
@@ -176,6 +176,7 @@ pub(super) fn spawn_dialog<T: EventPoster>(
     let monitor = resolve_monitor(&opts.window_opts, &request_sender)?;
     let auto_transparent = opts.window_opts.opacity.is_some_and(|o| o < 1.0);
     let transparent = opts.window_opts.transparent.unwrap_or(auto_transparent);
+    crate::lua::layer::check_unique_ids(&opts.window_opts.layers)?;
     let window_opts = PopupSpawnOpts::resolve(
         opts.window_opts,
         WindowSizeBehaviour::UseDefaults {
@@ -190,6 +191,7 @@ pub(super) fn spawn_dialog<T: EventPoster>(
     )
     .into_lua_err()?;
 
+    let spawn_layers = window_opts.layers.clone();
     let props = request_sender.spawn_dialog(opts.elements, window_opts)?;
 
     let id = props.window_id;
@@ -204,6 +206,9 @@ pub(super) fn spawn_dialog<T: EventPoster>(
         .try_borrow_mut()
         .into_lua_err()?
         .insert(id, Window::Dialog(window.clone()));
+    Window::Dialog(window.clone())
+        .inner_window()
+        .adopt_layers(lua, spawn_layers)?;
 
     Ok(window)
 }

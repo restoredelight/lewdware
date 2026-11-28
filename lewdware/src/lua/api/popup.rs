@@ -43,7 +43,7 @@ pub(super) fn default_outline_width() -> f32 {
     2.0
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct TextStyle {
     #[serde(default)]
     pub font: TextFont,
@@ -99,7 +99,7 @@ impl FromLua for SpawnTextOpts {
 }
 
 pub(super) fn spawn_text_popup<T: EventPoster>(
-    _: &Lua,
+    lua: &Lua,
     (text, opts): (String, Option<SpawnTextOpts>),
     request_sender: RequestSender<T>,
     windows: Windows<T>,
@@ -126,6 +126,7 @@ pub(super) fn spawn_text_popup<T: EventPoster>(
         0.0
     };
 
+    crate::lua::layer::check_unique_ids(&opts.window_opts.layers)?;
     let window_opts = PopupSpawnOpts::resolve(
         opts.window_opts,
         WindowSizeBehaviour::MeasureText {
@@ -142,6 +143,7 @@ pub(super) fn spawn_text_popup<T: EventPoster>(
     )
     .into_lua_err()?;
 
+    let spawn_layers = window_opts.layers.clone();
     let props = request_sender.spawn_text(text.clone(), opts.style, window_opts)?;
 
     let id = props.window_id;
@@ -157,6 +159,9 @@ pub(super) fn spawn_text_popup<T: EventPoster>(
         .try_borrow_mut()
         .into_lua_err()?
         .insert(id, Window::Text(window.clone()));
+    Window::Text(window.clone())
+        .inner_window()
+        .adopt_layers(lua, spawn_layers)?;
 
     Ok(window)
 }
@@ -174,7 +179,7 @@ impl FromLua for SpawnImageOpts {
 }
 
 pub(super) fn spawn_image_popup<T: EventPoster>(
-    _: &Lua,
+    lua: &Lua,
     (image, opts): (Media, Option<SpawnImageOpts>),
     request_sender: RequestSender<T>,
     windows: Windows<T>,
@@ -204,6 +209,7 @@ pub(super) fn spawn_image_popup<T: EventPoster>(
 
     let monitor = resolve_monitor(&opts.window_opts, &request_sender)?;
     let transparent = opts.window_opts.transparent.unwrap_or(false);
+    crate::lua::layer::check_unique_ids(&opts.window_opts.layers)?;
     let window_opts = PopupSpawnOpts::resolve(
         opts.window_opts,
         WindowSizeBehaviour::ResizeWithMedia {
@@ -221,6 +227,7 @@ pub(super) fn spawn_image_popup<T: EventPoster>(
     // Monitor pick and size resolution happen here, on the Lua thread; only the actual window
     // creation and (slow) decode happen on the main thread, which still acks the spawn — with a
     // fully accurate `WindowProps` — before the decode even starts. See `App::spawn_image`.
+    let spawn_layers = window_opts.layers.clone();
     let props = request_sender.spawn_image(image.id, window_opts)?;
 
     let id = props.window_id;
@@ -236,6 +243,9 @@ pub(super) fn spawn_image_popup<T: EventPoster>(
         .try_borrow_mut()
         .into_lua_err()?
         .insert(id, Window::Image(window.clone()));
+    Window::Image(window.clone())
+        .inner_window()
+        .adopt_layers(lua, spawn_layers)?;
 
     Ok(window)
 }
@@ -279,7 +289,7 @@ impl FromLua for SpawnVideoOpts {
 }
 
 pub(super) fn spawn_video_popup<T: EventPoster>(
-    _: &Lua,
+    lua: &Lua,
     (video, opts): (Media, Option<SpawnVideoOpts>),
     request_sender: RequestSender<T>,
     windows: Windows<T>,
@@ -312,6 +322,7 @@ pub(super) fn spawn_video_popup<T: EventPoster>(
     let transparent = opts.window_opts.transparent.unwrap_or(false);
     // Always wants GPU rendering (unlike images, not conditional on transparency) -- see the
     // original comment on `App::spawn_video`.
+    crate::lua::layer::check_unique_ids(&opts.window_opts.layers)?;
     let window_opts = PopupSpawnOpts::resolve(
         opts.window_opts,
         WindowSizeBehaviour::ResizeWithMedia {
@@ -328,6 +339,7 @@ pub(super) fn spawn_video_popup<T: EventPoster>(
 
     // As with images, monitor pick / size resolution happen here, on the Lua thread; only the
     // actual window creation / decode happen on the main thread -- see `App::spawn_video`.
+    let spawn_layers = window_opts.layers.clone();
     let props = request_sender.spawn_video(
         video.id,
         opts.loop_video,
@@ -349,6 +361,9 @@ pub(super) fn spawn_video_popup<T: EventPoster>(
         .try_borrow_mut()
         .into_lua_err()?
         .insert(id, Window::Video(window.clone()));
+    Window::Video(window.clone())
+        .inner_window()
+        .adopt_layers(lua, spawn_layers)?;
 
     Ok(window)
 }

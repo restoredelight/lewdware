@@ -12,7 +12,9 @@ use crate::{
     error::{LewdwareError, Result},
     lua::{
         ItemId, WindowProps,
-        api::{DialogElement, DialogElementUpdate, Notification, PopupSpawnOpts, TextStyle},
+        api::{
+            DialogElement, DialogElementUpdate, LayerSpec, Notification, PopupSpawnOpts, TextStyle,
+        },
         audio::VolumeFadeOpts,
         window::{FadeOpts, MoveOpts},
     },
@@ -196,6 +198,7 @@ impl<T: EventPoster> RequestSender<T> {
     }
 }
 
+#[derive(Clone)]
 pub struct WindowRequestSender<T: EventPoster> {
     sender: RequestSender<T>,
     id: ItemId,
@@ -331,6 +334,27 @@ impl<T: EventPoster> WindowRequestSender<T> {
                 .flatten(),
         )
     }
+
+    /// Apply `op` to the window's layer `layer`. `Ok(false)` when the window is closed, or has no
+    /// such layer (it was removed): both mean the layer is dead.
+    pub fn layer(&self, layer: u64, op: LayerOp) -> Result<bool> {
+        match self.send(|tx| WindowAction::Layer { tx, layer, op }) {
+            Err(LewdwareError::WindowNotFound) => Ok(false),
+            x => x,
+        }
+    }
+}
+
+/// Something done to one layer of a window (`design/layers.md`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LayerOp {
+    Add(LayerSpec),
+    /// The layer's whole new spec: `Layer:update()` merges the change on the Lua side, where the
+    /// current spec is already known, so the main thread never has to merge partial tables.
+    Replace(LayerSpec),
+    SetOpacity(f32),
+    SetZIndex(i32),
+    Remove,
 }
 
 #[derive(Clone)]
@@ -513,6 +537,11 @@ pub enum WindowAction {
     SetZIndex {
         tx: mpsc::Sender<()>,
         z_index: i32,
+    },
+    Layer {
+        tx: mpsc::Sender<bool>,
+        layer: u64,
+        op: LayerOp,
     },
 }
 

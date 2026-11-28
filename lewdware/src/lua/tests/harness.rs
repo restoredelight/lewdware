@@ -274,6 +274,19 @@ pub(super) enum Recorded {
         id: ItemId,
         z_index: i32,
     },
+    /// A layer the window was spawned with.
+    SpawnLayer {
+        id: ItemId,
+        layer: u64,
+        spec: crate::lua::LayerSpec,
+    },
+    /// A layer operation, and whether the window's (real) layer stack accepted it.
+    Layer {
+        id: ItemId,
+        layer: u64,
+        op: crate::lua::LayerOp,
+        applied: bool,
+    },
     Exit,
 }
 
@@ -320,6 +333,23 @@ pub(super) fn run_fake_handler(
     // Stands in for the real `DialogWindow`'s input-element state (see `window_type.rs`),
     // just enough for `values`/`value`/`update` to round-trip in tests.
     let mut dialog_values: HashMap<ItemId, HashMap<String, String>> = HashMap::new();
+    // A real stack per window, so layer operations answer exactly as the main thread would.
+    let mut layer_stacks: HashMap<ItemId, crate::window::layers::LayerStack> = HashMap::new();
+    let spawn_layers = |stacks: &mut HashMap<ItemId, crate::window::layers::LayerStack>,
+                        id: ItemId,
+                        layers: &[(u64, crate::lua::LayerSpec)]| {
+        for (layer, spec) in layers {
+            recorded.lock().unwrap().push(Recorded::SpawnLayer {
+                id,
+                layer: *layer,
+                spec: spec.clone(),
+            });
+        }
+        stacks.insert(
+            id,
+            crate::window::layers::LayerStack::with_layers(layers.iter().cloned()),
+        );
+    };
 
     while let Ok(request) = request_rx.recv() {
         match request {
@@ -333,6 +363,7 @@ pub(super) fn run_fake_handler(
                     .lock()
                     .unwrap()
                     .push(Recorded::SpawnImage { media_id });
+                spawn_layers(&mut layer_stacks, id, &window_opts.layers);
                 let props = WindowProps {
                     z_index: window_opts.z_index,
                     ..fake_window_props(id)
@@ -344,8 +375,10 @@ pub(super) fn run_fake_handler(
                 media_id,
                 volume,
                 tx,
+                window_opts,
                 ..
             } => {
+                spawn_layers(&mut layer_stacks, id, &window_opts.layers);
                 // Mirrors `LewdwareApp::spawn_video`: master volume is applied where the raw
                 // value first arrives, so what's recorded is the effective volume.
                 let volume = volume * master_volume.video;
@@ -356,8 +389,12 @@ pub(super) fn run_fake_handler(
                 let _ = tx.send(Ok(fake_window_props(id)));
             }
             LuaRequest::SpawnDialog {
-                id, elements, tx, ..
+                id,
+                elements,
+                tx,
+                window_opts,
             } => {
+                spawn_layers(&mut layer_stacks, id, &window_opts.layers);
                 recorded.lock().unwrap().push(Recorded::SpawnDialog);
                 let values = elements
                     .into_iter()
@@ -373,7 +410,13 @@ pub(super) fn run_fake_handler(
                 dialog_values.insert(id, values);
                 let _ = tx.send(Ok(fake_window_props(id)));
             }
-            LuaRequest::SpawnText { id, tx, .. } => {
+            LuaRequest::SpawnText {
+                id,
+                tx,
+                window_opts,
+                ..
+            } => {
+                spawn_layers(&mut layer_stacks, id, &window_opts.layers);
                 recorded.lock().unwrap().push(Recorded::SpawnText);
                 let _ = tx.send(Ok(fake_window_props(id)));
             }
@@ -529,6 +572,16 @@ pub(super) fn run_fake_handler(
                             .unwrap()
                             .push(Recorded::SetZIndex { id, z_index });
                         let _ = tx.send(());
+                    }
+                    WindowAction::Layer { tx, layer, op } => {
+                        let applied = layer_stacks.entry(id).or_default().apply(layer, op.clone());
+                        recorded.lock().unwrap().push(Recorded::Layer {
+                            id,
+                            layer,
+                            op,
+                            applied,
+                        });
+                        let _ = tx.send(applied);
                     }
                 }
             }

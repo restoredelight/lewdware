@@ -41,7 +41,7 @@ impl Coord {
 /// A font size: either a literal point size, or a percentage of the monitor's (logical) height.
 /// Kept separate from `Coord` so literal values keep `f32` precision rather than rounding to a
 /// whole pixel.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 #[serde(untagged)]
 pub enum FontSize {
     Value(f32),
@@ -215,6 +215,9 @@ pub struct SpawnWindowOpts {
     /// (`AppConfig::appearance`), for the same reason as `theme`.
     #[serde(default)]
     pub appearance: Option<AppearanceChoice>,
+    /// Layers drawn on the window from its first frame (`design/layers.md`).
+    #[serde(default)]
+    pub layers: Vec<LayerSpec>,
 }
 
 impl Default for SpawnWindowOpts {
@@ -240,6 +243,7 @@ impl Default for SpawnWindowOpts {
             z_index: 0,
             theme: None,
             appearance: None,
+            layers: Vec::new(),
         }
     }
 }
@@ -300,6 +304,12 @@ pub struct PopupSpawnOpts {
     /// what the sizing above is computed from, which is why — unlike `appearance` — this one
     /// cannot be deferred past window creation.
     pub theme: Theme,
+    /// The spawn-time layers, with the engine ids they were given: their position in the list,
+    /// which is also where [`crate::lua::window`]'s per-window layer ids start counting from.
+    pub layers: Vec<(u64, LayerSpec)>,
+    /// The size of layer space for a window showing media: the media's own pixels. `None` for a
+    /// window with no media, whose layer space is its content area.
+    pub layer_space: Option<(f32, f32)>,
 }
 
 impl PopupSpawnOpts {
@@ -329,6 +339,13 @@ impl PopupSpawnOpts {
 
         let monitor_width = monitor.width;
         let monitor_height = monitor.height;
+
+        let layer_space = match &size_behaviour {
+            WindowSizeBehaviour::ResizeWithMedia { width, height } => {
+                Some((*width as f32, *height as f32))
+            }
+            _ => None,
+        };
 
         let (width, height) = match size_behaviour {
             WindowSizeBehaviour::ResizeWithMedia { width, height } => calculate_media_popup_size(
@@ -446,6 +463,8 @@ impl PopupSpawnOpts {
             background_color: spawn_opts.background_color,
             appearance: spawn_opts.appearance.unwrap_or(chrome.appearance),
             theme,
+            layers: (0..).zip(spawn_opts.layers).collect(),
+            layer_space,
         })
     }
 }

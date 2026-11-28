@@ -310,6 +310,17 @@ impl LewdwareApp {
                     };
                     tx.send(value).is_ok()
                 }
+                WindowAction::Layer { tx, layer, op } => {
+                    let applied = match entry.get_mut() {
+                        ItemSlot::Window(popup) => popup.layers_mut().apply(layer, op),
+                        ItemSlot::Pending(item) => item
+                            .opts
+                            .window_mut()
+                            .is_some_and(|pending| pending.layers.apply(layer, op)),
+                        _ => false,
+                    };
+                    tx.send(applied).is_ok()
+                }
                 WindowAction::SetTitle { tx, title } => {
                     match entry.get_mut() {
                         ItemSlot::Window(popup) => popup.state.set_title(title),

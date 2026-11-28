@@ -75,6 +75,54 @@ impl<'a> Buffer<'a> {
         blit_u32(self.pixels, self.width, src, src_width, x, y);
     }
 
+    /// Composite a premultiplied pixmap (a layer) *over* what is already in the buffer, with its
+    /// top-left corner at `(x, y)` — which may be negative, or past the edge — scaled by
+    /// `opacity`, and only where it falls inside `clip`.
+    ///
+    /// Blends in the stored (sRGB-encoded) values, as tiny-skia itself does, rather than in linear
+    /// light as the GPU path does; soft edges come out marginally darker here, which is the same
+    /// trade every software rasteriser makes.
+    pub fn blend_pixmap(
+        &mut self,
+        source: &tiny_skia::Pixmap,
+        x: i32,
+        y: i32,
+        opacity: f32,
+        clip: crate::window::content::Rect,
+    ) {
+        let opacity = opacity.clamp(0.0, 1.0);
+        if opacity <= 0.0 {
+            return;
+        }
+
+        let left = (clip.x as i32).max(x).max(0);
+        let top = (clip.y as i32).max(y).max(0);
+        let right = ((clip.x + clip.width) as i32)
+            .min(x + source.width() as i32)
+            .min(self.width as i32);
+        let bottom = ((clip.y + clip.height) as i32)
+            .min(y + source.height() as i32)
+            .min(self.height as i32);
+        if left >= right || top >= bottom {
+            return;
+        }
+
+        let data = source.data();
+        let src_width = source.width() as usize;
+        for row in top..bottom {
+            let src_row = (row - y) as usize * src_width;
+            let dst_row = row as usize * self.width as usize;
+            for col in left..right {
+                let s = &data[(src_row + (col - x) as usize) * 4..][..4];
+                if s[3] == 0 {
+                    continue;
+                }
+                let dst = &mut self.pixels[dst_row + col as usize];
+                *dst = blend_over(*dst, s, opacity);
+            }
+        }
+    }
+
     pub fn draw_border(&mut self, rings: &[BorderRing], thickness: u32) {
         stroke_border(self.pixels, self.width, self.height, rings, thickness);
     }
@@ -93,6 +141,16 @@ fn pack_straight_rgba(px: &[u8]) -> u32 {
     let a = px[3] as u32;
     let scale = |c: u8| (c as u32 * a + 127) / 255;
     scale(px[0]) << 16 | scale(px[1]) << 8 | scale(px[2])
+}
+
+/// One premultiplied RGBA source pixel, scaled by `opacity`, over an opaque softbuffer pixel.
+fn blend_over(dst: u32, src: &[u8], opacity: f32) -> u32 {
+    let inverse = 1.0 - src[3] as f32 / 255.0 * opacity;
+    let channel = |s: u8, shift: u32| {
+        let d = ((dst >> shift) & 0xFF) as f32;
+        ((s as f32 * opacity + d * inverse).round() as u32).min(255) << shift
+    };
+    channel(src[0], 16) | channel(src[1], 8) | channel(src[2], 0)
 }
 
 /// Write one run of RGBA bytes starting at `pixel_offset` (in pixels, not bytes).

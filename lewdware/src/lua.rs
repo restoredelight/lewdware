@@ -3,6 +3,7 @@ mod audio;
 mod cue;
 mod dev_log;
 mod interval;
+pub(crate) mod layer;
 mod media;
 mod mode;
 mod request;
@@ -38,13 +39,16 @@ use crate::{
     window::ChromeDefaults,
 };
 
+#[cfg(test)]
+pub use api::{Anchor, LayerCoord};
 pub use api::{
-    Color, Coord, DEFAULT_TEXT_POPUP_FONT_SIZE, DialogButton, DialogElement, DialogElementUpdate,
-    FontSize, Notification, PopupSpawnOpts, TextAlign, TextFont, TextStyle,
+    Color, Coord, DEFAULT_LAYER_FONT_SIZE, DEFAULT_TEXT_POPUP_FONT_SIZE, DialogButton,
+    DialogElement, DialogElementUpdate, FontSize, LayerKind, LayerSpec, Notification,
+    PopupSpawnOpts, RectLayer, TextAlign, TextFont, TextLayer, TextStyle,
 };
 pub use audio::VolumeFadeOpts;
 pub use media::{Media, MediaData, MediaType};
-pub use request::{AudioAction, ItemAction, LuaRequest, WindowAction};
+pub use request::{AudioAction, ItemAction, LayerOp, LuaRequest, WindowAction};
 pub use window::{Easing, FadeOpts, MoveOpts};
 
 pub enum Event {

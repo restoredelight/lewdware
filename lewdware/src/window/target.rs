@@ -147,6 +147,21 @@ impl RenderTarget {
         }
     }
 
+    /// The size of the GPU surface frames are drawn into, or zero on a CPU target. What a scissor
+    /// rect has to stay within.
+    pub fn gpu_size(&self) -> PhysicalSize<u32> {
+        match &self.surface {
+            Surface::Wgpu { surface_config, .. } => {
+                PhysicalSize::new(surface_config.width, surface_config.height)
+            }
+            #[cfg(test)]
+            Surface::Offscreen { texture, .. } => {
+                PhysicalSize::new(texture.width(), texture.height())
+            }
+            _ => PhysicalSize::new(0, 0),
+        }
+    }
+
     /// The shared RGBA blit pipeline for the *content* quad: the first thing drawn into the
     /// freshly cleared target, so it replaces rather than blends (see [`QuadBlend::Replace`]).
     /// Panics on a CPU target.

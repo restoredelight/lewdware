@@ -1,0 +1,20 @@
+{
+  "$schema": "../../docs/src/data/config.schema.json",
+  // Players' settings and saved progress follow this id. Changing it starts them fresh.
+  "id": "lewdware-dev.layers",
+  "name": "Layers",
+  "version": "0.1.0",
+  "author": "restoredelight",
+  "include": ["src"],
+  "entrypoint": "src/main.lua",
+  "options": {
+    "crowd": {
+      "label": "Crowd",
+      "description": "Instead of the showcase, this many image popups, each with a caption and a tint, for checking the cost of layers on many windows",
+      "type": "integer",
+      "default": 0,
+      "min": 0,
+      "max": 400
+    }
+  }
+}

@@ -3,6 +3,7 @@ mod content;
 mod decorations;
 mod gpu_renderer;
 mod header;
+pub mod layers;
 pub mod opts;
 mod pool;
 mod popup;

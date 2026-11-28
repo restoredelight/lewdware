@@ -7,14 +7,11 @@ use winit::{
 
 use crate::cues::CueEvents;
 use crate::error::{LewdwareError, MonitorError, Result};
-use crate::lua::{
-    self, DialogElement, FadeOpts, ItemId, MediaData, MoveOpts, PopupSpawnOpts, TextStyle,
-    WindowProps,
-};
+use crate::lua::{self, DialogElement, ItemId, MediaData, PopupSpawnOpts, TextStyle, WindowProps};
 use crate::media::MediaRequirement;
 use crate::window::{Popup, RenderOutcome, RenderTarget, WindowOpts, WindowState};
 
-use super::pending::{PendingItem, PendingItemOpts, PendingWindowOpts};
+use super::pending::{PendingItem, PendingItemOpts, PendingMutations, PendingWindowOpts};
 use super::{ItemSlot, LewdwareApp};
 
 impl LewdwareApp {
@@ -315,13 +312,21 @@ impl LewdwareApp {
     }
 
     /// Apply mutations made while a window item's media requirements were pending.
-    pub(super) fn apply_pending_mutations(
-        state: &mut WindowState,
-        opacity: f32,
-        title: Option<String>,
-        pending_move: Option<(u64, MoveOpts)>,
-        pending_fade: Option<(u64, FadeOpts)>,
-    ) {
+    pub(super) fn apply_pending_mutations(popup: &mut Popup, mutations: PendingMutations) {
+        let PendingMutations {
+            opacity,
+            title,
+            pending_move,
+            pending_fade,
+            layers,
+            layer_space,
+        } = mutations;
+        if let Some((width, height)) = layer_space {
+            popup.set_layer_space(width, height);
+        }
+        popup.set_layers(layers);
+
+        let state = &mut popup.state;
         state.set_opacity(opacity);
         state.set_title(title);
         if let Some((move_id, opts)) = pending_move {
@@ -388,27 +393,15 @@ impl LewdwareApp {
                 self.items.insert(id, ItemSlot::Audio(player));
             }
             PendingItemOpts::Image {
-                window:
-                    PendingWindowOpts {
-                        window,
-                        opacity,
-                        title,
-                        pending_move,
-                        pending_fade,
-                    },
+                window: pending,
                 image,
             } => {
+                let (window, mutations) = pending.split();
                 let (state, target) = self.create_window(id, window, event_loop)?;
                 let data = requirements.take_image(image)?;
                 let mut popup =
                     Popup::new_image(state, target, data).map_err(LewdwareError::WindowError)?;
-                Self::apply_pending_mutations(
-                    &mut popup.state,
-                    opacity,
-                    title,
-                    pending_move,
-                    pending_fade,
-                );
+                Self::apply_pending_mutations(&mut popup, mutations);
 
                 let outcome = popup.render().unwrap_or_else(|err| {
                     tracing::warn!("image pre-draw failed: {err}");
@@ -419,14 +412,7 @@ impl LewdwareApp {
                 self.show_popup(id, popup);
             }
             PendingItemOpts::Video {
-                window:
-                    PendingWindowOpts {
-                        window,
-                        opacity,
-                        title,
-                        pending_move,
-                        pending_fade,
-                    },
+                window: pending,
                 video,
                 paused,
                 volume,
@@ -434,6 +420,7 @@ impl LewdwareApp {
                 pending_cues,
                 loop_video: _,
             } => {
+                let (window, mutations) = pending.split();
                 let (state, target) = self.create_window(id, window, event_loop)?;
                 let mut decoder = requirements.take_video(video)?;
                 // Before the popup is built, since building it can already draw a frame.
@@ -442,13 +429,7 @@ impl LewdwareApp {
                 }
                 let mut popup =
                     Popup::new_video(state, target, decoder).map_err(LewdwareError::WindowError)?;
-                Self::apply_pending_mutations(
-                    &mut popup.state,
-                    opacity,
-                    title,
-                    pending_move,
-                    pending_fade,
-                );
+                Self::apply_pending_mutations(&mut popup, mutations);
                 if paused {
                     popup.pause();
                 }
@@ -462,55 +443,31 @@ impl LewdwareApp {
                 self.show_popup(id, popup);
             }
             PendingItemOpts::Dialog {
-                window:
-                    PendingWindowOpts {
-                        window,
-                        opacity,
-                        title,
-                        pending_move,
-                        pending_fade,
-                    },
+                window: pending,
                 elements,
             } => {
+                let (window, mutations) = pending.split();
                 let (state, target) = self.create_window(id, window, event_loop)?;
                 let mut popup = Popup::new_dialog(state, target, elements, |image| {
                     requirements.take_image(image).map_err(Into::into)
                 })
                 .map_err(LewdwareError::WindowError)?;
-                Self::apply_pending_mutations(
-                    &mut popup.state,
-                    opacity,
-                    title,
-                    pending_move,
-                    pending_fade,
-                );
+                Self::apply_pending_mutations(&mut popup, mutations);
                 if let Err(err) = popup.target.pre_show() {
                     tracing::warn!("dialog pre-show failed: {err}");
                 }
                 self.show_popup(id, popup);
             }
             PendingItemOpts::Text {
-                window:
-                    PendingWindowOpts {
-                        window,
-                        opacity,
-                        title,
-                        pending_move,
-                        pending_fade,
-                    },
+                window: pending,
                 text,
                 style,
             } => {
+                let (window, mutations) = pending.split();
                 let (state, target) = self.create_window(id, window, event_loop)?;
                 let mut popup = Popup::new_text(state, target, text, style)
                     .map_err(LewdwareError::WindowError)?;
-                Self::apply_pending_mutations(
-                    &mut popup.state,
-                    opacity,
-                    title,
-                    pending_move,
-                    pending_fade,
-                );
+                Self::apply_pending_mutations(&mut popup, mutations);
                 if let Err(err) = popup.target.pre_show() {
                     tracing::warn!("text pre-show failed: {err}");
                 }
