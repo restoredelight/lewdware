@@ -111,6 +111,7 @@ pub struct WindowProps {
     pub outer_height: u32,
     pub x: i32,
     pub y: i32,
+    pub z_index: i32,
     pub monitor: Monitor,
 }
 

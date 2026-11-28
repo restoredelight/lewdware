@@ -270,6 +270,10 @@ pub(super) enum Recorded {
         id: ItemId,
         title: Option<String>,
     },
+    SetZIndex {
+        id: ItemId,
+        z_index: i32,
+    },
     Exit,
 }
 
@@ -292,6 +296,7 @@ pub(super) fn fake_window_props(id: ItemId) -> WindowProps {
         outer_height: 100,
         x: 0,
         y: 0,
+        z_index: 0,
         monitor: fake_monitor(),
     }
 }
@@ -319,13 +324,20 @@ pub(super) fn run_fake_handler(
     while let Ok(request) = request_rx.recv() {
         match request {
             LuaRequest::SpawnImage {
-                id, media_id, tx, ..
+                id,
+                media_id,
+                window_opts,
+                tx,
             } => {
                 recorded
                     .lock()
                     .unwrap()
                     .push(Recorded::SpawnImage { media_id });
-                let _ = tx.send(Ok(fake_window_props(id)));
+                let props = WindowProps {
+                    z_index: window_opts.z_index,
+                    ..fake_window_props(id)
+                };
+                let _ = tx.send(Ok(props));
             }
             LuaRequest::SpawnVideo {
                 id,
@@ -510,6 +522,13 @@ pub(super) fn run_fake_handler(
                     }
                     WindowAction::SetOpacity { tx, .. } => {
                         let _ = tx.send(Ok(()));
+                    }
+                    WindowAction::SetZIndex { tx, z_index } => {
+                        recorded
+                            .lock()
+                            .unwrap()
+                            .push(Recorded::SetZIndex { id, z_index });
+                        let _ = tx.send(());
                     }
                 }
             }

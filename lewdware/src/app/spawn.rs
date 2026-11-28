@@ -101,6 +101,7 @@ impl LewdwareApp {
             outer_height: opts.popup_opts.outer_height,
             x: opts.popup_opts.x,
             y: opts.popup_opts.y,
+            z_index: opts.popup_opts.z_index,
             monitor: opts.monitor.clone(),
         }
     }
@@ -415,9 +416,7 @@ impl LewdwareApp {
                 });
 
                 popup.target.gpu_sync(outcome.submission);
-                popup.state.show();
-
-                self.items.insert(id, ItemSlot::Window(popup));
+                self.show_popup(id, popup);
             }
             PendingItemOpts::Video {
                 window:
@@ -460,8 +459,7 @@ impl LewdwareApp {
                 if let Err(err) = popup.target.pre_show() {
                     tracing::warn!("video pre-show failed: {err}");
                 }
-                popup.state.show();
-                self.items.insert(id, ItemSlot::Window(popup));
+                self.show_popup(id, popup);
             }
             PendingItemOpts::Dialog {
                 window:
@@ -489,8 +487,7 @@ impl LewdwareApp {
                 if let Err(err) = popup.target.pre_show() {
                     tracing::warn!("dialog pre-show failed: {err}");
                 }
-                popup.state.show();
-                self.items.insert(id, ItemSlot::Window(popup));
+                self.show_popup(id, popup);
             }
             PendingItemOpts::Text {
                 window:
@@ -517,8 +514,7 @@ impl LewdwareApp {
                 if let Err(err) = popup.target.pre_show() {
                     tracing::warn!("text pre-show failed: {err}");
                 }
-                popup.state.show();
-                self.items.insert(id, ItemSlot::Window(popup));
+                self.show_popup(id, popup);
             }
         }
         Ok(())

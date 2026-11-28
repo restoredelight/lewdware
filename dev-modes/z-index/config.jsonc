@@ -1,0 +1,34 @@
+{
+  "$schema": "../../docs/src/data/config.schema.json",
+  // Players' settings and saved progress follow this id. Changing it starts them fresh.
+  "id": "lewdware-dev.z-index",
+  "name": "Z-index",
+  "version": "0.1.0",
+  "author": "restoredelight",
+  "include": ["src"],
+  "entrypoint": "src/main.lua",
+  "options": {
+    "scripted": {
+      "label": "Run the script",
+      "description": "Change z-indexes on a timer (B to 3 at 6 s, A to -1 at 12 s, spawn E at 18 s). Off: only the buttons change them",
+      "type": "boolean",
+      "default": true
+    },
+    "crowd": {
+      "label": "Crowd",
+      "description": "Instead of the lettered windows, this many small grey windows scattered across the screen, for checking stacking with many popups. Darker means a higher z_index",
+      "type": "integer",
+      "default": 0,
+      "min": 0,
+      "max": 400
+    },
+    "crowd_levels": {
+      "label": "Crowd z-index levels",
+      "description": "The crowd's windows get z_index 0 up to this minus one",
+      "type": "integer",
+      "default": 3,
+      "min": 1,
+      "max": 5
+    }
+  }
+}

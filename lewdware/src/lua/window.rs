@@ -396,6 +396,7 @@ pub struct InnerWindow<T: EventPoster> {
 struct InnerWindowState {
     x: i32,
     y: i32,
+    z_index: i32,
     closed: bool,
     close_callbacks: Vec<mlua::Function>,
     spawned: bool,
@@ -445,7 +446,7 @@ impl<T: EventPoster> InnerWindow<T> {
             height: props.height,
             outer_width: props.outer_width,
             outer_height: props.outer_height,
-            state: RefCell::new(InnerWindowState::new(props.x, props.y)),
+            state: RefCell::new(InnerWindowState::new(props.x, props.y, props.z_index)),
             cues: SharedCueRegistry::default(),
             monitor: props.monitor,
             request_sender: request_tx,
@@ -477,6 +478,14 @@ impl<T: EventPoster> InnerWindow<T> {
         });
         fields.add_field_method_get("y", |_, this| {
             Ok(this.inner_window().state.try_borrow().into_lua_err()?.y)
+        });
+        fields.add_field_method_get("z_index", |_, this| {
+            Ok(this
+                .inner_window()
+                .state
+                .try_borrow()
+                .into_lua_err()?
+                .z_index)
         });
         fields.add_field_method_get("monitor", |_, this| Ok(this.inner_window().monitor.clone()));
         fields.add_field_method_get("closed", |_, this| {
@@ -655,6 +664,15 @@ impl<T: EventPoster> InnerWindow<T> {
                 .report_noop(lua, "Window:set_title()", result))
         });
 
+        methods.add_method("set_z_index", |lua, this, z_index: i32| {
+            let inner = this.inner_window();
+            let result = inner.request_sender.set_z_index(z_index).into_lua_err()?;
+            if result {
+                inner.state.try_borrow_mut().into_lua_err()?.z_index = z_index;
+            }
+            Ok(inner.report_noop(lua, "Window:set_z_index()", result))
+        });
+
         methods.add_method("set_opacity", |lua, this, opacity: f32| {
             let result = this
                 .inner_window()
@@ -794,10 +812,11 @@ impl<T: EventPoster> InnerWindow<T> {
 }
 
 impl InnerWindowState {
-    fn new(x: i32, y: i32) -> Self {
+    fn new(x: i32, y: i32, z_index: i32) -> Self {
         Self {
             x,
             y,
+            z_index,
             closed: false,
             close_callbacks: Vec::new(),
             spawned: false,

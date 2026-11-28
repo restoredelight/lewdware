@@ -133,5 +133,16 @@ fn new_window(opts: &WindowOpts, event_loop: &ActiveEventLoop) -> Result<Arc<Win
         attrs = attrs.with_skip_taskbar(true);
     }
 
-    Ok(Arc::new(event_loop.create_window(attrs)?))
+    let window = event_loop.create_window(attrs)?;
+    super::stacking::lock(&window);
+    // Map it straight away, parked like a pooled window, so every popup is mapped long before it
+    // is shown. A window the window manager hasn't taken on yet can't be placed: Mutter and
+    // xfwm4 stack it by their own rules once they do, whatever was asked before (see
+    // `app/stacking.rs`).
+    #[cfg(target_os = "linux")]
+    {
+        window.set_outer_position(PARK_POSITION);
+        window.set_visible(true);
+    }
+    Ok(Arc::new(window))
 }

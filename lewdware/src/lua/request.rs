@@ -321,6 +321,10 @@ impl<T: EventPoster> WindowRequestSender<T> {
         window_found(self.send(|tx| WindowAction::SetTitle { tx, title }))
     }
 
+    pub fn set_z_index(&self, z_index: i32) -> Result<bool> {
+        window_found(self.send(|tx| WindowAction::SetZIndex { tx, z_index }))
+    }
+
     pub fn set_opacity(&self, opacity: f32) -> Result<bool> {
         window_found(
             self.send(|tx| WindowAction::SetOpacity { tx, opacity })
@@ -505,6 +509,10 @@ pub enum WindowAction {
     SetOpacity {
         tx: mpsc::Sender<Result<()>>,
         opacity: f32,
+    },
+    SetZIndex {
+        tx: mpsc::Sender<()>,
+        z_index: i32,
     },
 }
 

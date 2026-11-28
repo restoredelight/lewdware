@@ -22,11 +22,13 @@ use crate::media::{
 };
 use crate::monitor::Monitors;
 use crate::wgpu::WgpuState;
+use crate::window::stack_order::StackOrder;
 use crate::window::{FrameBatch, Popup, WindowPool};
 
 mod actions;
 mod pending;
 mod spawn;
+mod stacking;
 mod wallpaper;
 
 use pending::{PendingItem, PendingItemOpts, Requirement, RequirementState};
@@ -62,6 +64,11 @@ pub struct LewdwareApp {
     _lua_thread_handle: LuaThreadHandle,
     monitors: Monitors,
     window_pool: WindowPool,
+    /// How the shown popups are stacked (see `stacking.rs`).
+    stack: StackOrder<ItemId>,
+    /// X11: the window manager's order and what the engine has asked of it (see `stacking.rs`).
+    #[cfg(target_os = "linux")]
+    screen: stacking::Screen,
     media_manager: MediaManager,
     event_loop_proxy: EventLoopProxy<UserEvent>,
     /// Coalesces Windows redraw wake-ups: while this is true, one `RedrawRequested` user event is
@@ -90,6 +97,9 @@ pub enum UserEvent {
         requirement_id: RequirementId,
         result: std::result::Result<ResolvedMedia, MediaError>,
     },
+    /// X11: the window manager's stacking order changed (see `stacking.rs`).
+    #[cfg(target_os = "linux")]
+    Stacking,
 }
 
 pub trait EventPoster: Send + Sync + Clone + 'static {
@@ -145,6 +155,9 @@ impl LewdwareApp {
             config.monitor_regions.clone(),
         );
 
+        #[cfg(target_os = "linux")]
+        let screen = stacking::Screen::watch(event_loop_proxy.clone());
+
         Ok(Self {
             running: false,
             mode_completed: false,
@@ -161,6 +174,9 @@ impl LewdwareApp {
             _lua_thread_handle: lua_thread_handle,
             monitors,
             window_pool: WindowPool::new(),
+            stack: StackOrder::default(),
+            #[cfg(target_os = "linux")]
+            screen,
             media_manager,
             event_loop_proxy,
             redraw_wakeup_pending: Arc::new(AtomicBool::new(false)),
@@ -239,6 +255,7 @@ impl LewdwareApp {
                 lua::Event::WindowClosed { id }
             }
             ItemSlot::Window(window) => {
+                self.popup_closed(id, &window);
                 self.close_window(window);
                 lua::Event::WindowClosed { id }
             }
@@ -265,6 +282,17 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
         let Some(&popup_id) = self.window_ids.get(&window_id) else {
             return;
         };
+
+        // A click or focus change may have restacked the window (see `stacking.rs`). Both count:
+        // dock windows on Mutter and xfwm4 get no focus events, only the press.
+        if let WindowEvent::Focused(true)
+        | WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            ..
+        } = event
+        {
+            self.popup_raised_by_system(popup_id);
+        }
 
         if let Entry::Occupied(mut entry) = self.items.entry(popup_id) {
             let ItemSlot::Window(popup) = entry.get_mut() else {
@@ -368,6 +396,8 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
             } => {
                 self.handle_media_resolved(requirement_id, result, event_loop);
             }
+            #[cfg(target_os = "linux")]
+            UserEvent::Stacking => self.screen_restacked(),
         }
     }
 
@@ -446,6 +476,10 @@ impl ApplicationHandler<UserEvent> for LewdwareApp {
         }
 
         batch.submit();
+
+        if let Some(at) = self.run_pending_correction(now) {
+            wake_at = Some(wake_at.map_or(at, |soonest| soonest.min(at)));
+        }
 
         for id in finished_videos {
             self.remove_item(id);

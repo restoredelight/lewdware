@@ -7,6 +7,8 @@ pub mod opts;
 mod pool;
 mod popup;
 mod redraw;
+pub mod stack_order;
+pub(crate) mod stacking;
 mod state;
 mod surface;
 mod target;

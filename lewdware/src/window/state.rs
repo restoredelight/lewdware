@@ -50,9 +50,15 @@ pub struct WindowState {
     /// Held fixed for the whole drag — that point of the header stays under the cursor, which is
     /// what makes the window follow rather than drift.
     drag_anchor: Option<PhysicalPosition<f64>>,
+    /// Whether [`WindowState::show`] has been called. Until then the window is hidden or parked
+    /// offscreen, and where the window system says it is isn't where it belongs.
+    shown: std::cell::Cell<bool>,
     cursor_position: Option<PhysicalPosition<f64>>,
     content_hover: bool,
     content_clicked: bool,
+    /// The `z_index` the window was spawned with. The app's `StackOrder` owns it from the moment
+    /// the window is shown.
+    z_index: i32,
 }
 
 /// Returned by `WindowState::handle_mouse_up`, since a release can mean two independent things:
@@ -174,9 +180,11 @@ impl WindowState {
             appearance,
             draggable: opts.popup_opts.draggable,
             drag_anchor: None,
+            shown: std::cell::Cell::new(false),
             cursor_position: None,
             content_hover: false,
             content_clicked: false,
+            z_index: opts.popup_opts.z_index,
         }
     }
 
@@ -497,7 +505,14 @@ impl WindowState {
 
     /// Keep the position used by subsequent scripted relative moves in sync with an interactive
     /// header drag. Winit reports an outer position in physical desktop coordinates.
+    ///
+    /// Ignored until the window is shown: the window manager may report the parked position
+    /// late (Muffin does, once it takes the window on), and taking that in would show the window
+    /// offscreen.
     pub fn handle_window_moved(&mut self, position: PhysicalPosition<i32>) {
+        if !self.shown.get() {
+            return;
+        }
         let absolute: LogicalPosition<i32> = position.to_logical(self.window.scale_factor());
         self.position = LogicalPosition::new(
             absolute.x - self.monitor_position.x,
@@ -523,6 +538,7 @@ impl WindowState {
     /// parked offscreen, on Linux) and shown once here, when their content is ready to display —
     /// this is the moment `Window.spawned`/`Window:on_spawn()` observe from Lua.
     pub fn show(&self) {
+        self.shown.set(true);
         if self
             .lua_event_tx
             .try_send(lua::Event::WindowSpawned { id: self.id })
@@ -538,10 +554,9 @@ impl WindowState {
                 self.monitor_position.x + self.position.x,
                 self.monitor_position.y + self.position.y,
             ));
-            self.window.set_visible(true);
             // Recycled (always-mapped) windows are moved with XMoveWindow, which does not
-            // restack. Raise explicitly so the window appears above other windows in its layer.
-            x11_raise(&self.window);
+            // restack. The app restacks every window it shows, so it lands in the right place.
+            self.window.set_visible(true);
         }
         #[cfg(not(target_os = "linux"))]
         self.window.set_visible(true);
@@ -553,6 +568,10 @@ impl WindowState {
 
     pub fn window(&self) -> &Arc<Window> {
         &self.window
+    }
+
+    pub fn z_index(&self) -> i32 {
+        self.z_index
     }
 
     pub fn popup_id(&self) -> ItemId {
@@ -570,38 +589,6 @@ impl WindowState {
     /// Consume this `WindowState` and return the underlying `Arc<Window>` for pool reuse.
     pub fn into_window(self) -> Arc<Window> {
         self.window.clone()
-    }
-}
-
-/// Raise `window` to the top of the X11 stacking order without unmapping it.
-///
-/// `XMoveWindow` (used to park/unpark pooled windows) does not restack, so recycled windows
-/// would silently sit below any window mapped since they were last visible. `XRaiseWindow`
-/// fixes this without triggering the KWin strut relayout that XMapWindow/XUnmapWindow does.
-#[cfg(target_os = "linux")]
-fn x11_raise(window: &Window) {
-    use winit::raw_window_handle::{
-        HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
-    };
-
-    let (Ok(wh), Ok(dh)) = (window.window_handle(), window.display_handle()) else {
-        return;
-    };
-    let (RawWindowHandle::Xlib(xlib_win), RawDisplayHandle::Xlib(xlib_dpy)) =
-        (wh.as_raw(), dh.as_raw())
-    else {
-        return;
-    };
-    let Some(display) = xlib_dpy.display else {
-        return;
-    };
-
-    let Ok(xlib) = x11_dl::xlib::Xlib::open() else {
-        return;
-    };
-    unsafe {
-        (xlib.XRaiseWindow)(display.as_ptr().cast(), xlib_win.window);
-        (xlib.XFlush)(display.as_ptr().cast());
     }
 }
 

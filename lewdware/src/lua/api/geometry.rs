@@ -198,6 +198,10 @@ pub struct SpawnWindowOpts {
     pub click_through: bool,
     #[serde(default = "return_true")]
     pub clamp: bool,
+    /// Where the window stacks among the other popups: higher numbers above lower ones, and the
+    /// newest on top among equals. See `window/stack_order.rs`.
+    #[serde(default)]
+    pub z_index: i32,
     /// Which named look to draw the window's chrome and widgets with.
     ///
     /// `None` — the mode said nothing — means the user's own setting (`AppConfig::theme`), which
@@ -233,6 +237,7 @@ impl Default for SpawnWindowOpts {
             background_color: None,
             click_through: false,
             clamp: true,
+            z_index: 0,
             theme: None,
             appearance: None,
         }
@@ -279,6 +284,7 @@ pub struct PopupSpawnOpts {
     pub force_opaque: bool,
     pub opacity: f32,
     pub click_through: bool,
+    pub z_index: i32,
     pub decorations: bool,
     pub title: Option<String>,
     pub closeable: bool,
@@ -432,6 +438,7 @@ impl PopupSpawnOpts {
             force_opaque,
             opacity: spawn_opts.opacity.unwrap_or(1.0),
             click_through: spawn_opts.click_through,
+            z_index: spawn_opts.z_index,
             decorations: spawn_opts.decorations,
             title: spawn_opts.title,
             closeable: spawn_opts.closeable,

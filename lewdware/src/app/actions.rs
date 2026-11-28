@@ -110,6 +110,22 @@ impl LewdwareApp {
     /// still open. An id with no item left (already closed, or never spawned) is not an error --
     /// Lua holds handles that outlive their windows -- so it answers `true` and does nothing.
     pub(super) fn handle_window_action(&mut self, id: ItemId, action: WindowAction) -> bool {
+        // Restacking needs the other windows too, so it can't hold `entry` below.
+        if let WindowAction::SetZIndex { tx, z_index } = action {
+            if self.set_shown_z_index(id, z_index) {
+                return tx.send(()).is_ok();
+            }
+            if let Some(ItemSlot::Pending(item)) = self.items.get_mut(&id)
+                && let Some(pending) = item.opts.window_mut()
+            {
+                // Not shown yet: it is placed with this number when it is.
+                pending.window.popup_opts.z_index = z_index;
+                return tx.send(()).is_ok();
+            }
+            // No such window: dropping `tx` tells Lua so, as for every other action.
+            return true;
+        }
+
         if let Entry::Occupied(mut entry) = self.items.entry(id) {
             match action {
                 WindowAction::CloseWindow { tx } => {
@@ -377,6 +393,7 @@ impl LewdwareApp {
                     };
                     tx.send(result).is_ok()
                 }
+                WindowAction::SetZIndex { .. } => unreachable!("handled above"),
             }
         } else {
             true

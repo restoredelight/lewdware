@@ -230,6 +230,9 @@ function lewdware.monitors.primary() end
 ---@field x number The x coordinate (in pixels) of the top left coordinate of the window.
 ---@field y number The y coordinate (in pixels) of the top left coordinate of the window.
 ---@field monitor Monitor The monitor that the window is located on.
+---@field z_index integer Where the window stacks among the other popups (see
+---  [PopupOpts.z_index](lua://PopupOpts.z_index)). Change it with
+---  [Window:set_z_index()](lua://Window.set_z_index).
 ---@field closed boolean Whether the window is closed. Once true, it never becomes false again,
 ---  and all of the window's methods are no-ops that return false.
 ---@field spawned boolean Whether the window has actually appeared on screen (popups load their
@@ -260,8 +263,8 @@ function Window:on_close(cb) end
 ---Fires at most once. Registering after the window has already spawned still
 ---runs `cb` (queued like any other callback), so there is no race between
 ---spawning and registering. Useful for sequencing windows that should appear
----on top of others: spawn the second window from the first one's `on_spawn`,
----and creation order gives it the higher stacking position.
+---one after another. To control which window is on top, use
+---[PopupOpts.z_index](lua://PopupOpts.z_index) instead.
 ---
 ---Returns false (and never runs `cb`) if the window is closed — a window
 ---closed before its media loads never spawns.
@@ -351,6 +354,16 @@ function Window:fade(opts, cb) end
 ---@param title string?
 ---@return boolean
 function Window:set_title(title) end
+
+---Change where the window stacks among the other popups (see
+---[PopupOpts.z_index](lua://PopupOpts.z_index)). The window goes above everything with a lower
+---number and below everything with a higher one. Among windows with the same number it goes on
+---top, so calling this with the window's current `z_index` brings it to the front of its group.
+---
+---Works on a window that hasn't spawned yet: it appears in its new place.
+---@param z_index integer
+---@return boolean
+function Window:set_z_index(z_index) end
 
 ---Set the opacity of a window immediately (see also [Window:fade()](lua://Window.fade), for an
 ---animated transition). Subject to the same `transparent` requirement as `fade()`.
@@ -662,6 +675,15 @@ lewdware.popup = {}
 ---  it's a dialog, never fires `on_select()`/`on_submit()` either), since it can't receive clicks.
 ---@field clamp? boolean Whether to keep the window entirely within its chosen monitor, adjusting
 ---  the spawn position if it would otherwise go off-screen. Defaults to true.
+---@field z_index? integer Where the window stacks among your other popups. Higher numbers are
+---  drawn above lower ones, so a window with `z_index = 1` always appears above every window
+---  with `z_index = 0`, even one spawned later. Among windows with the same number, the newest is
+---  on top. Defaults to 0, so a mode that never sets it gets the usual "newest on top". Any
+---  integer works, including negative ones: only the order matters. Change it later with
+---  [Window:set_z_index()](lua://Window.set_z_index).
+---
+---  Clicking a window brings it above the others with the same `z_index`, never above a higher
+---  one. Popups are always above the user's other windows, whatever their `z_index`.
 ---@field theme? Theme Which named look to draw the window's border, header, buttons and text
 ---  fields with. **Defaults to the look the user chose in the Lewdware app**
 ---  ([`lewdware.user_theme`](lua://lewdware.user_theme)), so leaving it unset is the right thing

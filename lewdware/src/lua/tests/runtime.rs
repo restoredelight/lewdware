@@ -759,6 +759,48 @@ fn dead_window_semantics() {
     });
 }
 
+/// `z_index` round-trips from the spawn options to the window, `set_z_index()` reaches the
+/// engine and updates the field, and on a closed window it is a no-op returning false like every
+/// other method. The stacking itself happens in the engine (`app/stacking.rs`).
+#[test]
+fn window_z_index_is_readable_and_settable() {
+    run_test(async {
+        let mut harness = Harness::new(
+            &[(
+                "main.lua",
+                r#"
+                        local image = lewdware.media.get_image("pic.avif")
+                        local plain = lewdware.popup.image(image)
+                        assert(plain.z_index == 0, "z_index defaults to 0")
+
+                        local window = lewdware.popup.image(image, { z_index = 5 })
+                        assert(window.z_index == 5, "z_index comes from the spawn options")
+
+                        assert(window:set_z_index(-2) == true)
+                        assert(window.z_index == -2, "set_z_index updates the field")
+
+                        window:close()
+                        assert(window:set_z_index(9) == false, "no-op on a closed window")
+                        assert(window.z_index == -2, "a no-op leaves the field alone")
+                    "#,
+            )],
+            true,
+        );
+
+        harness.run_entrypoint("main.lua").unwrap();
+
+        let set: Vec<i32> = harness
+            .recorded()
+            .into_iter()
+            .filter_map(|recorded| match recorded {
+                Recorded::SetZIndex { z_index, .. } => Some(z_index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(set, vec![-2]);
+    });
+}
+
 /// Exercises the Lua-facing side of `Window:on_click()`: registration, fan-out to multiple
 /// callbacks (fires every time, unlike `on_spawn`), and the no-op-on-closed convention.
 /// `WindowClicked` events are injected manually here -- the actual physical hit-testing (press
