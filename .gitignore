@@ -5,3 +5,6 @@ pack-editor-gpui/binaries/
 reviews
 behaviour-design
 design
+# Local sample packs and Edgeware archives (too big for the repo)
+/*.lwpack
+/*.zip
